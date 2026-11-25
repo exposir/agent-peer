@@ -27,6 +27,15 @@ Single source of truth for parallel backend (`src/`, `bin/`) and frontend (`publ
 
 ## HTTP API Contract
 
+### Topic Optionality, Lock Validation & Status Priority
+- `meta` is **optional** (absent on Turn-1 running topics and shell topics). When missing, set `metaMissing: true`, derive `agent` from `lock/info` or latest `raw/00N-<agent>.log` filename, derive `cwd` from `lock/info`, and return `null` for unknown `agent`/`session`/`cwd`/`created`/`repoName`. Frontend MUST handle `null` gracefully.
+- A `lock/` directory does NOT automatically mean `running`:
+  - Check `lock/pid` is alive, non-zombie (`stat` does not start with `Z`), and its command line matches `peer.sh` (or `bash`/`sh` running `peer.sh`).
+  - If `lock/` exists and PID is dead (or `lock/pid` missing & `lock/` mtime > 60s), classify as `deadlock` (`running: null`, `deadlock: { pid, lockAgeSec }`).
+  - Only when lock PID is genuinely alive does `running` populate.
+- `stalled` threshold: `STALLED_THRESHOLD_SEC = 300` (5 minutes since latest log mtime while lock PID is alive).
+- Strict status priority: `deadlock > stalled > running > failed > merged > unmerged > idle` (note `stalled` is a running round whose `lastLogAgeSec >= 300`, so `running` object is populated for both `running` and `stalled`, and `concurrency.running` counts both).
+
 ### `GET /api/overview`
 Returns JSON:
 ```json
@@ -53,6 +62,7 @@ Returns JSON:
   "topics": [
     {
       "name": "codex-...",
+      "metaMissing": false,
       "agent": "codex",
       "session": "01a2...",
       "cwd": "/Users/expo/ai-home/repos/yike",
@@ -65,7 +75,8 @@ Returns JSON:
       "merged": null,
       "hasPlan": false,
       "quotaFallbackCount": 1,
-      "status": "running | stalled | deadlock | failed | merged | unmerged | idle",
+      "status": "deadlock | stalled | running | failed | merged | unmerged | idle",
+      "deadlock": null,
       "running": {
         "pid": 14355,
         "alive": true,
@@ -118,11 +129,12 @@ Returns JSON:
 ```
 
 ### `GET /api/topics/:topic/raw/:file?mode=parsed|raw&limit=400`
-Returns JSON:
+Returns JSON (`limit` caps returned `events` to the last N events without affecting byte `offset`):
 ```json
 {
   "topic": "...",
   "file": "002-codex.log",
+  "offset": 170946,
   "bytes": 170946,
   "truncated": false,
   "events": [
@@ -137,7 +149,13 @@ Returns JSON:
 - Emits `event: overview` with JSON payload of `GET /api/overview` on connect and every 2000ms (or when changed), plus `: ping` heartbeat every 15s.
 
 ### `GET /api/topics/:topic/stream?file=<logFile>` (SSE)
-- Emits `event: snapshot` initially (same shape as `GET /api/topics/:topic/raw/:file?mode=parsed&limit=400`), then polls/watches file growth every 1000ms and emits `event: append` with `{ bytes, events, rawChunk }` when new bytes arrive.
+- Emits `event: snapshot` initially (with `id: <file>:<offset>`, same shape as `GET /api/topics/:topic/raw/:file?mode=parsed&limit=400`).
+- Polls file growth every 1000ms, reading only complete newline-terminated UTF-8 chunks (buffering incomplete trailing lines/bytes across polls).
+- When new bytes arrive, emits `event: append` with `id: <file>:<nextOffset>` and JSON payload:
+  ```json
+  { "file": "002-codex.log", "fromOffset": 73231, "nextOffset": 74108, "bytes": 74108, "events": [], "rawChunk": "...", "reset": false }
+  ```
+- If the file shrinks (truncated) or rotates, emits `event: reset` followed by a fresh `event: snapshot` so the frontend clears and rebuilds cleanly.
 
 ### Ops Endpoints (require `X-Requested-With: peer-dashboard` on POST)
 - `GET /api/ops/gc` → runs `peer.sh gc` (read-only preview) and returns `{ ok, exitCode, output }`.
