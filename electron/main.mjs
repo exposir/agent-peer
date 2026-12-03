@@ -512,6 +512,91 @@ async function runSmokeCheck() {
           'Inspector expands',
         );
 
+        const transcriptTab = [...document.querySelectorAll('[role="tab"]')]
+          .find((element) => String(element.textContent).trim().startsWith('Transcript'));
+        if (!transcriptTab) throw new Error('Transcript tab missing');
+        const detailResponse = await fetch('/api/topics/' + encodeURIComponent(targetName));
+        if (detailResponse.status !== 200) {
+          throw new Error('topic detail returned HTTP ' + detailResponse.status);
+        }
+        const topicDetail = await detailResponse.json();
+        const expectedTurns = Array.isArray(topicDetail.turns) ? topicDetail.turns.length : 0;
+        transcriptTab.click();
+        if (expectedTurns > 0) {
+          await waitFor(
+            () => document.querySelectorAll('[data-turn-card]').length === expectedTurns,
+            'Transcript turns render',
+          );
+        } else {
+          await waitFor(
+            () => !document.querySelector('.inspector-loading'),
+            'Transcript detail settles',
+          );
+        }
+        let transcriptFold = false;
+        const transcriptCards = [...document.querySelectorAll('[data-turn-card]')];
+        if (expectedTurns > 0) {
+          if (transcriptCards.length !== expectedTurns) {
+            throw new Error('Transcript card count mismatch');
+          }
+          const expandedCount = transcriptCards.filter(
+            (card) => card.getAttribute('data-expanded') === 'true',
+          ).length;
+          const expectedExpanded = Math.min(2, expectedTurns);
+          if (expandedCount !== expectedExpanded) {
+            throw new Error(
+              'Transcript default expansion mismatch: ' +
+                expandedCount +
+                '/' +
+                expectedExpanded
+            );
+          }
+          const firstCard = transcriptCards[0];
+          const firstToggle = firstCard.querySelector('[data-turn-toggle]');
+          if (!firstToggle) throw new Error('Transcript first-turn toggle missing');
+          const initiallyExpanded = firstCard.getAttribute('data-expanded') === 'true';
+          firstToggle.click();
+          await waitFor(
+            () =>
+              firstCard.getAttribute('data-expanded') ===
+              String(!initiallyExpanded),
+            'Transcript single turn toggles',
+          );
+          if (!initiallyExpanded) {
+            const preview = firstCard.querySelector('[data-turn-preview]')?.textContent?.trim();
+            if (!preview) throw new Error('Transcript collapsed preview is empty');
+          }
+          firstToggle.click();
+          await waitFor(
+            () =>
+              firstCard.getAttribute('data-expanded') ===
+              String(initiallyExpanded),
+            'Transcript single turn restores',
+          );
+          const collapseAll = document.querySelector('[data-transcript-action="collapse-all"]');
+          const expandAll = document.querySelector('[data-transcript-action="expand-all"]');
+          if (!collapseAll || !expandAll) {
+            throw new Error('Transcript all-state controls missing');
+          }
+          collapseAll.click();
+          await waitFor(
+            () =>
+              [...document.querySelectorAll('[data-turn-card]')].every(
+                (card) => card.getAttribute('data-expanded') === 'false',
+              ),
+            'Transcript collapses all turns',
+          );
+          expandAll.click();
+          await waitFor(
+            () =>
+              [...document.querySelectorAll('[data-turn-card]')].every(
+                (card) => card.getAttribute('data-expanded') === 'true',
+              ),
+            'Transcript expands all turns',
+          );
+          transcriptFold = true;
+        }
+
         const attentionColumn = document.querySelector('[data-column="attention"]');
         const collapseAttention = attentionColumn?.querySelector('[aria-label="折叠 Attention"]');
         if (!attentionColumn || !collapseAttention) throw new Error('Attention column missing');
@@ -583,6 +668,8 @@ async function runSmokeCheck() {
           passed: true,
           clickTopic: targetName,
           collapsedAndExpanded: true,
+          transcriptTurns: expectedTurns,
+          transcriptFold,
           pinAndUnpin: pinnedTopicName,
           filterReset: true,
           treeRoundTrip: true,
@@ -599,10 +686,12 @@ async function runSmokeCheck() {
       );
     }
     const geometry = [];
+    mainWindow.showInactive();
+    await new Promise((resolve) => setTimeout(resolve, 100));
     for (const width of [1024, 1100, 1280, 1440]) {
       mainWindow.unmaximize();
-      mainWindow.setBounds({ x: 20, y: 40, width, height: 820 }, false);
-      await new Promise((resolve) => setTimeout(resolve, 180));
+      mainWindow.setContentSize(width, 820, false);
+      await new Promise((resolve) => setTimeout(resolve, 220));
       const result = await mainWindow.webContents.executeJavaScript(`
         (() => {
           const visible = (element) => {
@@ -647,6 +736,8 @@ async function runSmokeCheck() {
             '.topic-card',
             '.inspector-header',
             '.inspector-title-row',
+            '.transcript-toolbar',
+            '.turn-card-header',
           ];
           const blockOverlaps = [];
           const blockClipped = [];
@@ -689,6 +780,7 @@ async function runSmokeCheck() {
         result.clippedButtons.length ||
         result.blockOverlaps.length ||
         result.blockClipped.length ||
+        Math.abs(result.width - width) > 1 ||
         result.topbarHeight > 86
       ) {
         throw new Error(`geometry audit failed: ${JSON.stringify(result)}`);
@@ -710,7 +802,7 @@ async function runSmokeCheck() {
       await fs.writeFile(SMOKE_SCREENSHOT_PATH, image.toPNG());
     }
     console.log(
-      `[peer-dashboard smoke] server=${localOrigin} loaded=ok overview=200 topics=${overview.topics?.length ?? 0} running=${summary.runningCount} activeAbnormal=${summary.activeAbnormalCount} failed=${summary.failedCount} render=mounted columns=${probe.columns} hydratedTopics=${probe.topicCount} interactions=passed clickTopic=${interaction.clickTopic} pin=${interaction.pinAndUnpin} filters=reset view=tree-roundtrip errors=0 geometry=${geometry.join(",")}${SMOKE_SCREENSHOT_PATH ? ` screenshot=${SMOKE_SCREENSHOT_PATH}` : ""}`,
+      `[peer-dashboard smoke] server=${localOrigin} loaded=ok overview=200 topics=${overview.topics?.length ?? 0} running=${summary.runningCount} activeAbnormal=${summary.activeAbnormalCount} failed=${summary.failedCount} render=mounted columns=${probe.columns} hydratedTopics=${probe.topicCount} interactions=passed clickTopic=${interaction.clickTopic} transcript=${interaction.transcriptTurns}:${interaction.transcriptFold ? "passed" : "no-turns"} pin=${interaction.pinAndUnpin} filters=reset view=tree-roundtrip errors=0 geometry=${geometry.join(",")}${SMOKE_SCREENSHOT_PATH ? ` screenshot=${SMOKE_SCREENSHOT_PATH}` : ""}`,
     );
     smokeTimer = setTimeout(() => {
       void requestQuit(0);

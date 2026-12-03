@@ -4,7 +4,12 @@ import {
   ArrowUpRight,
   Bot,
   Brain,
+  Check,
+  ChevronDown,
   ChevronLeft,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock3,
   Copy,
   Cpu,
@@ -37,11 +42,20 @@ import {
   statusLabel,
   statusTone,
 } from "../lib/format";
+import {
+  defaultTurnExpansion,
+  eventDetailMetrics,
+  eventExpansionKey,
+  reconcileTurnExpansion,
+  summarizeTurn,
+  textMetrics,
+  turnExpansionKey,
+} from "../lib/inspector-fold";
 import { defaultInspectorTab } from "../lib/inspector";
 import { cn, errorMessage } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import { useToastStore } from "../store/use-toast-store";
-import type { RawEvent, TopicSummary } from "../types";
+import type { Plan, RawEvent, TopicSummary, Turn } from "../types";
 import { ConfirmDialog } from "./ui/dialogs";
 import { Badge, Button, EmptyState, IconButton, MicroLabel } from "./ui/primitives";
 
@@ -65,20 +79,211 @@ const EVENT_ICONS = {
   other: Terminal,
 };
 
-function EventRow({ event }: { event: RawEvent }) {
+function EventRow({
+  event,
+  eventId,
+  expanded,
+  onToggle,
+}: {
+  event: RawEvent;
+  eventId: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   const category = eventCategory(event.kind);
   const Icon = EVENT_ICONS[category];
+  const detailMetrics = eventDetailMetrics(event.detail);
+  const detailId = `log-event-detail-${eventId}`;
   return (
-    <div className={cn("log-event", `is-${category}`)}>
+    <div
+      className={cn("log-event", `is-${category}`)}
+      data-live-event
+      data-long-event={detailMetrics.long ? "true" : "false"}
+      data-expanded={detailMetrics.long ? String(expanded) : "true"}
+    >
       <span className="log-event-kind">
         <Icon className="h-3 w-3" />
         {event.kind || "event"}
       </span>
       <div className="min-w-0 flex-1">
         {event.title && <div className="log-event-title">{event.title}</div>}
-        {event.detail && <div className="log-event-detail">{event.detail}</div>}
+        {event.detail && (
+          <div
+            id={detailId}
+            className={cn(
+              "log-event-detail",
+              detailMetrics.long && !expanded && "is-collapsed",
+            )}
+          >
+            {event.detail}
+          </div>
+        )}
+        {event.detail && detailMetrics.long && (
+          <button
+            type="button"
+            className="log-event-toggle"
+            aria-expanded={expanded}
+            aria-label={`${expanded ? "收起" : "展开"}长事件 ${event.seq ?? eventId}`}
+            aria-controls={detailId}
+            onClick={onToggle}
+            data-live-event-toggle
+          >
+            {expanded
+              ? "收起"
+              : `展开全部（${Math.max(1, detailMetrics.lines)} 行）`}
+          </button>
+        )}
       </div>
       <span className="log-event-seq font-mono tabular">{event.seq ?? "·"}</span>
+    </div>
+  );
+}
+
+function TranscriptTab({ turns }: { turns: Turn[] }) {
+  const [expandedByTurn, setExpandedByTurn] = useState(() =>
+    defaultTurnExpansion(turns),
+  );
+  const [copiedTurn, setCopiedTurn] = useState<number | null>(null);
+
+  useEffect(() => {
+    setExpandedByTurn((current) =>
+      reconcileTurnExpansion(turns, current),
+    );
+  }, [turns]);
+
+  useEffect(() => {
+    if (copiedTurn === null) return;
+    const timer = window.setTimeout(() => setCopiedTurn(null), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copiedTurn]);
+
+  const allExpanded = turns.every(
+    (turn) => expandedByTurn[turnExpansionKey(turn)] ?? true,
+  );
+  const allCollapsed = turns.every(
+    (turn) => !(expandedByTurn[turnExpansionKey(turn)] ?? true),
+  );
+
+  function setAll(expanded: boolean) {
+    setExpandedByTurn(
+      Object.fromEntries(
+        turns.map((turn) => [turnExpansionKey(turn), expanded]),
+      ),
+    );
+  }
+
+  async function copyTurn(event: React.MouseEvent, turn: Turn) {
+    event.stopPropagation();
+    const text = `#${turn.index} ${turn.who} ${turn.timestamp}\n\n${turn.body}`;
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedTurn(turn.index);
+    } catch {
+      // Clipboard access can be denied in a sandboxed renderer.
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="transcript-toolbar" data-transcript-toolbar>
+        <span className="transcript-count">
+          <strong className="font-mono tabular">{turns.length}</strong> 轮对话
+        </span>
+        <div className="transcript-actions">
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={allCollapsed}
+            onClick={() => setAll(false)}
+            data-transcript-action="collapse-all"
+          >
+            <ChevronsDownUp className="h-3 w-3" />
+            全部折叠
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={allExpanded}
+            onClick={() => setAll(true)}
+            data-transcript-action="expand-all"
+          >
+            <ChevronsUpDown className="h-3 w-3" />
+            全部展开
+          </Button>
+        </div>
+      </div>
+
+      <div className="turns-list">
+        {turns.map((turn) => {
+          const key = turnExpansionKey(turn);
+          const expanded = expandedByTurn[key] ?? true;
+          const metrics = textMetrics(turn.body);
+          const preview = summarizeTurn(turn.body) || "（空轮次）";
+          const contentId = `transcript-turn-${key}`;
+          return (
+            <article
+              key={key}
+              className={cn("turn-card", expanded && "is-expanded")}
+              data-turn-card
+              data-turn-index={turn.index}
+              data-expanded={String(expanded)}
+            >
+              <header className="turn-card-header">
+                <button
+                  type="button"
+                  className="turn-toggle"
+                  aria-expanded={expanded}
+                  aria-controls={contentId}
+                  aria-label={`${expanded ? "折叠" : "展开"}第 #${turn.index} 轮`}
+                  onClick={() =>
+                    setExpandedByTurn((current) => ({
+                      ...current,
+                      [key]: !(current[key] ?? true),
+                    }))
+                  }
+                  data-turn-toggle
+                >
+                  {expanded ? (
+                    <ChevronDown className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 shrink-0" />
+                  )}
+                  <span className="turn-index font-mono tabular">#{turn.index}</span>
+                  <span className="turn-who">{turn.who}</span>
+                  <span className="turn-size font-mono tabular">
+                    {metrics.lines} 行 · {metrics.chars} 字
+                  </span>
+                  <span className="turn-timestamp font-mono tabular">
+                    {turn.timestamp}
+                  </span>
+                </button>
+                <IconButton
+                  label={`复制第 #${turn.index} 轮`}
+                  size="xs"
+                  variant="ghost"
+                  className="turn-copy"
+                  onClick={(event) => void copyTurn(event, turn)}
+                >
+                  {copiedTurn === turn.index ? (
+                    <Check className="h-3 w-3" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                </IconButton>
+              </header>
+              <div id={contentId} className="turn-card-content">
+                {expanded ? (
+                  <pre className="turn-body">{turn.body}</pre>
+                ) : (
+                  <p className="turn-preview" data-turn-preview>
+                    {preview}
+                  </p>
+                )}
+              </div>
+            </article>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -96,6 +301,9 @@ function LiveTab({
   const [file, setFile] = useState(initialFile);
   const [autoScroll, setAutoScroll] = useState(true);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
+  const [expandedEventKeys, setExpandedEventKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
   const previousTopic = useRef(topic.name);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const { log, status, error } = useLogStream(topic.name, file, true);
@@ -114,6 +322,27 @@ function LiveTab({
     if (!autoScroll || !scrollRef.current) return;
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [autoScroll, log.events.length]);
+
+  useEffect(() => {
+    setExpandedEventKeys(new Set());
+  }, [file, topic.name]);
+
+  const eventRows = useMemo(
+    () =>
+      log.events.map((event, index) => {
+        const eventId = eventExpansionKey(event, index);
+        return {
+          event,
+          eventId,
+          metrics: eventDetailMetrics(event.detail),
+        };
+      }),
+    [log.events],
+  );
+  const longEventRows = eventRows.filter((row) => row.metrics.long);
+  const allLongEventsExpanded =
+    longEventRows.length > 0 &&
+    longEventRows.every((row) => expandedEventKeys.has(row.eventId));
 
   function scrollToBottom() {
     const element = scrollRef.current;
@@ -134,6 +363,20 @@ function LiveTab({
     } else {
       setAutoScroll(false);
     }
+  }
+
+  function toggleLongEvents() {
+    setExpandedEventKeys((current) => {
+      const next = new Set(current);
+      for (const row of longEventRows) {
+        if (allLongEventsExpanded) {
+          next.delete(row.eventId);
+        } else {
+          next.add(row.eventId);
+        }
+      }
+      return next;
+    });
   }
 
   if (!rounds.length) {
@@ -177,7 +420,7 @@ function LiveTab({
       ) : null}
 
       <div className="live-toolbar">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Radio
             className={cn(
               "h-3.5 w-3.5",
@@ -191,7 +434,22 @@ function LiveTab({
             {formatBytes(log.offset)}
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+          {longEventRows.length > 0 && (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={toggleLongEvents}
+              data-live-action="toggle-long"
+            >
+              {allLongEventsExpanded ? (
+                <ChevronsDownUp className="h-3 w-3" />
+              ) : (
+                <ChevronsUpDown className="h-3 w-3" />
+              )}
+              {allLongEventsExpanded ? "收起长日志" : "展开长日志"}
+            </Button>
+          )}
           <select
             aria-label="选择轮次日志"
             className="h-7 max-w-[180px] rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2 font-mono text-[10.5px]"
@@ -237,8 +495,26 @@ function LiveTab({
         onScroll={onLogScroll}
       >
         {log.events.length ? (
-          log.events.map((event, index) => (
-            <EventRow key={`${event.seq ?? "event"}-${index}`} event={event} />
+          eventRows.map((row, index) => (
+            <EventRow
+              key={`${row.eventId}-${index}`}
+              event={row.event}
+              eventId={row.eventId}
+              expanded={
+                !row.metrics.long || expandedEventKeys.has(row.eventId)
+              }
+              onToggle={() =>
+                setExpandedEventKeys((current) => {
+                  const next = new Set(current);
+                  if (next.has(row.eventId)) {
+                    next.delete(row.eventId);
+                  } else {
+                    next.add(row.eventId);
+                  }
+                  return next;
+                })
+              }
+            />
           ))
         ) : (
           <EmptyState
@@ -251,6 +527,85 @@ function LiveTab({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+function PlanTab({ plan }: { plan: Plan }) {
+  const hasStructuredNodes = plan.nodes.length > 0;
+  const [rawExpanded, setRawExpanded] = useState(!hasStructuredNodes);
+  const previousStructuredState = useRef(hasStructuredNodes);
+  const rawMetrics = textMetrics(plan.raw);
+
+  useEffect(() => {
+    if (previousStructuredState.current === hasStructuredNodes) return;
+    previousStructuredState.current = hasStructuredNodes;
+    setRawExpanded(!hasStructuredNodes);
+  }, [hasStructuredNodes]);
+
+  return (
+    <div className="space-y-3">
+      {plan.nodes.length > 0 && (
+        <div className="plan-table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Node</th><th>Task</th><th>Agent</th><th>Deps</th><th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plan.nodes.map((node) => (
+                <tr key={node.node}>
+                  <td className="font-mono tabular">{node.node}</td>
+                  <td>{node.task}</td>
+                  <td>{node.agent}</td>
+                  <td className="font-mono">{node.deps}</td>
+                  <td>{node.status}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {plan.decisions.length > 0 && (
+        <section className="inspector-subsection">
+          <div className="subsection-head"><MicroLabel>decisions</MicroLabel></div>
+          {plan.decisions.map((decision, index) => (
+            <div key={`${decision}-${index}`} className="decision-row">{decision}</div>
+          ))}
+        </section>
+      )}
+      {plan.raw && (
+        <section className="plan-raw-panel">
+          <button
+            type="button"
+            className="plan-raw-toggle"
+            aria-expanded={rawExpanded}
+            aria-controls="inspector-plan-raw"
+            onClick={() => setRawExpanded((value) => !value)}
+            data-plan-raw-toggle
+          >
+            {rawExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="plan-raw-label">原始 plan.md</span>
+            <span className="plan-raw-meta font-mono tabular">
+              {rawMetrics.lines} 行
+            </span>
+          </button>
+          {rawExpanded && (
+            <pre
+              id="inspector-plan-raw"
+              className="terminal-output whitespace-pre-wrap font-mono text-[11px] leading-5 text-[var(--code-fg)]"
+              data-plan-raw
+            >
+              {plan.raw}
+            </pre>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -477,60 +832,13 @@ export function Inspector({
           />
         ) : tab === "transcript" ? (
           detail?.turns.length ? (
-            <div className="turns-list">
-              {detail.turns.map((turn) => (
-                <article key={turn.index} className="turn-card">
-                  <header>
-                    <span className="turn-index font-mono tabular">#{turn.index}</span>
-                    <span>{turn.who}</span>
-                    <span className="ml-auto">{turn.timestamp}</span>
-                  </header>
-                  <p>{turn.body}</p>
-                </article>
-              ))}
-            </div>
+            <TranscriptTab key={topic.name} turns={detail.turns} />
           ) : (
             <EmptyState title="暂无 transcript" description="查询 transcript.md 后仍未发现轮次。" />
           )
         ) : tab === "plan" ? (
           detail?.plan?.nodes.length || detail?.plan?.raw ? (
-            <div className="space-y-3">
-              {detail.plan.nodes.length > 0 && (
-                <div className="plan-table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>Node</th><th>Task</th><th>Agent</th><th>Deps</th><th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {detail.plan.nodes.map((node) => (
-                        <tr key={node.node}>
-                          <td className="font-mono tabular">{node.node}</td>
-                          <td>{node.task}</td>
-                          <td>{node.agent}</td>
-                          <td className="font-mono">{node.deps}</td>
-                          <td>{node.status}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {detail.plan.decisions.length > 0 && (
-                <section className="inspector-subsection">
-                  <div className="subsection-head"><MicroLabel>decisions</MicroLabel></div>
-                  {detail.plan.decisions.map((decision, index) => (
-                    <div key={`${decision}-${index}`} className="decision-row">{decision}</div>
-                  ))}
-                </section>
-              )}
-              {detail.plan.raw && (
-                <pre className="terminal-output whitespace-pre-wrap rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--code-bg)] px-3 py-3 font-mono text-[11px] leading-5 text-[var(--code-fg)]">
-                  {detail.plan.raw}
-                </pre>
-              )}
-            </div>
+            <PlanTab key={topic.name} plan={detail.plan} />
           ) : (
             <EmptyState title="暂无编排计划" description="topic 目录下没有 plan.md 或可解析节点。" />
           )

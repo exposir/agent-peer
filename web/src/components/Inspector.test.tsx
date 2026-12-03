@@ -1,9 +1,20 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetDashboardStoreForTests } from "../store/use-dashboard-store";
-import { makeDetail, makeRound, makeTopic } from "../test/fixtures";
+import {
+  makeDetail,
+  makeRound,
+  makeTopic,
+  makeTurn,
+} from "../test/fixtures";
 import type { LogState } from "../lib/log-state";
 import { Inspector } from "./Inspector";
 
@@ -40,7 +51,17 @@ vi.mock("../hooks/use-log-stream", () => ({
 const runningTopic = makeTopic("running-topic", "running");
 const plannedTopic = makeTopic("planned-topic", "idle", { hasPlan: true });
 const idleTopic = makeTopic("idle-topic", "idle");
-const topics = [runningTopic, plannedTopic, idleTopic];
+const otherIdleTopic = makeTopic("other-idle-topic", "idle");
+const topics = [runningTopic, plannedTopic, idleTopic, otherIdleTopic];
+
+function transcriptTurns(count: number) {
+  return Array.from({ length: count }, (_, index) =>
+    makeTurn(
+      index + 1,
+      `### **主题 ${index + 1}**\n\n第 ${index + 1} 轮正文`,
+    ),
+  );
+}
 
 describe("@partition inspector interactions", () => {
   beforeEach(() => {
@@ -160,6 +181,260 @@ describe("@partition inspector interactions", () => {
       expect(screen.getByRole("tab", { name: /Transcript/ })).toHaveAttribute(
         "aria-selected",
         "true",
+      );
+    });
+  });
+
+  it("defaults to the latest two transcript turns and supports preview and all-state controls", async () => {
+    const user = userEvent.setup();
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(4),
+    });
+    const { container } = render(
+      <Inspector
+        topics={topics}
+        selectedTopic="idle-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const cards = [
+      ...container.querySelectorAll<HTMLElement>("[data-turn-card]"),
+    ];
+    expect(cards).toHaveLength(4);
+    expect(cards.map((card) => card.dataset.expanded)).toEqual([
+      "false",
+      "false",
+      "true",
+      "true",
+    ]);
+    expect(
+      within(cards[0]).getByText("主题 1"),
+    ).toHaveClass("turn-preview");
+
+    await user.click(
+      within(cards[0]).getByRole("button", { name: "展开第 #1 轮" }),
+    );
+    expect(cards[0]).toHaveAttribute("data-expanded", "true");
+    expect(cards[0].querySelector("pre")).toHaveTextContent("第 1 轮正文");
+
+    await user.click(screen.getByRole("button", { name: "全部折叠" }));
+    expect(cards.map((card) => card.dataset.expanded)).toEqual([
+      "false",
+      "false",
+      "false",
+      "false",
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "全部展开" }));
+    expect(cards.map((card) => card.dataset.expanded)).toEqual([
+      "true",
+      "true",
+      "true",
+      "true",
+    ]);
+  });
+
+  it("preserves manual transcript choices while appending a new expanded turn", async () => {
+    const user = userEvent.setup();
+    const props = {
+      topics,
+      selectedTopic: "idle-topic",
+      onSelect: vi.fn(),
+      onRefresh: vi.fn(),
+      onCollapse: vi.fn(),
+    };
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(3),
+    });
+    const { container, rerender } = render(<Inspector {...props} />);
+    const thirdCard = container.querySelector<HTMLElement>(
+      '[data-turn-card][data-turn-index="3"]',
+    );
+    expect(thirdCard).not.toBeNull();
+    await user.click(
+      within(thirdCard!).getByRole("button", { name: "折叠第 #3 轮" }),
+    );
+    expect(thirdCard).toHaveAttribute("data-expanded", "false");
+
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(4),
+    });
+    rerender(<Inspector {...props} />);
+    await waitFor(() => {
+      const cards = [
+        ...container.querySelectorAll<HTMLElement>("[data-turn-card]"),
+      ];
+      expect(cards.map((card) => card.dataset.expanded)).toEqual([
+        "false",
+        "true",
+        "false",
+        "true",
+      ]);
+    });
+  });
+
+  it("resets transcript defaults only when the selected topic changes", async () => {
+    const user = userEvent.setup();
+    const props = {
+      topics,
+      selectedTopic: "idle-topic",
+      onSelect: vi.fn(),
+      onRefresh: vi.fn(),
+      onCollapse: vi.fn(),
+    };
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(3),
+    });
+    const { container, rerender } = render(<Inspector {...props} />);
+    const firstCard = container.querySelector<HTMLElement>(
+      '[data-turn-card][data-turn-index="1"]',
+    );
+    expect(firstCard).toHaveAttribute("data-expanded", "false");
+    await user.click(
+      within(firstCard!).getByRole("button", { name: "展开第 #1 轮" }),
+    );
+    expect(firstCard).toHaveAttribute("data-expanded", "true");
+
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(3),
+    });
+    rerender(<Inspector {...props} />);
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-turn-card][data-turn-index="1"]'),
+      ).toHaveAttribute("data-expanded", "true");
+    });
+
+    mocks.detail = makeDetail(otherIdleTopic, [], {
+      turns: transcriptTurns(3),
+    });
+    rerender(<Inspector {...props} selectedTopic="other-idle-topic" />);
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-turn-card][data-turn-index="1"]'),
+      ).toHaveAttribute("data-expanded", "false");
+    });
+  });
+
+  it("folds only long live events to three lines and toggles them individually or in bulk", async () => {
+    const user = userEvent.setup();
+    mocks.log = {
+      file: "002-codex.log",
+      offset: 100,
+      events: [
+        {
+          seq: 1,
+          kind: "text",
+          title: "短事件",
+          detail: "短内容",
+        },
+        {
+          seq: 2,
+          kind: "thinking",
+          title: "长事件",
+          detail: "第一行\n第二行\n第三行\n第四行\n第五行",
+        },
+      ],
+      rawText: "",
+      sequenceGap: false,
+      awaitingSnapshot: false,
+    };
+    const { container } = render(
+      <Inspector
+        topics={topics}
+        selectedTopic="running-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const shortEvent = container.querySelector<HTMLElement>(
+      '[data-long-event="false"]',
+    );
+    const longEvent = container.querySelector<HTMLElement>(
+      '[data-long-event="true"]',
+    );
+    expect(shortEvent?.querySelector("[data-live-event-toggle]")).toBeNull();
+    expect(longEvent).toHaveAttribute("data-expanded", "false");
+    expect(
+      longEvent?.querySelector(".log-event-detail"),
+    ).toHaveClass("is-collapsed");
+
+    await user.click(
+      within(longEvent!).getByRole("button", { name: "展开长事件 2" }),
+    );
+    expect(longEvent).toHaveAttribute("data-expanded", "true");
+    expect(
+      within(longEvent!).getByRole("button", { name: "收起长事件 2" }),
+    ).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "收起长日志" }));
+    expect(longEvent).toHaveAttribute("data-expanded", "false");
+    await user.click(screen.getByRole("button", { name: "展开长日志" }));
+    expect(longEvent).toHaveAttribute("data-expanded", "true");
+  });
+
+  it("collapses parsed plan markdown but expands raw-only plans by default", async () => {
+    const user = userEvent.setup();
+    const parsedPlan = {
+      raw: "# 原始计划\nnode-1",
+      nodes: [
+        {
+          node: "node-1",
+          task: "实现折叠",
+          agent: "codex",
+          deps: "—",
+          rw: "web",
+          status: "done",
+        },
+      ],
+      decisions: [],
+    };
+    mocks.detail = makeDetail(plannedTopic, [], { plan: parsedPlan });
+    const { container, rerender } = render(
+      <Inspector
+        topics={topics}
+        selectedTopic="planned-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("tab", { name: /Plan/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const toggle = screen.getByRole("button", { name: /原始 plan.md/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector("[data-plan-raw]")).toBeNull();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(container.querySelector("[data-plan-raw]")).toHaveTextContent(
+      "node-1",
+    );
+    await user.click(toggle);
+    expect(container.querySelector("[data-plan-raw]")).toBeNull();
+
+    mocks.detail = makeDetail(plannedTopic, [], {
+      plan: { raw: "# 仅原始计划", nodes: [], decisions: [] },
+    });
+    rerender(
+      <Inspector
+        topics={topics}
+        selectedTopic="planned-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /原始 plan.md/ }),
+      ).toHaveAttribute("aria-expanded", "true");
+      expect(container.querySelector("[data-plan-raw]")).toHaveTextContent(
+        "# 仅原始计划",
       );
     });
   });

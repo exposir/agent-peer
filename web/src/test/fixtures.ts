@@ -1,6 +1,7 @@
 import type {
   Overview,
   Round,
+  Turn,
   TopicDetail,
   TopicStatus,
   TopicSummary,
@@ -61,6 +62,20 @@ export function makeRound(file: string, round: number): Round {
     hasQuotaFallback: false,
     quotaFile: null,
     errPreview: "",
+  };
+}
+
+export function makeTurn(
+  index: number,
+  body: string,
+  overrides: Partial<Turn> = {},
+): Turn {
+  return {
+    index,
+    timestamp: `2026-12-03 10:0${index}:00 CST`,
+    who: index % 2 === 0 ? "codex" : "agy → codex",
+    body,
+    ...overrides,
   };
 }
 
