@@ -4,14 +4,56 @@
   "private": true,
   "type": "module",
   "description": "Local realtime dashboard for ~/.peer multi-agent topics, branch trees, exclusive locks, and live logs.",
+  "author": "exposir",
+  "main": "electron/main.mjs",
   "bin": {
     "peer-dashboard": "./bin/peer-dashboard.mjs"
   },
   "scripts": {
     "start": "node ./bin/peer-dashboard.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "app": "electron .",
+    "electron": "electron .",
+    "build:web": "npm --prefix web run build",
+    "dev:web": "npm --prefix web run dev",
+    "test:web": "npm --prefix web run typecheck && npm --prefix web run test",
+    "test:node": "node --test tests/*.test.mjs",
+    "test": "npm run build:web && npm run test:node && npm run test:web",
+    "electron:pack": "npm run build:web && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --dir",
+    "electron:dist": "npm run build:web && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64"
+  },
+  "devDependencies": {
+    "electron": "45.4.1",
+    "electron-builder": "^26.18.0"
   },
   "engines": {
     "node": ">=20"
+  },
+  "build": {
+    "appId": "com.expo.peer-dashboard",
+    "productName": "Peer Dashboard",
+    "asar": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "public/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "assets/icon.icns",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "electronDownload": {
+      "checksums": {
+        "electron-v45.4.1-darwin-arm64.zip": "d080c3b05a01bd16137f2c12ab9ebf083c577757fe846844ba325bafa8e8bdf4"
+      }
+    }
   }
 }

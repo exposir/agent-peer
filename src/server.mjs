@@ -524,7 +524,10 @@ async function handleApi(req, res, requestUrl, context) {
     return;
   }
 
-  if (segments[1] === "stream" && segments.length === 2) {
+  if (
+    (segments[1] === "stream" || segments[1] === "events") &&
+    segments.length === 2
+  ) {
     assertGet(req);
     await serveOverviewStream(req, res, context.store, context);
     return;

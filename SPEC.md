@@ -144,7 +144,7 @@ Returns JSON (`limit` caps returned `events` to the last N events without affect
 }
 ```
 
-### `GET /api/stream` (SSE)
+### `GET /api/stream` and `GET /api/events` (SSE alias)
 - `Content-Type: text/event-stream`
 - Emits `event: overview` with JSON payload of `GET /api/overview` on connect and every 2000ms (or when changed), plus `: ping` heartbeat every 15s.
 

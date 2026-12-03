@@ -1,0 +1,404 @@
+import { useMemo, useState } from "react";
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  horizontalListSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  BadgeCheck,
+  ChevronDown,
+  ChevronRight,
+  CircleX,
+  GitBranch,
+  GripHorizontal,
+  Pin,
+  Play,
+  TriangleAlert,
+} from "lucide-react";
+
+import {
+  buildBoardColumns,
+  moveItem,
+  type BoardColumnId,
+  type BoardColumnModel,
+} from "../lib/board";
+import { planTopicDrop } from "../lib/board-dnd";
+import { boardCollisionDetection } from "../lib/dnd-collision";
+import { useDashboardStore } from "../store/use-dashboard-store";
+import { useToastStore } from "../store/use-toast-store";
+import type { LatestEventMap } from "../hooks/use-latest-events";
+import type { TopicSummary } from "../types";
+import { cn } from "../lib/utils";
+import { IconButton } from "./ui/primitives";
+import { TopicCard } from "./TopicCard";
+
+const COLUMN_ICONS = {
+  pinned: Pin,
+  attention: TriangleAlert,
+  running: Play,
+  unmerged: GitBranch,
+  done: BadgeCheck,
+  failed: CircleX,
+};
+
+interface ActiveDrag {
+  type: "column" | "topic";
+  columnId: BoardColumnId;
+  topic?: TopicSummary;
+}
+
+function SortableColumn({
+  column,
+  index,
+  topics,
+  latestEvents,
+  selectedTopic,
+  activeDragType,
+  onSelect,
+}: {
+  column: BoardColumnModel;
+  index: number;
+  topics: TopicSummary[];
+  latestEvents: LatestEventMap;
+  selectedTopic: string | null;
+  activeDragType: "column" | "topic" | null;
+  onSelect: (name: string) => void;
+}) {
+  const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
+  const collapsed = useDashboardStore(
+    (state) => state.collapsedColumns[column.id],
+  );
+  const toggleCollapsed = useDashboardStore(
+    (state) => state.toggleColumnCollapsed,
+  );
+  const togglePinned = useDashboardStore((state) => state.togglePinnedTopic);
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: column.id,
+    data: { type: "column", columnId: column.id },
+  });
+  const { setNodeRef: setDropNodeRef, isOver } = useDroppable({
+    id: `column-drop:${column.id}`,
+    data: { type: "column-drop", columnId: column.id },
+  });
+  const Icon = COLUMN_ICONS[column.id];
+  const itemIds = topics.map((topic) => `topic:${column.id}:${topic.name}`);
+  const stableColumnTransform =
+    activeDragType === "topic" ? undefined : CSS.Transform.toString(transform);
+
+  function toggleCollapsedColumn() {
+    toggleCollapsed(column.id);
+  }
+
+  return (
+    <section
+      ref={setNodeRef}
+      style={{
+        transform: stableColumnTransform,
+        transition,
+        opacity: isDragging ? 0.35 : 1,
+        animationDelay: `${index * 35}ms`,
+      }}
+      className={cn(
+        "kanban-column board-column-enter",
+        collapsed && "is-collapsed",
+        isOver && "is-drop-over",
+        `column-${column.id}`,
+      )}
+      data-column={column.id}
+      data-collapsed={collapsed ? "true" : "false"}
+      role={collapsed ? "button" : undefined}
+      tabIndex={collapsed ? 0 : undefined}
+      aria-label={collapsed ? `展开 ${column.title} 列` : undefined}
+      onClick={collapsed ? toggleCollapsedColumn : undefined}
+      onKeyDown={
+        collapsed
+          ? (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                toggleCollapsedColumn();
+              }
+            }
+          : undefined
+      }
+    >
+      {collapsed ? (
+        <div ref={setDropNodeRef} className="collapsed-column-rail">
+          <button
+            type="button"
+            className="column-drag collapsed-drag"
+            aria-label={`拖拽 ${column.title} 列`}
+            onClick={(event) => event.stopPropagation()}
+            {...attributes}
+            {...listeners}
+          >
+            <GripHorizontal className="h-3.5 w-3.5" />
+          </button>
+          <span className="collapsed-column-icon">
+            <Icon className="h-3.5 w-3.5" />
+          </span>
+          <span className="collapsed-column-title">{column.title}</span>
+          <span className="collapsed-column-count font-mono tabular">
+            {column.topics.length}
+          </span>
+        </div>
+      ) : (
+        <>
+          <header className="kanban-header">
+            <button
+              type="button"
+              className="column-drag"
+              aria-label={`拖拽 ${column.title} 列`}
+              {...attributes}
+              {...listeners}
+            >
+              <GripHorizontal className="h-3.5 w-3.5" />
+            </button>
+            <span className="column-icon">
+              <Icon className="h-3.5 w-3.5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <h2 className="column-title">{column.title}</h2>
+                <span className="column-count font-mono tabular">
+                  {column.topics.length}
+                </span>
+              </div>
+              <p className="column-description">{column.description}</p>
+            </div>
+            <IconButton
+              label={`折叠 ${column.title}`}
+              size="xs"
+              onClick={toggleCollapsedColumn}
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </IconButton>
+          </header>
+
+          <div ref={setDropNodeRef} className="kanban-body scroll-stable">
+            {topics.length === 0 ? (
+              <div className="column-empty">
+                <span>暂无话题</span>
+                {column.id === "pinned" && <span>拖入卡片或点击图钉</span>}
+              </div>
+            ) : (
+              <SortableContext
+                items={itemIds}
+                strategy={verticalListSortingStrategy}
+              >
+                <div className="space-y-2 p-2">
+                  {topics.map((topic) => (
+                    <TopicCard
+                      key={topic.name}
+                      topic={topic}
+                      columnId={column.id}
+                      latestEvent={latestEvents[topic.name]}
+                      selected={selectedTopic === topic.name}
+                      pinned={pinnedTopicNames.includes(topic.name)}
+                      onSelect={onSelect}
+                      onTogglePin={togglePinned}
+                    />
+                  ))}
+                </div>
+              </SortableContext>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+export function BoardView({
+  topics,
+  latestEvents,
+  onSelect,
+}: {
+  topics: TopicSummary[];
+  latestEvents: LatestEventMap;
+  onSelect: (name: string) => void;
+}) {
+  const filters = useDashboardStore((state) => state.filters);
+  const columnOrder = useDashboardStore((state) => state.columnOrder);
+  const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
+  const manualOrders = useDashboardStore((state) => state.manualOrders);
+  const selectedTopic = useDashboardStore((state) => state.selectedTopic);
+  const moveColumn = useDashboardStore((state) => state.moveColumn);
+  const setManualOrder = useDashboardStore((state) => state.setManualOrder);
+  const setPinnedOrder = useDashboardStore((state) => state.setPinnedOrder);
+  const unpinTopic = useDashboardStore((state) => state.unpinTopic);
+  const notify = useToastStore((state) => state.notify);
+  const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
+  );
+  const columns = useMemo(
+    () =>
+      buildBoardColumns(topics, filters, {
+        pinnedTopicNames,
+        manualOrders,
+        columnOrder,
+      }),
+    [columnOrder, filters, manualOrders, pinnedTopicNames, topics],
+  );
+
+  function onDragStart(event: DragStartEvent) {
+    const data = event.active.data.current;
+    if (!data) return;
+    if (data.type === "column") {
+      setActiveDrag({
+        type: "column",
+        columnId: data.columnId as BoardColumnId,
+      });
+      return;
+    }
+    if (data.type === "topic") {
+      const topic = topics.find((item) => item.name === data.topicName);
+      if (topic) {
+        setActiveDrag({
+          type: "topic",
+          columnId: data.columnId as BoardColumnId,
+          topic,
+        });
+      }
+    }
+  }
+
+  function onDragEnd(event: DragEndEvent) {
+    setActiveDrag(null);
+    const { active, over } = event;
+    if (!over) return;
+    const source = active.data.current;
+    const target = over.data.current;
+    if (!source) return;
+
+    if (source.type === "column") {
+      const targetColumn =
+        target?.type === "column"
+          ? (target.columnId as BoardColumnId)
+          : null;
+      if (targetColumn && source.columnId !== targetColumn) {
+        moveColumn(source.columnId as BoardColumnId, targetColumn);
+      }
+      return;
+    }
+
+    if (source.type !== "topic") return;
+    const sourceColumn = source.columnId as BoardColumnId;
+    const targetColumn =
+      target?.type === "topic" || target?.type === "column-drop"
+        ? (target.columnId as BoardColumnId)
+        : target?.type === "column"
+          ? (target.columnId as BoardColumnId)
+          : null;
+    if (!targetColumn) return;
+    const topicName = source.topicName as string;
+    const topic = topics.find((item) => item.name === topicName);
+    if (!topic) return;
+    const targetColumnModel = columns.find(
+      (column) => column.id === targetColumn,
+    );
+    const overTopicName =
+      target?.type === "topic" ? (target.topicName as string) : null;
+    const plan = planTopicDrop({
+      sourceColumn,
+      targetColumn,
+      topicName,
+      topicStatus: topic.status,
+      overTopicName,
+      pinnedTopicNames,
+      targetColumnNames: (targetColumnModel?.topics || []).map(
+        (item) => item.name,
+      ),
+    });
+
+    if (plan.type === "none") return;
+    if (plan.type === "blocked") {
+      notify(plan.notice, "info");
+      return;
+    }
+    if (plan.type === "pin" || plan.type === "reorder-pinned") {
+      setPinnedOrder(plan.pinnedTopicNames);
+      if (plan.type === "pin") notify("已置顶关注", "success");
+      return;
+    }
+    if (plan.type === "unpin") {
+      unpinTopic(topicName);
+      if (plan.manualOrder) {
+        setManualOrder(plan.manualOrder.column, plan.manualOrder.names);
+      }
+      if (plan.notice) notify(plan.notice, "info");
+      return;
+    }
+    if (plan.type === "reorder-column") {
+      setManualOrder(plan.column, plan.names);
+    }
+  }
+
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={boardCollisionDetection}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragCancel={() => setActiveDrag(null)}
+    >
+      <SortableContext
+        items={columns.map((column) => column.id)}
+        strategy={horizontalListSortingStrategy}
+      >
+        <div className="kanban-board scroll-stable" data-peer-board>
+          {columns.map((column, index) => (
+            <SortableColumn
+              key={column.id}
+              column={column}
+              index={index}
+              topics={column.topics}
+              latestEvents={latestEvents}
+              selectedTopic={selectedTopic}
+              activeDragType={activeDrag?.type || null}
+              onSelect={onSelect}
+            />
+          ))}
+        </div>
+      </SortableContext>
+      <DragOverlay dropAnimation={null}>
+        {activeDrag?.type === "topic" && activeDrag.topic ? (
+          <div className="drag-overlay">
+            <span className="drag-overlay-title">{activeDrag.topic.name}</span>
+            <span className="drag-overlay-meta">
+              {activeDrag.topic.agent || "agent?"} · {activeDrag.topic.status}
+            </span>
+          </div>
+        ) : activeDrag?.type === "column" ? (
+          <div className="drag-overlay drag-overlay-column">
+            {activeDrag.columnId}
+          </div>
+        ) : null}
+      </DragOverlay>
+    </DndContext>
+  );
+}

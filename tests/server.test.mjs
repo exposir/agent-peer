@@ -519,6 +519,19 @@ test("overview SSE emits overview on connect and refreshes", async (t) => {
   assert.equal(second.data.topics.length, 1);
 });
 
+test("overview SSE /api/events alias preserves the legacy /api/stream endpoint", async (t) => {
+  const context = await startServer(t, { overviewIntervalMs: 40 });
+  await createSimpleTopic(context.peerHome);
+
+  for (const route of ["/api/events", "/api/stream"]) {
+    const stream = await openSse(`${context.baseUrl}${route}`);
+    const event = await stream.nextEvent();
+    stream.close();
+    assert.equal(event.event, "overview");
+    assert.equal(event.data.topics[0].name, "topic-a");
+  }
+});
+
 test("topic SSE resets when the log path is atomically rotated", async (t) => {
   const context = await startServer(t, { streamIntervalMs: 20 });
   const topicDir = await createSimpleTopic(context.peerHome, "rotate-topic");
