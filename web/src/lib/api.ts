@@ -1,4 +1,6 @@
 import type {
+  ClearDeadlockResult,
+  ClearDeadlocksResult,
   OpsResult,
   Overview,
   RawPayload,
@@ -114,5 +116,21 @@ export function killChild(topic: string, pid: number) {
     method: "POST",
     headers: OPS_HEADERS,
     body: JSON.stringify({ topic, pid }),
+  });
+}
+
+export function clearDeadlock(topic: string) {
+  return requestJson<ClearDeadlockResult>("/api/ops/clear-deadlock", {
+    method: "POST",
+    headers: OPS_HEADERS,
+    body: JSON.stringify({ topic }),
+  });
+}
+
+export function clearDeadlocks(topics: string[]) {
+  return requestJson<ClearDeadlocksResult>("/api/ops/clear-deadlock", {
+    method: "POST",
+    headers: OPS_HEADERS,
+    body: JSON.stringify({ topics }),
   });
 }

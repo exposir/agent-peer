@@ -58,6 +58,7 @@ async function startServer(t, options = {}) {
   const store = new PeerStore({
     peerHome: paths.peerHome,
     procInspector,
+    now: options.now,
   });
   const server = createServer({
     store,
@@ -103,6 +104,32 @@ async function createSimpleTopic(peerHome, name = "topic-a") {
   await write(path.join(dir, "raw", "001-codex.log"), '{"type":"turn.started"}\n');
   await write(path.join(dir, "raw", "001-codex.log.answer"), "done\n");
   return dir;
+}
+
+async function createDeadlockTopic(
+  peerHome,
+  name = "deadlock-topic",
+  { pid = 9001, token = "round-token-deadlock" } = {},
+) {
+  const dir = await createSimpleTopic(peerHome, name);
+  await write(
+    path.join(dir, "lock", "info"),
+    `agent=codex\ncwd=/work/${name}\nuses=deploy\n`,
+  );
+  await write(path.join(dir, "lock", "pid"), `${pid}\n`);
+  await write(path.join(dir, "lock", "round"), `sid=9002\ntoken=${token}\n`);
+  await write(path.join(dir, "plan.md"), "# preserved plan\n");
+  await write(path.join(peerHome, "rounds", token), "");
+  return { dir, token };
+}
+
+async function pathExists(filePath) {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function openSse(url) {
@@ -253,7 +280,195 @@ test("all POST ops require the CSRF header", async (t) => {
     body: JSON.stringify({ confirm: true }),
   });
   assert.equal(gc.status, 403);
+
+  const clearDeadlockWithoutCsrf = await fetch(
+    `${context.baseUrl}/api/ops/clear-deadlock`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Peer-Dashboard-Op": "1",
+      },
+      body: JSON.stringify({ topic: "topic-a" }),
+    },
+  );
+  assert.equal(clearDeadlockWithoutCsrf.status, 403);
+
+  const clearDeadlockWithoutOpsHeader = await fetch(
+    `${context.baseUrl}/api/ops/clear-deadlock`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "peer-dashboard",
+      },
+      body: JSON.stringify({ topic: "topic-a" }),
+    },
+  );
+  assert.equal(clearDeadlockWithoutOpsHeader.status, 403);
   assert.deepEqual(calls, []);
+});
+
+test("clear-deadlock removes the stale lock and round marker but preserves history", async (t) => {
+  const context = await startServer(t);
+  const { dir, token } = await createDeadlockTopic(context.peerHome);
+  const before = await Promise.all(
+    ["meta", "transcript.md", "plan.md", "raw/001-codex.log"].map((name) =>
+      fs.readFile(path.join(dir, name), "utf8"),
+    ),
+  );
+
+  const detailBefore = await fetch(`${context.baseUrl}/api/topics/deadlock-topic`);
+  assert.equal(detailBefore.status, 200);
+  assert.equal((await detailBefore.json()).topic.status, "deadlock");
+
+  const response = await fetch(`${context.baseUrl}/api/ops/clear-deadlock`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Requested-With": "peer-dashboard",
+      "X-Peer-Dashboard-Op": "1",
+    },
+    body: JSON.stringify({ topic: "deadlock-topic" }),
+  });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.ok, true);
+  assert.equal(result.cleared, true);
+  assert.equal(result.markerRemoved, true);
+  assert.equal(await pathExists(path.join(dir, "lock")), false);
+  assert.equal(
+    await pathExists(path.join(context.peerHome, "rounds", token)),
+    false,
+  );
+
+  const after = await Promise.all(
+    ["meta", "transcript.md", "plan.md", "raw/001-codex.log"].map((name) =>
+      fs.readFile(path.join(dir, name), "utf8"),
+    ),
+  );
+  assert.deepEqual(after, before);
+  const detailAfter = await fetch(`${context.baseUrl}/api/topics/deadlock-topic`);
+  assert.equal(detailAfter.status, 200);
+  assert.notEqual((await detailAfter.json()).topic.status, "deadlock");
+});
+
+test("clear-deadlock rejects non-deadlocks, unsafe names, and a live peer.sh race", async (t) => {
+  const idleContext = await startServer(t);
+  await createSimpleTopic(idleContext.peerHome, "idle-topic");
+
+  const runningContext = await startServer(t, {
+    procInspector: runningInspector(),
+  });
+  await createRunningTopic(runningContext.peerHome, "running-topic");
+
+  const stalledContext = await startServer(t, {
+    procInspector: runningInspector(),
+    now: () => new Date(Date.now() + 10 * 60 * 1000),
+  });
+  await createRunningTopic(stalledContext.peerHome, "stalled-topic");
+
+  async function clear(context, body) {
+    return fetch(`${context.baseUrl}/api/ops/clear-deadlock`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "peer-dashboard",
+        "X-Peer-Dashboard-Op": "1",
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
+  const idle = await clear(idleContext, { topic: "idle-topic" });
+  assert.equal(idle.status, 409);
+  assert.equal((await idle.json()).code, "NOT_DEADLOCK");
+
+  const running = await clear(runningContext, { topic: "running-topic" });
+  assert.equal(running.status, 409);
+  assert.equal((await running.json()).code, "NOT_DEADLOCK");
+
+  const stalled = await clear(stalledContext, { topic: "stalled-topic" });
+  assert.equal(stalled.status, 409);
+  assert.equal((await stalled.json()).code, "NOT_DEADLOCK");
+
+  const invalid = await clear(idleContext, { topic: "../escape" });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).code, "INVALID_TOPIC");
+
+  const unsafeToken = await createDeadlockTopic(
+    idleContext.peerHome,
+    "unsafe-token",
+    { token: "safe-token" },
+  );
+  await write(
+    path.join(unsafeToken.dir, "lock", "round"),
+    "sid=9002\ntoken=../escape\n",
+  );
+  const unsafe = await clear(idleContext, { topic: "unsafe-token" });
+  assert.equal(unsafe.status, 409);
+  assert.equal((await unsafe.json()).code, "INVALID_ROUND_TOKEN");
+  assert.equal(await pathExists(path.join(unsafeToken.dir, "lock")), true);
+
+  let inspections = 0;
+  const raceContext = await startServer(t, {
+    procInspector: {
+      async inspectProcess() {
+        inspections += 1;
+        if (inspections === 1) return null;
+        return {
+          alive: true,
+          stat: "S",
+          command: "bash /tmp/peer.sh ask race-topic",
+        };
+      },
+      async listChildren() {
+        return [];
+      },
+    },
+  });
+  const { dir } = await createDeadlockTopic(raceContext.peerHome, "race-topic");
+  const race = await clear(raceContext, { topic: "race-topic" });
+  assert.equal(race.status, 409);
+  assert.equal((await race.json()).code, "ACTIVE_PEER_PROCESS");
+  assert.equal(await pathExists(path.join(dir, "lock")), true);
+});
+
+test("clear-deadlock batch clears deadlocks and safely skips other topics", async (t) => {
+  const context = await startServer(t);
+  const first = await createDeadlockTopic(context.peerHome, "deadlock-a", {
+    pid: 9101,
+    token: "round-token-a",
+  });
+  const second = await createDeadlockTopic(context.peerHome, "deadlock-b", {
+    pid: 9102,
+    token: "round-token-b",
+  });
+  await createSimpleTopic(context.peerHome, "idle-topic");
+
+  const response = await fetch(`${context.baseUrl}/api/ops/clear-deadlock`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Requested-With": "peer-dashboard",
+      "X-Peer-Dashboard-Op": "1",
+    },
+    body: JSON.stringify({
+      topics: ["deadlock-a", "idle-topic", "deadlock-b", "missing-topic"],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(result.cleared, ["deadlock-a", "deadlock-b"]);
+  assert.deepEqual(
+    result.skipped.map((item) => [item.topic, item.code]),
+    [
+      ["idle-topic", "NOT_DEADLOCK"],
+      ["missing-topic", "TOPIC_NOT_FOUND"],
+    ],
+  );
+  assert.equal(await pathExists(path.join(first.dir, "lock")), false);
+  assert.equal(await pathExists(path.join(second.dir, "lock")), false);
 });
 
 test("GC preview/execute call the detected script and require confirmation", async (t) => {

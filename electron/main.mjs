@@ -664,6 +664,39 @@ async function runSmokeCheck() {
         boardButton.click();
         await waitFor(() => Boolean(document.querySelector('.kanban-board')), 'board view renders');
 
+        const deadlockCard = [...document.querySelectorAll('[data-topic-card]')]
+          .find((card) =>
+            Boolean(card.querySelector('[aria-label^="解除死锁 "]'))
+          );
+        const deadlockCloseAvailable = Boolean(
+          deadlockCard?.querySelector('[aria-label^="解除死锁 "]')
+        );
+        const attentionClearDeadlocks = document.querySelector(
+          '[data-column-action="clear-deadlocks"]'
+        );
+        if (deadlockCard && !deadlockCloseAvailable) {
+          throw new Error('deadlock card close action missing');
+        }
+        if (deadlockCard && !attentionClearDeadlocks) {
+          throw new Error('Attention bulk deadlock clear action missing');
+        }
+        const runningCloseAvailable = [...document.querySelectorAll('[data-topic-card]')]
+          .some((card) =>
+            Boolean(card.querySelector('[aria-label^="停止轮次 "]'))
+          );
+        let inspectorDeadlockAction = false;
+        if (deadlockCard) {
+          deadlockCard.click();
+          await waitFor(
+            () => Boolean(document.querySelector('[data-inspector-action="clear-deadlock"]')),
+            'Inspector deadlock action renders',
+          );
+          if (document.querySelector('[role="dialog"]')) {
+            throw new Error('deadlock confirmation opened without user action');
+          }
+          inspectorDeadlockAction = true;
+        }
+
         return {
           passed: true,
           clickTopic: targetName,
@@ -673,6 +706,10 @@ async function runSmokeCheck() {
           pinAndUnpin: pinnedTopicName,
           filterReset: true,
           treeRoundTrip: true,
+          deadlockCardAction: deadlockCloseAvailable,
+          attentionBulkAction: Boolean(attentionClearDeadlocks),
+          runningCloseAction: runningCloseAvailable,
+          inspectorDeadlockAction,
           errors: window.__peerDashboardDiagnostics?.errors ?? [],
         };
       })()
@@ -734,8 +771,10 @@ async function runSmokeCheck() {
           const blockGroups = [
             '.kanban-header',
             '.topic-card',
+            '.topic-card-head',
             '.inspector-header',
             '.inspector-title-row',
+            '.inspector-actions',
             '.transcript-toolbar',
             '.turn-card-header',
           ];
@@ -802,7 +841,7 @@ async function runSmokeCheck() {
       await fs.writeFile(SMOKE_SCREENSHOT_PATH, image.toPNG());
     }
     console.log(
-      `[peer-dashboard smoke] server=${localOrigin} loaded=ok overview=200 topics=${overview.topics?.length ?? 0} running=${summary.runningCount} activeAbnormal=${summary.activeAbnormalCount} failed=${summary.failedCount} render=mounted columns=${probe.columns} hydratedTopics=${probe.topicCount} interactions=passed clickTopic=${interaction.clickTopic} transcript=${interaction.transcriptTurns}:${interaction.transcriptFold ? "passed" : "no-turns"} pin=${interaction.pinAndUnpin} filters=reset view=tree-roundtrip errors=0 geometry=${geometry.join(",")}${SMOKE_SCREENSHOT_PATH ? ` screenshot=${SMOKE_SCREENSHOT_PATH}` : ""}`,
+      `[peer-dashboard smoke] server=${localOrigin} loaded=ok overview=200 topics=${overview.topics?.length ?? 0} running=${summary.runningCount} activeAbnormal=${summary.activeAbnormalCount} failed=${summary.failedCount} render=mounted columns=${probe.columns} hydratedTopics=${probe.topicCount} interactions=passed clickTopic=${interaction.clickTopic} transcript=${interaction.transcriptTurns}:${interaction.transcriptFold ? "passed" : "no-turns"} close=card:${interaction.deadlockCardAction ? "yes" : "no"},bulk:${interaction.attentionBulkAction ? "yes" : "no"},running:${interaction.runningCloseAction ? "yes" : "no"},inspector:${interaction.inspectorDeadlockAction ? "yes" : "no"} pin=${interaction.pinAndUnpin} filters=reset view=tree-roundtrip errors=0 geometry=${geometry.join(",")}${SMOKE_SCREENSHOT_PATH ? ` screenshot=${SMOKE_SCREENSHOT_PATH}` : ""}`,
     );
     smokeTimer = setTimeout(() => {
       void requestQuit(0);

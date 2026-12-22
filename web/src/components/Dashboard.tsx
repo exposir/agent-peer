@@ -181,6 +181,7 @@ export function Dashboard() {
                 topics={topics}
                 latestEvents={latestEvents}
                 onSelect={selectTopic}
+                onRefresh={() => void refresh()}
               />
             ) : (
               <TreeView topics={topics} onSelect={selectTopic} />

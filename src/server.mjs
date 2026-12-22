@@ -11,6 +11,8 @@ import {
 } from "./peer-store.mjs";
 import {
   OpsError,
+  clearDeadlock,
+  clearDeadlocks,
   detectPeerSh,
   killChild,
   runGcExecute,
@@ -493,6 +495,50 @@ async function handleOps(req, res, segments, context, requestUrl) {
     return;
   }
 
+  if (action === "clear-deadlock") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "method not allowed" }, { Allow: "POST" });
+      return;
+    }
+    if (req.headers["x-peer-dashboard-op"] !== "1") {
+      sendJson(
+        res,
+        403,
+        {
+          error: "missing or invalid X-Peer-Dashboard-Op",
+          code: "OPS_HEADER_REJECTED",
+        },
+      );
+      return;
+    }
+    const body = await readJsonBody(req);
+    let result;
+    if (typeof body.topic === "string") {
+      result = await clearDeadlock({
+        topic: body.topic,
+        store: context.store,
+        peerHome: context.opsOptions.peerHome,
+        procInspector: context.procInspector,
+      });
+    } else if (Array.isArray(body.topics) || body.all === true) {
+      result = await clearDeadlocks({
+        topics: body.topics,
+        all: body.all === true,
+        store: context.store,
+        peerHome: context.opsOptions.peerHome,
+        procInspector: context.procInspector,
+      });
+    } else {
+      throw new PeerStoreError(
+        "topic or topics is required",
+        400,
+        "INVALID_REQUEST",
+      );
+    }
+    sendJson(res, 200, result);
+    return;
+  }
+
   throw new PeerStoreError(
     `unknown ops endpoint: ${requestUrl.pathname}`,
     404,
@@ -607,6 +653,7 @@ export function createServer(options = {}) {
     options.peerSh === undefined ? detectPeerSh() : options.peerSh;
   const context = {
     store,
+    procInspector: options.procInspector,
     publicDir,
     signalProcess:
       options.signalProcess ||

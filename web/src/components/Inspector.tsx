@@ -15,6 +15,7 @@ import {
   Cpu,
   ExternalLink,
   GitBranch,
+  LockKeyholeOpen,
   LoaderCircle,
   MessageSquare,
   Pin,
@@ -31,7 +32,8 @@ import {
 
 import { useLogStream } from "../hooks/use-log-stream";
 import { useTopicDetail } from "../hooks/use-topic-detail";
-import { killChild, stopRound } from "../lib/api";
+import { useTopicCloseActions } from "../hooks/use-topic-close-actions";
+import { killChild } from "../lib/api";
 import {
   displayValue,
   eventCategory,
@@ -55,14 +57,27 @@ import { defaultInspectorTab } from "../lib/inspector";
 import { cn, errorMessage } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import { useToastStore } from "../store/use-toast-store";
-import type { Plan, RawEvent, TopicSummary, Turn } from "../types";
+import type {
+  BoardEntry,
+  BoardTask,
+  PeerState,
+  Plan,
+  RawEvent,
+  TopicSummary,
+  Turn,
+} from "../types";
 import { ConfirmDialog } from "./ui/dialogs";
-import { Badge, Button, EmptyState, IconButton, MicroLabel } from "./ui/primitives";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  IconButton,
+  MicroLabel,
+  type BadgeTone,
+} from "./ui/primitives";
 
 type InspectorTab = "live" | "transcript" | "plan" | "branches";
-type PendingOperation =
-  | { type: "stop" }
-  | { type: "kill"; pid: number; command: string };
+type PendingOperation = { type: "kill"; pid: number; command: string };
 
 const TAB_LABELS: Array<{ id: InspectorTab; label: string }> = [
   { id: "live", label: "Live" },
@@ -78,6 +93,117 @@ const EVENT_ICONS = {
   error: AlertCircle,
   other: Terminal,
 };
+
+const PEER_STATE_META: Record<PeerState, { label: string; tone: BadgeTone }> = {
+  waiting: { label: "等待中", tone: "neutral" },
+  needs_you: { label: "需要你", tone: "amber" },
+  verified: { label: "已验证", tone: "green" },
+  merged: { label: "已合并", tone: "green" },
+  closed: { label: "已关闭", tone: "neutral" },
+};
+
+const TASK_STATUS_TONE: Record<string, BadgeTone> = {
+  open: "neutral",
+  claimed: "amber",
+  proved: "green",
+  refuted: "red",
+  split: "neutral",
+};
+
+function BoardSection({
+  entries,
+  tasks = [],
+}: {
+  entries: BoardEntry[];
+  tasks?: BoardTask[];
+}) {
+  return (
+    <section
+      className="inspector-subsection"
+      aria-label="共享看板（board）"
+      data-board-section
+    >
+      <div className="subsection-head">
+        <MicroLabel>共享看板（board）</MicroLabel>
+        <span className="font-mono text-[10px] tabular text-[var(--subtle-foreground)]">
+          {entries.length}
+          {tasks.length > 0 ? ` · ${tasks.length} tasks` : ""}
+        </span>
+      </div>
+      {tasks.length > 0 && (
+        <div className="mb-2 flex flex-col gap-1" data-board-tasks>
+          {tasks.map((task) => (
+            <div
+              key={task.id}
+              className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px]"
+              data-board-task
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-mono tabular text-[var(--foreground)]">
+                  T#{task.id}
+                </span>
+                <Badge tone={TASK_STATUS_TONE[task.status] ?? "neutral"} mono>
+                  {task.status}
+                </Badge>
+                {task.parentId ? (
+                  <span className="font-mono text-[10px] text-[var(--subtle-foreground)]">
+                    ← T#{task.parentId}
+                  </span>
+                ) : null}
+                <span className="font-medium text-[var(--foreground)]">
+                  {task.title}
+                </span>
+                {task.owner ? (
+                  <span className="font-mono text-[10px] text-[var(--subtle-foreground)]">
+                    @{task.owner}
+                  </span>
+                ) : null}
+              </div>
+              {task.result ? (
+                <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-[10px] text-[var(--muted-foreground)]">
+                  {task.result}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-col gap-1.5">
+        {entries.map((entry, index) => (
+          <div
+            key={`${entry.seq}-${index}`}
+            className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-[11px]"
+            data-board-entry
+          >
+            <div className="flex flex-wrap items-center gap-1.5 text-[var(--subtle-foreground)]">
+              <span className="font-mono tabular text-[var(--foreground)]">
+                #{entry.seq}
+              </span>
+              <span className="font-medium text-[var(--foreground)]">
+                {entry.from}
+              </span>
+              <Badge tone="neutral" mono>
+                {entry.kind}
+              </Badge>
+              {entry.replyTo ? (
+                <span className="font-mono text-[10px]">re:#{entry.replyTo}</span>
+              ) : null}
+              {entry.taskId ? (
+                <span className="font-mono text-[10px]">T#{entry.taskId}</span>
+              ) : null}
+              {entry.time && (
+                <span className="font-mono text-[10px] tabular">{entry.time}</span>
+              )}
+            </div>
+            <div className="mt-1 whitespace-pre-wrap break-words text-[var(--muted-foreground)]">
+              {entry.text}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 function EventRow({
   event,
@@ -632,6 +758,10 @@ export function Inspector({
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
   const togglePinnedTopic = useDashboardStore((state) => state.togglePinnedTopic);
   const { detail, loading, error, reload } = useTopicDetail(selectedTopic);
+  const closeActions = useTopicCloseActions(() => {
+    reload();
+    onRefresh();
+  });
   const summary = topics.find((topic) => topic.name === selectedTopic) || null;
   const topic = detail?.topic
     ? { ...detail.topic, ...(summary || {}) }
@@ -665,13 +795,8 @@ export function Inspector({
     if (!pending || !topic || busy) return;
     setBusy(true);
     try {
-      if (pending.type === "stop") {
-        const result = await stopRound(topic.name);
-        notify(result.message || "已发送停止信号", "success");
-      } else {
-        const result = await killChild(topic.name, pending.pid);
-        notify(result.message || `已终止 PID ${pending.pid}`, "success");
-      }
+      const result = await killChild(topic.name, pending.pid);
+      notify(result.message || `已终止 PID ${pending.pid}`, "success");
       setPending(null);
       reload();
       onRefresh();
@@ -698,22 +823,16 @@ export function Inspector({
 
   const isPinned = pinnedTopicNames.includes(topic.name);
   const active = topic.status === "running" || topic.status === "stalled";
+  const deadlocked = topic.status === "deadlock";
   const openOperation =
-    pending?.type === "stop"
+    pending?.type === "kill"
       ? {
-          title: "停止当前轮次",
-          description: `将向 ${topic.name} 的 peer.sh 进程发送 SIGTERM。`,
-          detail: `topic=${topic.name}\npid=${topic.running?.pid ?? "—"}`,
-          label: "确认停止",
+          title: "终止子进程",
+          description: `将向 PID ${pending.pid} 发送 SIGTERM。`,
+          detail: pending.command,
+          label: "确认终止",
         }
-      : pending?.type === "kill"
-        ? {
-            title: "终止子进程",
-            description: `将向 PID ${pending.pid} 发送 SIGTERM。`,
-            detail: pending.command,
-            label: "确认终止",
-          }
-        : null;
+      : null;
 
   return (
     <aside className="inspector">
@@ -738,6 +857,28 @@ export function Inspector({
                   ↓ quota {topic.quotaFallbackCount}
                 </Badge>
               )}
+              {topic.peerState && (
+                <Badge
+                  tone={PEER_STATE_META[topic.peerState]?.tone ?? "neutral"}
+                  mono
+                  title={`peerState: ${topic.peerState}`}
+                >
+                  {topic.peerState}
+                  {PEER_STATE_META[topic.peerState]
+                    ? ` · ${PEER_STATE_META[topic.peerState].label}`
+                    : ""}
+                </Badge>
+              )}
+              {topic.worktreeBranch && (
+                <Badge
+                  tone="blue"
+                  mono
+                  title={topic.worktreePath || topic.worktreeBranch}
+                >
+                  <GitBranch className="h-3 w-3" />
+                  worktree {topic.worktreeBranch}
+                </Badge>
+              )}
             </div>
           </div>
           <div className="inspector-actions">
@@ -756,11 +897,23 @@ export function Inspector({
                 <ChevronLeft className="h-3.5 w-3.5" />
               </IconButton>
             )}
+            {deadlocked && (
+              <Button
+                variant="danger"
+                size="xs"
+                onClick={() => closeActions.requestTopicClose(topic)}
+                data-inspector-action="clear-deadlock"
+              >
+                <LockKeyholeOpen className="h-3 w-3" />
+                解除死锁
+              </Button>
+            )}
             {active && (
               <Button
                 variant="danger"
                 size="xs"
-                onClick={() => setPending({ type: "stop" })}
+                onClick={() => closeActions.requestTopicClose(topic)}
+                data-inspector-action="stop-round"
               >
                 <Square className="h-3 w-3" />
                 停轮
@@ -813,6 +966,14 @@ export function Inspector({
       </nav>
 
       <div className="inspector-body scroll-stable">
+        {(detail?.boardEntries?.length || detail?.boardTasks?.length) ? (
+          <div className="mb-3">
+            <BoardSection
+              entries={detail.boardEntries ?? []}
+              tasks={detail.boardTasks ?? []}
+            />
+          </div>
+        ) : null}
         {loading && !detail ? (
           <div className="inspector-loading">
             <LoaderCircle className="h-4 w-4 animate-spin" />
@@ -896,6 +1057,19 @@ export function Inspector({
           busy={busy}
           onCancel={() => setPending(null)}
           onConfirm={() => void executeOperation()}
+        />
+      )}
+      {closeActions.dialog && (
+        <ConfirmDialog
+          open
+          title={closeActions.dialog.title}
+          description={closeActions.dialog.description}
+          detail={closeActions.dialog.detail}
+          confirmLabel={closeActions.dialog.confirmLabel}
+          danger
+          busy={closeActions.busy}
+          onCancel={closeActions.cancel}
+          onConfirm={closeActions.confirm}
         />
       )}
     </aside>

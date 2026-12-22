@@ -25,6 +25,7 @@ import {
   CircleX,
   GitBranch,
   GripHorizontal,
+  LockKeyholeOpen,
   Pin,
   Play,
   TriangleAlert,
@@ -43,7 +44,9 @@ import { useToastStore } from "../store/use-toast-store";
 import type { LatestEventMap } from "../hooks/use-latest-events";
 import type { TopicSummary } from "../types";
 import { cn } from "../lib/utils";
-import { IconButton } from "./ui/primitives";
+import { useTopicCloseActions } from "../hooks/use-topic-close-actions";
+import { ConfirmDialog } from "./ui/dialogs";
+import { Button, IconButton } from "./ui/primitives";
 import { TopicCard } from "./TopicCard";
 
 const COLUMN_ICONS = {
@@ -69,6 +72,8 @@ function SortableColumn({
   selectedTopic,
   activeDragType,
   onSelect,
+  onRequestClose,
+  onRequestClearDeadlocks,
 }: {
   column: BoardColumnModel;
   index: number;
@@ -77,6 +82,8 @@ function SortableColumn({
   selectedTopic: string | null;
   activeDragType: "column" | "topic" | null;
   onSelect: (name: string) => void;
+  onRequestClose: (topic: TopicSummary) => void;
+  onRequestClearDeadlocks: (topics: TopicSummary[]) => void;
 }) {
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
   const collapsed = useDashboardStore(
@@ -102,6 +109,10 @@ function SortableColumn({
     data: { type: "column-drop", columnId: column.id },
   });
   const Icon = COLUMN_ICONS[column.id];
+  const deadlockTopics =
+    column.id === "attention"
+      ? column.topics.filter((topic) => topic.status === "deadlock")
+      : [];
   const itemIds = topics.map((topic) => `topic:${column.id}:${topic.name}`);
   const stableColumnTransform =
     activeDragType === "topic" ? undefined : CSS.Transform.toString(transform);
@@ -186,6 +197,18 @@ function SortableColumn({
               </div>
               <p className="column-description">{column.description}</p>
             </div>
+            {deadlockTopics.length > 0 && (
+              <Button
+                size="xs"
+                variant="danger"
+                className="column-clear-deadlocks"
+                data-column-action="clear-deadlocks"
+                onClick={() => onRequestClearDeadlocks(deadlockTopics)}
+              >
+                <LockKeyholeOpen className="h-3 w-3" />
+                清死锁
+              </Button>
+            )}
             <IconButton
               label={`折叠 ${column.title}`}
               size="xs"
@@ -217,6 +240,7 @@ function SortableColumn({
                       pinned={pinnedTopicNames.includes(topic.name)}
                       onSelect={onSelect}
                       onTogglePin={togglePinned}
+                      onRequestClose={onRequestClose}
                     />
                   ))}
                 </div>
@@ -233,10 +257,12 @@ export function BoardView({
   topics,
   latestEvents,
   onSelect,
+  onRefresh,
 }: {
   topics: TopicSummary[];
   latestEvents: LatestEventMap;
   onSelect: (name: string) => void;
+  onRefresh?: () => void;
 }) {
   const filters = useDashboardStore((state) => state.filters);
   const columnOrder = useDashboardStore((state) => state.columnOrder);
@@ -248,6 +274,7 @@ export function BoardView({
   const setPinnedOrder = useDashboardStore((state) => state.setPinnedOrder);
   const unpinTopic = useDashboardStore((state) => state.unpinTopic);
   const notify = useToastStore((state) => state.notify);
+  const closeActions = useTopicCloseActions(onRefresh);
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -381,6 +408,8 @@ export function BoardView({
               selectedTopic={selectedTopic}
               activeDragType={activeDrag?.type || null}
               onSelect={onSelect}
+              onRequestClose={closeActions.requestTopicClose}
+              onRequestClearDeadlocks={closeActions.requestDeadlocksClose}
             />
           ))}
         </div>
@@ -399,6 +428,19 @@ export function BoardView({
           </div>
         ) : null}
       </DragOverlay>
+      {closeActions.dialog && (
+        <ConfirmDialog
+          open
+          title={closeActions.dialog.title}
+          description={closeActions.dialog.description}
+          detail={closeActions.dialog.detail}
+          confirmLabel={closeActions.dialog.confirmLabel}
+          danger
+          busy={closeActions.busy}
+          onCancel={closeActions.cancel}
+          onConfirm={closeActions.confirm}
+        />
+      )}
     </DndContext>
   );
 }

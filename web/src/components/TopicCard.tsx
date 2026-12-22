@@ -3,11 +3,13 @@ import { CSS } from "@dnd-kit/utilities";
 import type { KeyboardEventHandler, PointerEventHandler } from "react";
 import {
   Bot,
+  CircleStop,
   Clock3,
   Cpu,
   FolderGit2,
   GitBranch,
   GripVertical,
+  LockKeyholeOpen,
   Pin,
   PinOff,
   Radio,
@@ -34,6 +36,7 @@ export interface TopicCardProps {
   pinned: boolean;
   onSelect: (name: string) => void;
   onTogglePin: (name: string) => void;
+  onRequestClose: (topic: TopicSummary) => void;
 }
 
 function timeLabel(topic: TopicSummary) {
@@ -57,6 +60,7 @@ export function TopicCard({
   pinned,
   onSelect,
   onTogglePin,
+  onRequestClose,
 }: TopicCardProps) {
   const {
     attributes,
@@ -126,6 +130,31 @@ export function TopicCard({
           </Badge>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {(topic.status === "deadlock" ||
+            topic.status === "stalled" ||
+            topic.status === "running") && (
+            <IconButton
+              label={
+                topic.status === "deadlock"
+                  ? `解除死锁 ${topic.name}`
+                  : `停止轮次 ${topic.name}`
+              }
+              size="xs"
+              variant="ghost"
+              className="topic-close-action"
+              onClick={(event) => {
+                event.stopPropagation();
+                onRequestClose(topic);
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              {topic.status === "deadlock" ? (
+                <LockKeyholeOpen className="h-3 w-3" />
+              ) : (
+                <CircleStop className="h-3 w-3" />
+              )}
+            </IconButton>
+          )}
           <IconButton
             label={pinned ? "取消置顶" : "置顶关注"}
             size="xs"

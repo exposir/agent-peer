@@ -705,6 +705,16 @@ html[data-electron="true"] .topbar-primary label {
   gap: 8px;
 }
 
+.topic-close-action {
+  color: var(--red);
+}
+
+.topic-close-action:hover {
+  border-color: var(--red-border);
+  background: var(--red-bg);
+  color: var(--red);
+}
+
 .running-pulse {
   width: 6px;
   height: 6px;

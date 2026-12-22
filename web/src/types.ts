@@ -28,6 +28,37 @@ export interface RunningRound {
   children: ProcessChild[];
 }
 
+export type PeerState =
+  | "waiting"
+  | "needs_you"
+  | "verified"
+  | "merged"
+  | "closed";
+
+export interface BoardEntry {
+  seq: number;
+  time: string;
+  from: string;
+  topic: string;
+  kind: string;
+  replyTo?: number | null;
+  taskId?: number | null;
+  fullLen?: number | null;
+  text: string;
+}
+
+export interface BoardTask {
+  id: number;
+  parentId?: number | null;
+  title: string;
+  body: string;
+  status: string;
+  owner?: string | null;
+  result: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface TopicSummary {
   name: string;
   metaMissing: boolean;
@@ -46,6 +77,12 @@ export interface TopicSummary {
   status: TopicStatus;
   deadlock: { pid: number | null; lockAgeSec: number } | null;
   running: RunningRound | null;
+  project?: string | null;
+  worktreeBranch?: string | null;
+  worktreePath?: string | null;
+  peerState?: PeerState | null;
+  goal?: string | null;
+  summary?: string | null;
 }
 
 export interface ResourceLock {
@@ -138,6 +175,8 @@ export interface TopicDetail {
   plan: Plan | null;
   turns: Turn[];
   rounds: Round[];
+  boardEntries?: BoardEntry[];
+  boardTasks?: BoardTask[];
 }
 
 export interface OpsResult {
@@ -146,4 +185,19 @@ export interface OpsResult {
   output?: string;
   pid?: number;
   message?: string;
+}
+
+export interface ClearDeadlockResult extends OpsResult {
+  topic: string;
+  cleared: boolean;
+  markerRemoved: boolean;
+}
+
+export interface ClearDeadlocksResult extends OpsResult {
+  cleared: string[];
+  skipped: Array<{
+    topic: string;
+    code: string;
+    message: string;
+  }>;
 }

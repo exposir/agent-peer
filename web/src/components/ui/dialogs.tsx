@@ -150,7 +150,7 @@ export function ConfirmDialog({
         <div className="min-w-0 text-[12px] leading-5 text-[var(--muted-foreground)]">
           <p>{description}</p>
           {detail && (
-            <div className="mt-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--code-bg)] px-3 py-2 font-mono text-[11px] text-[var(--code-fg)]">
+            <div className="mt-3 whitespace-pre-wrap rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--code-bg)] px-3 py-2 font-mono text-[11px] text-[var(--code-fg)]">
               {detail}
             </div>
           )}

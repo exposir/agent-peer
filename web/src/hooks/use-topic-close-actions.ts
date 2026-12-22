@@ -1,0 +1,110 @@
+import { useState } from "react";
+
+import { clearDeadlock, clearDeadlocks, stopRound } from "../lib/api";
+import { errorMessage } from "../lib/utils";
+import { useToastStore } from "../store/use-toast-store";
+import type { TopicSummary } from "../types";
+
+type PendingClose =
+  | { type: "clear"; topics: string[] }
+  | { type: "stop"; topic: string; pid: number | null };
+
+export interface TopicCloseDialog {
+  title: string;
+  description: string;
+  detail: string;
+  confirmLabel: string;
+}
+
+export function useTopicCloseActions(onComplete?: () => void) {
+  const [pending, setPending] = useState<PendingClose | null>(null);
+  const [busy, setBusy] = useState(false);
+  const notify = useToastStore((state) => state.notify);
+
+  function requestTopicClose(topic: TopicSummary) {
+    if (topic.status === "deadlock") {
+      setPending({ type: "clear", topics: [topic.name] });
+      return;
+    }
+    if (topic.status === "running" || topic.status === "stalled") {
+      setPending({
+        type: "stop",
+        topic: topic.name,
+        pid: topic.running?.pid ?? null,
+      });
+    }
+  }
+
+  function requestDeadlocksClose(topics: TopicSummary[]) {
+    const names = topics
+      .filter((topic) => topic.status === "deadlock")
+      .map((topic) => topic.name);
+    if (names.length) setPending({ type: "clear", topics: names });
+  }
+
+  async function confirm() {
+    if (!pending || busy) return;
+    setBusy(true);
+    try {
+      if (pending.type === "clear") {
+        if (pending.topics.length === 1) {
+          await clearDeadlock(pending.topics[0]);
+          notify(`已解除死锁：${pending.topics[0]}`, "success");
+        } else {
+          const result = await clearDeadlocks(pending.topics);
+          const skipped = result.skipped.length;
+          notify(
+            `已清理 ${result.cleared.length} 个死锁${
+              skipped ? `，跳过 ${skipped} 个` : ""
+            }`,
+            result.cleared.length ? "success" : "info",
+          );
+        }
+      } else {
+        await stopRound(pending.topic);
+        notify(`已发送停止信号：${pending.topic}`, "success");
+      }
+      setPending(null);
+      onComplete?.();
+    } catch (error) {
+      notify(errorMessage(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const dialog: TopicCloseDialog | null = pending
+    ? pending.type === "clear"
+      ? {
+          title:
+            pending.topics.length === 1
+              ? "解除死锁"
+              : `批量解除 ${pending.topics.length} 个死锁`,
+          description:
+            "仅移除失效的 lock 目录并清理对应 round marker，不会发送进程信号。meta、transcript、raw、plan 等历史数据全部保留。",
+          detail: pending.topics.join("\n"),
+          confirmLabel:
+            pending.topics.length === 1
+              ? "确认解除"
+              : `确认解除 ${pending.topics.length} 个`,
+        }
+      : {
+          title: "停止当前轮次",
+          description:
+            "将向该话题仍存活的 peer.sh 进程发送 SIGTERM；不会删除对话、计划或日志。",
+          detail: `topic=${pending.topic}\npid=${pending.pid ?? "—"}`,
+          confirmLabel: "确认停轮",
+        }
+    : null;
+
+  return {
+    busy,
+    dialog,
+    requestTopicClose,
+    requestDeadlocksClose,
+    cancel: () => {
+      if (!busy) setPending(null);
+    },
+    confirm: () => void confirm(),
+  };
+}

@@ -1,5 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import { statSync } from "node:fs";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -17,6 +19,8 @@ export class OpsError extends Error {
     this.code = code;
   }
 }
+
+const ROUND_TOKEN_RE = /^[A-Za-z0-9._-]+$/;
 
 function validExecutable(filePath) {
   try {
@@ -291,5 +295,283 @@ export async function killChild(options = {}) {
     ok: true,
     pid,
     message: `sent SIGTERM to child pid ${pid}`,
+  };
+}
+
+function validRoundToken(value) {
+  return (
+    typeof value === "string" &&
+    ROUND_TOKEN_RE.test(value) &&
+    value !== "." &&
+    value !== ".."
+  );
+}
+
+function parseRoundToken(roundText) {
+  const match = roundText.match(/^token=([^\r\n]*)$/m);
+  const token = match?.[1]?.trim() || null;
+  if (token && !validRoundToken(token)) {
+    throw new OpsError(
+      "lock round token contains unsafe path characters",
+      409,
+      "INVALID_ROUND_TOKEN",
+    );
+  }
+  return token;
+}
+
+function pathWithin(root, child) {
+  const resolvedRoot = path.resolve(root);
+  const resolvedChild = path.resolve(child);
+  return (
+    resolvedChild === resolvedRoot ||
+    resolvedChild.startsWith(`${resolvedRoot}${path.sep}`)
+  );
+}
+
+async function inspectForDeadlock(store, procInspector, pid) {
+  const inspector =
+    procInspector ||
+    (typeof store.inspectProcess === "function" ? store : null);
+  if (!inspector || typeof inspector.inspectProcess !== "function") {
+    throw new OpsError(
+      "process inspector is unavailable; refusing to clear lock",
+      409,
+      "PROCESS_INSPECTION_UNAVAILABLE",
+    );
+  }
+  try {
+    return await inspector.inspectProcess(pid);
+  } catch (error) {
+    throw new OpsError(
+      `failed to re-check pid ${pid}: ${error.message}`,
+      409,
+      "PROCESS_INSPECTION_FAILED",
+    );
+  }
+}
+
+function assertDeadlockedTopic(detail, topic) {
+  if (detail?.topic?.status !== "deadlock" || !detail.topic.deadlock) {
+    throw new OpsError(
+      `topic ${topic} is not currently deadlocked`,
+      409,
+      "NOT_DEADLOCK",
+    );
+  }
+}
+
+export async function clearDeadlock(options = {}) {
+  const topic = options.topic;
+  if (!validTopicName(topic)) {
+    throw new OpsError("invalid topic", 400, "INVALID_TOPIC");
+  }
+  const store =
+    options.store ||
+    new PeerStore({
+      peerHome: options.peerHome,
+      procInspector: options.procInspector,
+    });
+  const peerHome = path.resolve(
+    options.peerHome ||
+      store.peerHome ||
+      process.env.PEER_HOME ||
+      path.join(os.homedir(), ".peer"),
+  );
+  const topicDir = path.join(peerHome, "topics", topic);
+  const lockDir = path.join(topicDir, "lock");
+  if (!pathWithin(peerHome, lockDir)) {
+    throw new OpsError("unsafe lock path", 409, "UNSAFE_LOCK_PATH");
+  }
+
+  const detail = await store.getTopic(topic);
+  assertDeadlockedTopic(detail, topic);
+
+  let lockStat;
+  try {
+    lockStat = await fs.lstat(lockDir);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+      throw new OpsError(
+        `lock directory disappeared for topic ${topic}`,
+        409,
+        "LOCK_CHANGED",
+      );
+    }
+    throw error;
+  }
+  if (!lockStat.isDirectory() || lockStat.isSymbolicLink()) {
+    throw new OpsError(
+      "refusing to remove a non-directory or symlinked lock path",
+      409,
+      "UNSAFE_LOCK_PATH",
+    );
+  }
+
+  const roundText = await fs
+    .readFile(path.join(lockDir, "round"), "utf8")
+    .catch((error) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return "";
+      throw error;
+    });
+  const token = parseRoundToken(roundText);
+
+  const lockPid = detail.topic.deadlock.pid;
+  if (lockPid) {
+    const inspection = await inspectForDeadlock(
+      store,
+      options.procInspector,
+      lockPid,
+    );
+    if (
+      inspection &&
+      !inspection.zombie &&
+      isPeerScriptCommand(inspection.command)
+    ) {
+      throw new OpsError(
+        `pid ${lockPid} is still a live peer.sh process`,
+        409,
+        "ACTIVE_PEER_PROCESS",
+      );
+    }
+  }
+
+  const refreshed = await store.getTopic(topic);
+  assertDeadlockedTopic(refreshed, topic);
+  const refreshedLockStat = await fs.lstat(lockDir);
+  if (
+    refreshedLockStat.ino !== lockStat.ino ||
+    refreshedLockStat.dev !== lockStat.dev
+  ) {
+    throw new OpsError(
+      "lock directory changed while validating deadlock",
+      409,
+      "LOCK_CHANGED",
+    );
+  }
+
+  const quarantineDir = path.join(
+    topicDir,
+    `.lock-clear-${crypto.randomUUID()}`,
+  );
+  try {
+    await fs.rename(lockDir, quarantineDir);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+      throw new OpsError(
+        "lock directory disappeared before removal",
+        409,
+        "LOCK_CHANGED",
+      );
+    }
+    throw error;
+  }
+
+  let markerRemoved = false;
+  try {
+    await fs.rm(quarantineDir, { recursive: true, force: true });
+    if (token) {
+      const roundsDir = path.join(peerHome, "rounds");
+      const markerPath = path.resolve(roundsDir, token);
+      if (
+        path.dirname(markerPath) !== path.resolve(roundsDir) ||
+        !pathWithin(roundsDir, markerPath)
+      ) {
+        throw new OpsError(
+          "round marker path escapes rounds directory",
+          409,
+          "INVALID_ROUND_TOKEN",
+        );
+      }
+      await fs.rm(markerPath, { force: true });
+      markerRemoved = true;
+    }
+  } catch (error) {
+    if (error instanceof OpsError) throw error;
+    throw new OpsError(
+      `failed to finish deadlock cleanup: ${error.message}`,
+      500,
+      "CLEANUP_FAILED",
+    );
+  }
+
+  return {
+    ok: true,
+    topic,
+    cleared: true,
+    markerRemoved,
+    message: markerRemoved
+      ? `cleared deadlock for ${topic}; removed lock and round marker`
+      : `cleared deadlock for ${topic}; removed lock`,
+  };
+}
+
+export async function clearDeadlocks(options = {}) {
+  const store =
+    options.store ||
+    new PeerStore({
+      peerHome: options.peerHome,
+      procInspector: options.procInspector,
+    });
+  let topics;
+  if (Array.isArray(options.topics)) {
+    if (!options.topics.length) {
+      throw new OpsError("topics must not be empty", 400, "INVALID_TOPICS");
+    }
+    for (const topic of options.topics) {
+      if (!validTopicName(topic)) {
+        throw new OpsError("invalid topic", 400, "INVALID_TOPIC");
+      }
+    }
+    topics = [...new Set(options.topics)];
+  } else if (options.all === true) {
+    const overview = await store.getOverview();
+    topics = overview.topics
+      .filter((topic) => topic.status === "deadlock")
+      .map((topic) => topic.name);
+  } else {
+    throw new OpsError(
+      "topics array or all=true is required",
+      400,
+      "INVALID_TOPICS",
+    );
+  }
+
+  const cleared = [];
+  const skipped = [];
+  for (const topic of topics) {
+    try {
+      await clearDeadlock({
+        ...options,
+        topic,
+        store,
+      });
+      cleared.push(topic);
+    } catch (error) {
+      if (
+        !(error instanceof OpsError) &&
+        !(
+          Number.isInteger(error?.statusCode) &&
+          error.statusCode >= 400 &&
+          error.statusCode < 500
+        )
+      ) {
+        throw error;
+      }
+      skipped.push({
+        topic,
+        code: error.code,
+        message: error.message,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    cleared,
+    skipped,
+    message: `cleared ${cleared.length} deadlock${cleared.length === 1 ? "" : "s"}${
+      skipped.length ? `; skipped ${skipped.length}` : ""
+    }`,
   };
 }

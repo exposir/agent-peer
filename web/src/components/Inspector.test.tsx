@@ -18,6 +18,15 @@ import {
 import type { LogState } from "../lib/log-state";
 import { Inspector } from "./Inspector";
 
+const apiMocks = vi.hoisted(() => ({
+  clearDeadlock: vi.fn(),
+  clearDeadlocks: vi.fn(),
+  killChild: vi.fn(),
+  stopRound: vi.fn(),
+}));
+
+vi.mock("../lib/api", () => apiMocks);
+
 const mocks = vi.hoisted(() => ({
   detail: null as unknown,
   log: {
@@ -52,7 +61,14 @@ const runningTopic = makeTopic("running-topic", "running");
 const plannedTopic = makeTopic("planned-topic", "idle", { hasPlan: true });
 const idleTopic = makeTopic("idle-topic", "idle");
 const otherIdleTopic = makeTopic("other-idle-topic", "idle");
-const topics = [runningTopic, plannedTopic, idleTopic, otherIdleTopic];
+const deadlockTopic = makeTopic("deadlock-topic", "deadlock");
+const topics = [
+  runningTopic,
+  plannedTopic,
+  idleTopic,
+  otherIdleTopic,
+  deadlockTopic,
+];
 
 function transcriptTurns(count: number) {
   return Array.from({ length: count }, (_, index) =>
@@ -66,6 +82,20 @@ function transcriptTurns(count: number) {
 describe("@partition inspector interactions", () => {
   beforeEach(() => {
     resetDashboardStoreForTests();
+    apiMocks.clearDeadlock.mockReset().mockResolvedValue({
+      ok: true,
+      topic: "deadlock-topic",
+      cleared: true,
+      markerRemoved: true,
+      message: "已解除死锁",
+    });
+    apiMocks.clearDeadlocks.mockReset();
+    apiMocks.killChild.mockReset();
+    apiMocks.stopRound.mockReset().mockResolvedValue({
+      ok: true,
+      message: "已发送停止信号",
+    });
+    mocks.reload.mockClear();
     mocks.detail = makeDetail(runningTopic, [
       makeRound("001-codex.log", 1),
       makeRound("002-codex.log", 2),
@@ -437,5 +467,139 @@ describe("@partition inspector interactions", () => {
         "# 仅原始计划",
       );
     });
+  });
+
+  it("shows and executes deadlock clearing from the Inspector header", async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    mocks.detail = makeDetail(deadlockTopic);
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="deadlock-topic"
+        onSelect={vi.fn()}
+        onRefresh={onRefresh}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const clear = screen.getByRole("button", { name: "解除死锁" });
+    expect(clear).toHaveAttribute("data-inspector-action", "clear-deadlock");
+    expect(
+      screen.queryByRole("button", { name: "停轮" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(clear);
+    const dialog = screen.getByRole("dialog", { name: "解除死锁" });
+    expect(dialog).toHaveTextContent("历史数据全部保留");
+    await user.click(
+      within(dialog).getByRole("button", { name: "确认解除" }),
+    );
+    await waitFor(() => {
+      expect(apiMocks.clearDeadlock).toHaveBeenCalledWith("deadlock-topic");
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(mocks.reload).toHaveBeenCalled();
+    });
+  });
+
+  it("renders read-only peerState and worktreeBranch badges in the header", () => {
+    const worktreeTopic = makeTopic("feature-ready-topic", "idle", {
+      peerState: "needs_you",
+      worktreeBranch: "peer/feature-ready.b1",
+      worktreePath: "/tmp/worktrees/feature-ready",
+      project: "peer-dashboard",
+      goal: "交付共享看板",
+    });
+    mocks.detail = makeDetail(worktreeTopic);
+    render(
+      <Inspector
+        topics={[...topics, worktreeTopic]}
+        selectedTopic="feature-ready-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/needs_you/)).toHaveTextContent("需要你");
+    expect(screen.getByText(/worktree peer\/feature-ready\.b1/)).toBeVisible();
+  });
+
+  it("renders shared board entries with seq, from, kind and text", () => {
+    mocks.detail = makeDetail(idleTopic, [], {
+      boardEntries: [
+        {
+          seq: 1,
+          time: "2026-12-21 19:50:00 CST",
+          from: "claude",
+          topic: "idle-topic",
+          kind: "note",
+          text: "第一版接口已完成",
+        },
+        {
+          seq: 2,
+          time: "2026-12-21 19:52:00 CST",
+          from: "codex",
+          topic: "idle-topic",
+          kind: "status",
+          text: "等待前端联调",
+        },
+      ],
+    });
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="idle-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    const board = screen.getByRole("region", { name: "共享看板（board）" });
+    expect(board.querySelectorAll("[data-board-entry]")).toHaveLength(2);
+    expect(within(board).getByText("#1")).toBeVisible();
+    expect(within(board).getByText("claude")).toBeVisible();
+    expect(within(board).getByText("note")).toBeVisible();
+    expect(within(board).getByText("第一版接口已完成")).toBeVisible();
+    expect(within(board).getByText("#2")).toBeVisible();
+    expect(within(board).getByText("codex")).toBeVisible();
+    expect(within(board).getByText("status")).toBeVisible();
+    expect(within(board).getByText("等待前端联调")).toBeVisible();
+  });
+
+  it("omits the board section and peer badges when optional fields are absent or empty", () => {
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="running-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("region", { name: "共享看板（board）" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/worktree/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/needs_you|verified|closed/)).not.toBeInTheDocument();
+    expect(screen.getByText("event")).toBeVisible();
+  });
+
+  it("does not render the board section when boardEntries is empty", () => {
+    mocks.detail = makeDetail(idleTopic, [], { boardEntries: [] });
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="idle-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("region", { name: "共享看板（board）" }),
+    ).not.toBeInTheDocument();
   });
 });
