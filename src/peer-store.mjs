@@ -19,6 +19,7 @@ export const RAW_TAIL_CHARS = 64 * 1024;
 const TOPIC_RE = /^[A-Za-z0-9._-]+$/;
 const LOG_RE = /^\d+-[A-Za-z0-9._-]+\.log$/;
 const ANSI_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
+const PEER_STATES = new Set(["waiting", "needs_you", "verified", "merged", "closed"]);
 
 export class PeerStoreError extends Error {
   constructor(message, statusCode = 500, code = "PEER_STORE_ERROR") {
@@ -92,6 +93,70 @@ function parseKeyValue(text) {
     values[line.slice(0, index).trim()] = line.slice(index + 1).trim();
   }
   return values;
+}
+
+function parseStateJson(text) {
+  const raw = trimOrNull(text);
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed;
+}
+
+function parseBoardEntries(text) {
+  const entries = [];
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const seq = Number(parsed.seq);
+    const entry = {
+      seq: Number.isFinite(seq) ? seq : 0,
+      time: trimOrNull(parsed.time),
+      from: trimOrNull(parsed.from),
+      topic: trimOrNull(parsed.topic),
+      kind: trimOrNull(parsed.kind),
+      text: typeof parsed.text === "string" ? parsed.text : "",
+    };
+    const replyTo = integerOrNull(parsed.reply_to);
+    const taskId = integerOrNull(parsed.task_id);
+    const fullLen = integerOrNull(parsed.full_len);
+    if (replyTo !== null) entry.replyTo = replyTo;
+    if (taskId !== null) entry.taskId = taskId;
+    if (fullLen !== null) entry.fullLen = fullLen;
+    entries.push(entry);
+  }
+  entries.sort((left, right) => left.seq - right.seq);
+  return entries;
+}
+
+function parseBoardTasks(text) {
+  const parsed = parseStateJson(text);
+  if (!parsed || !Array.isArray(parsed.tasks)) return [];
+  return parsed.tasks
+    .filter((item) => item && typeof item === "object")
+    .map((item) => ({
+      id: integerOrNull(item.id) ?? 0,
+      parentId: integerOrNull(item.parent_id),
+      title: typeof item.title === "string" ? item.title : "",
+      body: typeof item.body === "string" ? item.body : "",
+      status: trimOrNull(item.status) ?? "open",
+      owner: trimOrNull(item.owner),
+      result: typeof item.result === "string" ? item.result : "",
+      createdAt: trimOrNull(item.created_at),
+      updatedAt: trimOrNull(item.updated_at),
+    }))
+    .filter((item) => item.id > 0);
 }
 
 async function readText(filePath) {
@@ -184,14 +249,14 @@ export function isPeerScriptCommand(command) {
   const tokens = String(command ?? "").trim().split(/\s+/).filter(Boolean);
   if (!tokens.length) return false;
   const first = tokens[0].replaceAll("\\", "/").split("/").pop();
-  if (first === "peer.sh") return true;
+  if (first === "peer.sh" || first === "peer-bin") return true;
   if (["bash", "sh", "zsh", "dash"].includes(first)) {
     const rest = tokens
       .slice(1)
       .join(" ")
       .replaceAll("\\", "/")
       .replace(/["']/g, "");
-    return /(?:^|\s|\/)peer\.sh(?:\s|$)/.test(rest);
+    return /(?:^|\s|\/)(?:peer\.sh|peer-bin)(?:\s|$)/.test(rest);
   }
   return false;
 }
@@ -325,7 +390,7 @@ export function createProcInspector(options = {}) {
         .filter((process) => {
           if (!selected.has(process.pid)) return false;
           if (process.pid === numericSid || process.pid === numericLockPid) return false;
-          if (process.pid === process.pgid && process.command.includes("peer.sh")) return false;
+          if (process.pid === process.pgid && isPeerScriptCommand(process.command)) return false;
           if (process.stat.startsWith("Z")) return false;
           return true;
         })
@@ -649,6 +714,8 @@ export class PeerStore {
       parentText,
       branchesText,
       mergedText,
+      stateText,
+      worktreeText,
     ] = await Promise.all([
       readText(path.join(dir, "meta")),
       readText(path.join(dir, "lock", "info")),
@@ -657,11 +724,27 @@ export class PeerStore {
       readText(path.join(dir, "parent")),
       readText(path.join(dir, "branches")),
       readText(path.join(dir, "merged")),
+      readText(path.join(dir, "state.json")),
+      readText(path.join(dir, "worktree")),
     ]);
 
     const meta = parseKeyValue(metaText);
     const info = parseKeyValue(infoText);
     const round = parseKeyValue(roundText);
+    const topicState = parseStateJson(stateText);
+    const worktreeKv = parseKeyValue(worktreeText);
+    const worktreeCleaned = Object.hasOwn(worktreeKv, "cleaned");
+    const statePeerState = trimOrNull(topicState?.status);
+    const peerState = PEER_STATES.has(statePeerState) ? statePeerState : null;
+    const project = trimOrNull(topicState?.project);
+    const goal = trimOrNull(topicState?.goal);
+    const stateSummary = trimOrNull(topicState?.summary);
+    const worktreeBranch = worktreeCleaned
+      ? null
+      : trimOrNull(worktreeKv.branch) || trimOrNull(topicState?.branch);
+    const worktreePath = worktreeCleaned
+      ? null
+      : trimOrNull(worktreeKv.path) || trimOrNull(topicState?.worktree);
     const metaMissing = !rootNames.has("meta");
     const rawAgent = latestLogName ? detectAgent(latestLogName) : null;
     const agent =
@@ -815,6 +898,12 @@ export class PeerStore {
       status,
       deadlock,
       running,
+      project,
+      worktreeBranch,
+      worktreePath,
+      peerState,
+      goal,
+      summary: stateSummary,
     };
 
     const record = {
@@ -922,12 +1011,24 @@ export class PeerStore {
 
   async getTopic(topic) {
     const record = await this._collectTopic(topic, { details: true });
+    const boardRoot =
+      record.summary.parent && validTopicName(record.summary.parent)
+        ? record.summary.parent
+        : topic;
+    const boardEntries = parseBoardEntries(
+      await readText(path.join(this.topicDir(boardRoot), "board.jsonl")),
+    );
+    const boardTasks = parseBoardTasks(
+      await readText(path.join(this.topicDir(boardRoot), "tasks.json")),
+    );
     return {
       topic: record.summary,
       task: record.task,
       plan: record.plan,
       turns: record.turns,
       rounds: record.rounds,
+      boardEntries,
+      boardTasks,
     };
   }
 

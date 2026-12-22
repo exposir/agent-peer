@@ -12,6 +12,7 @@ import {
 import {
   PeerStore,
   STALLED_THRESHOLD_SEC,
+  isPeerScriptCommand,
   parsePlanMarkdown,
   parseTranscript,
 } from "../src/peer-store.mjs";
@@ -535,6 +536,292 @@ test("raw endpoint reports complete-line cursor, total bytes, limit, and raw tai
   assert.match(raw.rawTail, /partial/);
 });
 
+test("state.json and worktree files populate topic summary fields", async (t) => {
+  const { peerHome } = await fixture(t);
+  await write(
+    path.join(peerHome, "topics", "main-topic", "state.json"),
+    JSON.stringify({
+      project: "/work/repo",
+      status: "needs_you",
+      goal: "ship board",
+      summary: "waiting on review",
+      worktree: "/state/wt",
+      branch: "state-branch",
+    }),
+  );
+  await write(
+    path.join(peerHome, "topics", "main-topic", "worktree"),
+    "path=/wt/main-topic\nbranch=wt-branch\nrepo=/work/repo\n",
+  );
+  await write(
+    path.join(peerHome, "topics", "state-only", "state.json"),
+    JSON.stringify({
+      project: "/work/repo2",
+      status: "working",
+      goal: "fallback goal",
+      summary: "still running",
+      worktree: "/state/only-wt",
+      branch: "state-only-branch",
+    }),
+  );
+  await write(path.join(peerHome, "topics", "state-only", "meta"), "agent=codex\n");
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const main = await store.getTopic("main-topic");
+  const stateOnly = await store.getTopic("state-only");
+
+  assert.equal(main.topic.project, "/work/repo");
+  assert.equal(main.topic.peerState, "needs_you");
+  assert.equal(main.topic.goal, "ship board");
+  assert.equal(main.topic.summary, "waiting on review");
+  assert.equal(main.topic.worktreePath, "/wt/main-topic");
+  assert.equal(main.topic.worktreeBranch, "wt-branch");
+  assert.equal(stateOnly.topic.peerState, null);
+  assert.equal(stateOnly.topic.worktreePath, "/state/only-wt");
+  assert.equal(stateOnly.topic.worktreeBranch, "state-only-branch");
+
+  const overview = await store.getOverview();
+  const listed = overview.topics.find((item) => item.name === "main-topic");
+  assert.equal(listed.project, "/work/repo");
+  assert.equal(listed.peerState, "needs_you");
+  assert.equal(listed.goal, "ship board");
+  assert.equal(listed.summary, "waiting on review");
+  assert.equal(listed.worktreePath, "/wt/main-topic");
+  assert.equal(listed.worktreeBranch, "wt-branch");
+});
+
+test("corrupt state.json and cleaned worktree degrade to null", async (t) => {
+  const { peerHome } = await fixture(t);
+  const corruptDir = path.join(peerHome, "topics", "corrupt-state");
+  await write(path.join(corruptDir, "state.json"), "{not-json");
+  await write(path.join(corruptDir, "worktree"), "path=/wt/corrupt\nbranch=corrupt-branch\n");
+  const cleanedDir = path.join(peerHome, "topics", "cleaned-wt");
+  await write(
+    path.join(cleanedDir, "state.json"),
+    JSON.stringify({
+      project: "/work/repo",
+      status: "merged",
+      goal: "landed",
+      summary: "done",
+      worktree: "/state/stale-wt",
+      branch: "stale-branch",
+    }),
+  );
+  await write(
+    path.join(cleanedDir, "worktree"),
+    "path=/wt/cleaned\nbranch=cleaned-branch\ncleaned=2026-12-21 19:00:00 CST\n",
+  );
+  const emptyDir = path.join(peerHome, "topics", "no-extras");
+  await write(path.join(emptyDir, "meta"), "agent=codex\n");
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const corrupt = await store.getTopic("corrupt-state");
+  const cleaned = await store.getTopic("cleaned-wt");
+  const empty = await store.getTopic("no-extras");
+
+  for (const field of ["project", "peerState", "goal", "summary"]) {
+    assert.equal(corrupt.topic[field], null);
+  }
+  assert.equal(corrupt.topic.worktreePath, "/wt/corrupt");
+  assert.equal(corrupt.topic.worktreeBranch, "corrupt-branch");
+
+  assert.equal(cleaned.topic.project, "/work/repo");
+  assert.equal(cleaned.topic.peerState, "merged");
+  assert.equal(cleaned.topic.worktreePath, null);
+  assert.equal(cleaned.topic.worktreeBranch, null);
+
+  for (const field of [
+    "project",
+    "worktreeBranch",
+    "worktreePath",
+    "peerState",
+    "goal",
+    "summary",
+  ]) {
+    assert.equal(empty.topic[field], null);
+  }
+});
+
+test("boardEntries parses own board.jsonl, skips bad lines, and sorts by seq", async (t) => {
+  const { peerHome } = await fixture(t);
+  const topicDir = path.join(peerHome, "topics", "board-main");
+  await write(path.join(topicDir, "meta"), "agent=codex\n");
+  await write(
+    path.join(topicDir, "board.jsonl"),
+    [
+      JSON.stringify({
+        seq: 3,
+        time: "2026-12-21T19:03:00+08:00",
+        from: "claude",
+        topic: "board-main",
+        kind: "post",
+        text: "third",
+      }),
+      "{broken json",
+      "",
+      JSON.stringify({
+        seq: 1,
+        time: "2026-12-21T19:01:00+08:00",
+        from: "codex",
+        topic: "b1",
+        kind: "fork",
+        text: "first",
+      }),
+      "null",
+      JSON.stringify({
+        seq: 2,
+        time: "2026-12-21T19:02:00+08:00",
+        from: "codex",
+        topic: "b1",
+        kind: "done",
+        text: "second",
+      }),
+    ].join("\n"),
+  );
+  await write(path.join(peerHome, "topics", "no-board", "meta"), "agent=codex\n");
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const main = await store.getTopic("board-main");
+  const missing = await store.getTopic("no-board");
+
+  assert.deepEqual(main.boardEntries, [
+    {
+      seq: 1,
+      time: "2026-12-21T19:01:00+08:00",
+      from: "codex",
+      topic: "b1",
+      kind: "fork",
+      text: "first",
+    },
+    {
+      seq: 2,
+      time: "2026-12-21T19:02:00+08:00",
+      from: "codex",
+      topic: "b1",
+      kind: "done",
+      text: "second",
+    },
+    {
+      seq: 3,
+      time: "2026-12-21T19:03:00+08:00",
+      from: "claude",
+      topic: "board-main",
+      kind: "post",
+      text: "third",
+    },
+  ]);
+  assert.deepEqual(missing.boardEntries, []);
+});
+
+test("branch topic reads boardEntries from its parent topic", async (t) => {
+  const { peerHome } = await fixture(t);
+  const parentDir = path.join(peerHome, "topics", "root-topic");
+  const branchDir = path.join(peerHome, "topics", "branch-topic");
+  await write(path.join(parentDir, "meta"), "agent=claude\n");
+  await write(
+    path.join(parentDir, "board.jsonl"),
+    `${JSON.stringify({
+      seq: 1,
+      time: "t1",
+      from: "claude",
+      topic: "root-topic",
+      kind: "fork",
+      text: "parent entry",
+    })}\n`,
+  );
+  await write(path.join(branchDir, "meta"), "agent=codex\n");
+  await write(path.join(branchDir, "parent"), "root-topic\n");
+  await write(
+    path.join(branchDir, "board.jsonl"),
+    `${JSON.stringify({
+      seq: 99,
+      time: "t9",
+      from: "decoy",
+      topic: "branch-topic",
+      kind: "post",
+      text: "should be ignored",
+    })}\n`,
+  );
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const branch = await store.getTopic("branch-topic");
+
+  assert.equal(branch.topic.parent, "root-topic");
+  assert.deepEqual(branch.boardEntries, [
+    {
+      seq: 1,
+      time: "t1",
+      from: "claude",
+      topic: "root-topic",
+      kind: "fork",
+      text: "parent entry",
+    },
+  ]);
+});
+
+test("boardEntries parses reply_to/task_id and boardTasks reads tasks.json from parent topic", async (t) => {
+  const { peerHome } = await fixture(t);
+  const rootDir = path.join(peerHome, "topics", "discuss-root");
+  const childDir = path.join(peerHome, "topics", "discuss-root.b1-p01");
+  await write(path.join(rootDir, "meta"), "agent=claude\n");
+  await write(
+    path.join(rootDir, "board.jsonl"),
+    `${JSON.stringify({
+      seq: 2,
+      time: "t2",
+      from: "discuss-root.b1-p01",
+      topic: "discuss-root.b1-p01",
+      kind: "lemma",
+      reply_to: 1,
+      task_id: 3,
+      full_len: 4096,
+      text: "proved lemma",
+    })}\n`,
+  );
+  await write(
+    path.join(rootDir, "tasks.json"),
+    JSON.stringify({
+      topic: "discuss-root",
+      tasks: [
+        {
+          id: 3,
+          parent_id: 1,
+          title: "Case m < -0.9",
+          body: "check cap",
+          status: "proved",
+          owner: "discuss-root.b1-p01",
+          result: "verified",
+          created_at: "t1",
+          updated_at: "t2",
+        },
+      ],
+    }),
+  );
+  await write(path.join(childDir, "meta"), "agent=claude\n");
+  await write(path.join(childDir, "parent"), "discuss-root\n");
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const detail = await store.getTopic("discuss-root.b1-p01");
+
+  assert.deepEqual(detail.boardEntries, [
+    {
+      seq: 2,
+      time: "t2",
+      from: "discuss-root.b1-p01",
+      topic: "discuss-root.b1-p01",
+      kind: "lemma",
+      replyTo: 1,
+      taskId: 3,
+      fullLen: 4096,
+      text: "proved lemma",
+    },
+  ]);
+  assert.equal(detail.boardTasks.length, 1);
+  assert.equal(detail.boardTasks[0].id, 3);
+  assert.equal(detail.boardTasks[0].parentId, 1);
+  assert.equal(detail.boardTasks[0].status, "proved");
+});
+
 test("standalone transcript and plan parsers tolerate missing input", () => {
   assert.deepEqual(parseTranscript(""), []);
   assert.deepEqual(parsePlanMarkdown(null), {
@@ -542,4 +829,13 @@ test("standalone transcript and plan parsers tolerate missing input", () => {
     nodes: [],
     decisions: [],
   });
+});
+
+test("isPeerScriptCommand recognizes both legacy peer.sh and Go peer-bin", () => {
+  assert.equal(isPeerScriptCommand("/Users/expo/.local/bin/peer-bin ask t1"), true);
+  assert.equal(isPeerScriptCommand("peer-bin discuss claude -n 3"), true);
+  assert.equal(isPeerScriptCommand("/path/to/scripts/peer.sh say claude"), true);
+  assert.equal(isPeerScriptCommand("bash /path/to/scripts/peer.sh ask t1"), true);
+  assert.equal(isPeerScriptCommand("node /tmp/peer-bin.js"), false);
+  assert.equal(isPeerScriptCommand("python3 script.py"), false);
 });
