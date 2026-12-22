@@ -76,6 +76,7 @@ export interface TopicSummary {
   name: string;
   metaMissing: boolean;
   agent: string | null;
+  model?: string | null;
   session: string | null;
   cwd: string | null;
   repoName: string | null;
@@ -96,6 +97,12 @@ export interface TopicSummary {
   peerState?: PeerState | null;
   goal?: string | null;
   summary?: string | null;
+  displayTitle?: string | null;
+  displaySummary?: string | null;
+  summarySource?: "ai" | "heuristic" | null;
+  summaryStale?: boolean;
+  summaryModel?: string | null;
+  summaryFingerprint?: string | null;
   usage?: UsageStats | null;
   closedAt?: string | null;
   mergedAt?: string | null;

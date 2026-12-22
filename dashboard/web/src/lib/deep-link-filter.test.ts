@@ -85,6 +85,20 @@ describe("filters", () => {
     expect(filterTopics(topics, { ...EMPTY_FILTERS, repo: "other" })).toHaveLength(1);
     expect(getAgentOptions(topics)).toEqual(["codex", "qoder"]);
     expect(getRepoOptions(topics)).toEqual(["other", "yike"]);
+
+    const summarized = [
+      topic({
+        name: "claude-20261222-173329",
+        displayTitle: "全球与国内要闻 3 路并行检索",
+        displaySummary: "产出 21 条核实新闻简报",
+      }),
+    ];
+    expect(
+      filterTopics(summarized, { ...EMPTY_FILTERS, query: "要闻" }),
+    ).toHaveLength(1);
+    expect(
+      filterTopics(summarized, { ...EMPTY_FILTERS, query: "21 条核实" }),
+    ).toHaveLength(1);
   });
 });
 

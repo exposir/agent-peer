@@ -21,6 +21,7 @@ import { Inspector } from "./Inspector";
 const apiMocks = vi.hoisted(() => ({
   clearDeadlock: vi.fn(),
   clearDeadlocks: vi.fn(),
+  ensureTopicSummaries: vi.fn(),
   killChild: vi.fn(),
   stopRound: vi.fn(),
 }));
@@ -812,5 +813,49 @@ describe("@partition inspector interactions", () => {
       "aria-selected",
       "true",
     );
+  });
+
+  it("displays AI human title and summary in Inspector header and supports manual re-summarize", async () => {
+    const user = userEvent.setup();
+    apiMocks.ensureTopicSummaries.mockReset().mockResolvedValue({
+      ok: true,
+      enabled: true,
+      queued: ["claude-20261222-153334"],
+    });
+    const aiTopic = makeTopic("claude-20261222-153334", "idle", {
+      displayTitle: "Peer Dashboard 重构与无极路由",
+      displaySummary: "完成单抽屉无极路由重构并推送至 origin/main。",
+      summarySource: "ai",
+      summaryModel: "group/deepseek1214[1m]",
+    });
+    mocks.detail = makeDetail(aiTopic, [], { turns: [] });
+
+    const { container } = render(
+      <Inspector
+        topics={[aiTopic]}
+        selectedTopic="claude-20261222-153334"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(
+      container.querySelector('[data-inspector-topic="claude-20261222-153334"]'),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Peer Dashboard 重构与无极路由" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("完成单抽屉无极路由重构并推送至 origin/main。"),
+    ).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "AI 重新总结" }));
+    await waitFor(() => {
+      expect(apiMocks.ensureTopicSummaries).toHaveBeenCalledWith(
+        ["claude-20261222-153334"],
+        true,
+      );
+    });
   });
 });

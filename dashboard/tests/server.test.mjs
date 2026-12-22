@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { PeerStore } from "../src/peer-store.mjs";
 import { createServer } from "../src/server.mjs";
+import { TopicSummarizer } from "../src/topic-summarizer.mjs";
 
 async function write(filePath, content = "") {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -898,4 +899,80 @@ test("orchestration endpoint merges branch family and returns 404 for missing to
     { method: "POST" },
   );
   assert.equal(postResponse.status, 405);
+});
+
+test("POST /api/summaries/ensure filters invalid names, queues AI summaries, and refreshes overview", async (t) => {
+  const peerHome = await fs.mkdtemp(path.join(os.tmpdir(), "peer-sum-api-"));
+  t.after(() => fs.rm(peerHome, { recursive: true, force: true }));
+  const topicDir = path.join(peerHome, "topics", "sum-topic");
+  await write(path.join(topicDir, "meta"), "agent=claude\ncwd=/work/app\n");
+  await write(
+    path.join(topicDir, "state.json"),
+    JSON.stringify({
+      goal: "建立监控告警排查的主话题锚点。请仅回复 ANCHOR_READY。",
+      summary: "ANCHOR_READY",
+    }),
+  );
+
+  let server;
+  const store = new (await import("../src/peer-store.mjs")).PeerStore({
+    peerHome,
+    watch: false,
+  });
+  const summarizer = new TopicSummarizer({
+    peerHome,
+    store,
+    env: { MAGPIE_API_KEY: "test-key" },
+    onSummarized: (name) => store.invalidate(name),
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                title: "监控告警排查与定位",
+                digest: "已完成告警根因排查并归档结论。",
+              }),
+            },
+          },
+        ],
+      }),
+    }),
+  });
+  server = createServer({
+    peerHome,
+    store,
+    summarizer,
+    enableAiSummary: true,
+    watch: false,
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  // GET must return 405
+  const getResp = await fetch(`${baseUrl}/api/summaries/ensure`);
+  assert.equal(getResp.status, 405);
+
+  // POST filters traversal names and queues valid topic
+  const postResp = await fetch(`${baseUrl}/api/summaries/ensure`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topics: ["../etc/passwd", "sum-topic"] }),
+  });
+  assert.equal(postResp.status, 200);
+  const body = await postResp.json();
+  assert.deepEqual(body, { ok: true, enabled: true, queued: ["sum-topic"] });
+
+  // Wait briefly for async summarizer job to finish and persist cache
+  await new Promise((r) => setTimeout(r, 120));
+  const overviewResp = await fetch(`${baseUrl}/api/overview`);
+  const overview = await overviewResp.json();
+  const topic = overview.topics.find((item) => item.name === "sum-topic");
+  assert.equal(topic?.displayTitle, "监控告警排查与定位");
+  assert.equal(topic?.displaySummary, "已完成告警根因排查并归档结论。");
+  assert.equal(topic?.summarySource, "ai");
+  assert.equal(topic?.summaryStale, false);
 });

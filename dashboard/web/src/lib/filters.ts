@@ -31,7 +31,16 @@ export function matchesTopicFilters(
   }
   const query = filters.query.trim().toLocaleLowerCase();
   if (!query) return true;
-  return [topic.name, topic.agent, topic.repoName, topic.cwd, topic.session, topic.parent]
+  return [
+    topic.displayTitle,
+    topic.displaySummary,
+    topic.name,
+    topic.agent,
+    topic.repoName,
+    topic.cwd,
+    topic.session,
+    topic.parent,
+  ]
     .filter(Boolean)
     .join("\n")
     .toLocaleLowerCase()

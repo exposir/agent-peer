@@ -46,8 +46,15 @@ vi.mock("./Inspector", async () => {
 
 describe("InspectorDock Feishu-style single-drawer infinite routing", () => {
   const topics = [
-    makeTopic("root", "idle", { branches: ["root.b1"] }),
-    makeTopic("root.b1", "running", { parent: "root", branches: ["root.b1.c1"] }),
+    makeTopic("root", "idle", {
+      branches: ["root.b1"],
+      displayTitle: "主话题：无极路由重构",
+    }),
+    makeTopic("root.b1", "running", {
+      parent: "root",
+      branches: ["root.b1.c1"],
+      displayTitle: "前端抽屉栈实现",
+    }),
     makeTopic("root.b1.c1", "idle", { parent: "root.b1" }),
     makeTopic("root.b2", "idle", { parent: "root" }),
   ];
@@ -132,7 +139,9 @@ describe("InspectorDock Feishu-style single-drawer infinite routing", () => {
     const items = within(backMenu).getAllByRole("menuitem");
     expect(items).toHaveLength(2);
     expect(items[0]).toHaveAttribute("data-route-stack-item", "root.b1");
+    expect(items[0]).toHaveTextContent("前端抽屉栈实现");
     expect(items[1]).toHaveAttribute("data-route-stack-item", "root");
+    expect(items[1]).toHaveTextContent("主话题：无极路由重构");
 
     // Clicking L1 jumps directly to depth 0
     await user.click(items[1]);
@@ -161,5 +170,33 @@ describe("InspectorDock Feishu-style single-drawer infinite routing", () => {
     await user.click(screen.getByRole("button", { name: "close-root.b1.c1" }));
     expect(onCollapse).toHaveBeenCalledTimes(1);
     expect(onPopTopic).not.toHaveBeenCalled();
+  });
+
+  it("keeps paired < and > buttons visible without layout shift when only one direction is available", () => {
+    render(
+      <InspectorDock
+        topics={topics}
+        topicStack={["root", "root.b1"]}
+        navHistory={[["root"], ["root", "root.b1"]]}
+        navIndex={1}
+        navTransition={{ seq: 2, kind: "push" }}
+        wide={false}
+        canGoBack
+        canGoForward={false}
+        onToggleWide={vi.fn()}
+        onSelectRoot={vi.fn()}
+        onPushTopic={vi.fn()}
+        onPopTopic={vi.fn()}
+        onJumpDepth={vi.fn()}
+        onGoBack={vi.fn()}
+        onGoForward={vi.fn()}
+        onJumpHistory={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "返回上一层 (⌘[)" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "前进 (⌘])" })).toBeDisabled();
   });
 });

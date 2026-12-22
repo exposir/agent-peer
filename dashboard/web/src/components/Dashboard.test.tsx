@@ -14,6 +14,11 @@ import { Dashboard } from "./Dashboard";
 const hooks = vi.hoisted(() => ({
   overview: null as unknown,
   refresh: vi.fn(),
+  ensureTopicSummaries: vi.fn().mockResolvedValue({ ok: true, enabled: true, queued: [] }),
+}));
+
+vi.mock("../lib/api", () => ({
+  ensureTopicSummaries: (...args: unknown[]) => hooks.ensureTopicSummaries(...args),
 }));
 
 vi.mock("../hooks/use-overview-stream", () => ({
@@ -86,6 +91,7 @@ describe("@partition dashboard interactions", () => {
     resetDashboardStoreForTests();
     hooks.overview = overview;
     hooks.refresh.mockClear();
+    hooks.ensureTopicSummaries.mockClear();
     window.history.replaceState(null, "", "/");
   });
 
@@ -139,5 +145,29 @@ describe("@partition dashboard interactions", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(search).toHaveValue(""));
     expect(screen.queryByRole("button", { name: /命中/ })).not.toBeInTheDocument();
+  });
+
+  it("auto-prefetches AI summaries for visible stale topics without duplicate calls for same fingerprint", async () => {
+    const staleTopic = makeTopic("stale-a", "idle", {
+      summaryStale: true,
+      summaryFingerprint: "v1:t1:b0",
+    });
+    const freshTopic = makeTopic("fresh-b", "idle", {
+      summaryStale: false,
+      summaryFingerprint: "v1:t1:b0",
+      displayTitle: "已有缓存标题",
+    });
+    hooks.overview = makeOverview([staleTopic, freshTopic]);
+
+    const { rerender } = render(<Dashboard />);
+    await waitFor(() => {
+      expect(hooks.ensureTopicSummaries).toHaveBeenCalledTimes(1);
+    });
+    expect(hooks.ensureTopicSummaries).toHaveBeenCalledWith(["stale-a"]);
+
+    // Re-rendering with same fingerprint must not trigger duplicate summary request
+    rerender(<Dashboard />);
+    await new Promise((r) => setTimeout(r, 320));
+    expect(hooks.ensureTopicSummaries).toHaveBeenCalledTimes(1);
   });
 });

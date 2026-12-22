@@ -186,11 +186,40 @@ export const TopicCard = memo(function TopicCard({
         </div>
       </div>
 
-      <div className="topic-card-title" title={topic.name}>
-        {topic.name}
+      <div
+        className={cn(
+          "topic-card-title",
+          topic.displayTitle && "is-human-title",
+        )}
+        title={
+          topic.displayTitle
+            ? `${topic.displayTitle}\n${topic.name}`
+            : topic.name
+        }
+      >
+        {topic.displayTitle || topic.name}
       </div>
 
+      {topic.displaySummary ? (
+        <p
+          className="topic-card-summary"
+          title={
+            topic.summarySource === "ai" && topic.summaryModel
+              ? `${topic.displaySummary}\n（AI 总结 · ${topic.summaryModel}）`
+              : topic.displaySummary
+          }
+          data-topic-summary
+        >
+          {topic.displaySummary}
+        </p>
+      ) : null}
+
       <div className="topic-card-meta">
+        {topic.displayTitle ? (
+          <span className="meta-chip is-topic-id font-mono" title={topic.name}>
+            {truncateMiddle(topic.name, 22)}
+          </span>
+        ) : null}
         <span className="meta-chip" title={topic.agent || "agent 未记录"}>
           <Bot className="h-3 w-3" />
           {topic.agent || "agent?"}

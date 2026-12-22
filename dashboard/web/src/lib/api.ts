@@ -142,3 +142,13 @@ export function clearDeadlocks(topics: string[]) {
     body: JSON.stringify({ topics }),
   });
 }
+
+export function ensureTopicSummaries(topics: string[], force = false) {
+  return requestJson<{ ok: boolean; enabled: boolean; queued: string[] }>(
+    "/api/summaries/ensure",
+    {
+      method: "POST",
+      body: JSON.stringify({ topics, force }),
+    },
+  );
+}

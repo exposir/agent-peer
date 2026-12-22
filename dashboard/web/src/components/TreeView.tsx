@@ -98,12 +98,30 @@ const TreeRow = memo(function TreeRow({
         )}
       </span>
       <div className="min-w-0 flex-1">
-        <div className="tree-topic-name">{node.name}</div>
+        <div
+          className="tree-topic-name"
+          title={
+            node.displayTitle ? `${node.displayTitle}\n${node.name}` : node.name
+          }
+        >
+          {node.displayTitle || node.name}
+        </div>
         <div className="tree-topic-sub">
+          {node.displayTitle ? (
+            <>
+              <span className="font-mono">{node.name}</span>
+              <span>·</span>
+            </>
+          ) : null}
           <span>{displayValue(node.agent, "agent?")}</span>
           <span>/</span>
           <span>{displayValue(node.repoName, "repo?")}</span>
           {hasChildren && <span>· {node.children.length} branches</span>}
+          {node.displaySummary ? (
+            <span className="truncate text-[var(--muted-foreground)]">
+              · {node.displaySummary}
+            </span>
+          ) : null}
         </div>
       </div>
       <Badge tone={statusTone(node.status)} mono>

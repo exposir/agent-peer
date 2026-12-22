@@ -18,6 +18,7 @@ import { AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
 
 import { useLatestEvents } from "../hooks/use-latest-events";
 import { useOverviewStream } from "../hooks/use-overview-stream";
+import { ensureTopicSummaries } from "../lib/api";
 import { buildBoardColumns } from "../lib/board";
 import { buildStackUrl, getDeepLinkedStack } from "../lib/deep-link";
 import { getAgentOptions, getRepoOptions } from "../lib/filters";
@@ -58,6 +59,7 @@ export function Dashboard() {
   const inspectorRef = useRef<ImperativePanelHandle>(null);
   const initialInspectorStateApplied = useRef(false);
   const deepLinkApplied = useRef(false);
+  const summaryRequestedRef = useRef<Set<string>>(new Set());
   const { overview, connection, error, refresh } = useOverviewStream();
   const topics = overview?.topics || [];
   const latestEvents = useLatestEvents(topics);
@@ -234,6 +236,41 @@ export function Dashboard() {
       if (preferred) selectTopic(preferred.name, false, true);
     }
   }, [overview, selectTopic, setTopicStack, topics]);
+
+  useEffect(() => {
+    if (!overview || topics.length === 0) return;
+    const byName = new Map(topics.map((topic) => [topic.name, topic]));
+    const priorityNames = [
+      ...topicStack,
+      ...visibleTopicNames.slice(0, 24),
+    ];
+    const staleEntries: Array<{ name: string; reqKey: string }> = [];
+    const seen = new Set<string>();
+    for (const name of priorityNames) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const topic = byName.get(name);
+      if (!topic || !topic.summaryStale) continue;
+      const reqKey = `${name}:${topic.summaryFingerprint || topic.updatedAt || ""}`;
+      if (summaryRequestedRef.current.has(reqKey)) continue;
+      staleEntries.push({ name, reqKey });
+      if (staleEntries.length >= 16) break;
+    }
+    if (staleEntries.length === 0) return;
+    const timer = window.setTimeout(() => {
+      const toSend: string[] = [];
+      for (const entry of staleEntries) {
+        if (summaryRequestedRef.current.has(entry.reqKey)) continue;
+        summaryRequestedRef.current.add(entry.reqKey);
+        toSend.push(entry.name);
+      }
+      if (toSend.length === 0) return;
+      void ensureTopicSummaries(toSend).catch(() => {
+        // Silent degradation: Layer 0 heuristic summary remains visible
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [overview, topicStack, topics, visibleTopicNames]);
 
   useEffect(() => {
     if (!overview || topicStack.length === 0) return;

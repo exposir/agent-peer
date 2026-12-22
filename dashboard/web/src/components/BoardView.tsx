@@ -435,7 +435,7 @@ export function BoardView({
         items={columns.map((column) => column.id)}
         strategy={horizontalListSortingStrategy}
       >
-        <div className="kanban-board scroll-stable" data-peer-board>
+        <div className="kanban-board" data-peer-board>
           {columns.map((column, index) => (
             <SortableColumn
               key={column.id}

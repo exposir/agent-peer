@@ -6,7 +6,6 @@ import {
   Brain,
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -24,6 +23,7 @@ import {
   PinOff,
   Play,
   Radio,
+  Sparkles,
   Square,
   Terminal,
   TriangleAlert,
@@ -34,7 +34,7 @@ import {
 import { useLogStream } from "../hooks/use-log-stream";
 import { useTopicDetail } from "../hooks/use-topic-detail";
 import { useTopicCloseActions } from "../hooks/use-topic-close-actions";
-import { killChild } from "../lib/api";
+import { ensureTopicSummaries, killChild } from "../lib/api";
 import {
   displayValue,
   eventCategory,
@@ -809,6 +809,7 @@ export function Inspector({
   const pendingRestoreScrollRef = useRef<number | null>(null);
   const [pending, setPending] = useState<PendingOperation | null>(null);
   const [busy, setBusy] = useState(false);
+  const [summarizing, setSummarizing] = useState(false);
   const notify = useToastStore((state) => state.notify);
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
   const togglePinnedTopic = useDashboardStore((state) => state.togglePinnedTopic);
@@ -969,6 +970,23 @@ export function Inspector({
     }
   }
 
+  async function triggerAiResummary() {
+    if (!topic || summarizing) return;
+    setSummarizing(true);
+    try {
+      const res = await ensureTopicSummaries([topic.name], true);
+      if (res.enabled) {
+        notify("已触发 AI 重新总结，稍候自动刷新", "info");
+      } else {
+        notify("当前未启用 AI 总结服务", "info");
+      }
+    } catch (summaryError) {
+      notify(errorMessage(summaryError), "error");
+    } finally {
+      setSummarizing(false);
+    }
+  }
+
   if (!topic) {
     return (
       <aside className="inspector is-empty">
@@ -997,7 +1015,7 @@ export function Inspector({
       : null;
 
   return (
-    <aside className="inspector">
+    <aside className="inspector" data-inspector-topic={topic.name}>
       <header className="inspector-header">
         <div className="inspector-kicker">
           <span className="text-[var(--muted-foreground)]">peer://topics</span>
@@ -1008,9 +1026,29 @@ export function Inspector({
           <div className="inspector-title-lead">
             {routeNav}
             <div className="min-w-0 flex-1">
-              <h1 className="inspector-title" title={topic.name}>
-                {topic.name}
+              <h1
+                className="inspector-title"
+                title={
+                  topic.displayTitle
+                    ? `${topic.displayTitle}\n${topic.name}`
+                    : topic.name
+                }
+              >
+                {topic.displayTitle || topic.name}
               </h1>
+              {topic.displaySummary ? (
+                <p
+                  className="inspector-summary-line"
+                  title={
+                    topic.summarySource === "ai" && topic.summaryModel
+                      ? `${topic.displaySummary}\n（AI 总结 · ${topic.summaryModel}）`
+                      : topic.displaySummary
+                  }
+                  data-inspector-summary
+                >
+                  {topic.displaySummary}
+                </p>
+              ) : null}
               <div className="inspector-badges">
               <Badge tone={statusTone(topic.status)} mono>
                 {statusLabel(topic.status)}
@@ -1062,20 +1100,19 @@ export function Inspector({
               </IconButton>
             ) : null}
             <IconButton
+              label={summarizing ? "正在触发 AI 总结" : "AI 重新总结"}
+              disabled={summarizing}
+              onClick={() => void triggerAiResummary()}
+            >
+              <Sparkles className={cn("h-3.5 w-3.5", summarizing && "animate-pulse")} />
+            </IconButton>
+            <IconButton
               label={isPinned ? "取消置顶" : "置顶关注"}
               active={isPinned}
               onClick={() => togglePinnedTopic(topic.name)}
             >
               {isPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
             </IconButton>
-            {topic.parent && (
-              <IconButton
-                label={`跳转父话题 ${topic.parent}`}
-                onClick={() => drillTo(topic.parent!)}
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </IconButton>
-            )}
             {deadlocked && (
               <Button
                 variant="danger"

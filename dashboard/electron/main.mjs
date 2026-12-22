@@ -502,7 +502,10 @@ async function runSmokeCheck() {
         };
         const inspectorButton = document.querySelector('[data-topbar-item="inspector"]');
         const inspectorPanel = document.querySelector('.inspector-panel');
-        const inspectorTitle = () => document.querySelector('.inspector-title')?.textContent?.trim() || '';
+        const inspectorTitle = () =>
+          document.querySelector('[data-inspector-topic]')?.getAttribute('data-inspector-topic') ||
+          document.querySelector('.inspector-title')?.textContent?.trim() ||
+          '';
         const cards = [...document.querySelectorAll('[data-topic-card]')];
         const targetCard =
           cards.find((card) => card.getAttribute('data-topic-card') !== inspectorTitle()) ||
@@ -720,8 +723,10 @@ async function runSmokeCheck() {
               Number(
                 document.querySelector('[data-inspector-dock]')?.getAttribute('data-stack-depth') || '0',
               ) === initialDepth &&
-              Boolean(document.querySelector('[data-nav-action="forward"]')),
-            'back button pops one layer and reveals forward button',
+              Boolean(
+                document.querySelector('[data-nav-action="forward"]:not(:disabled)'),
+              ),
+            'back button pops one layer and enables forward button',
           );
           document.querySelector('[data-nav-action="forward"]')?.click();
           await waitFor(
@@ -740,6 +745,16 @@ async function runSmokeCheck() {
             'back button returns to base depth',
           );
           drawerRouteTested = true;
+        }
+
+        // Verify AI summary ensure endpoint responds 200 OK on embedded server
+        const ensureSummaryResp = await fetch('/api/summaries/ensure', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topics: [] }),
+        });
+        if (ensureSummaryResp.status !== 200) {
+          throw new Error('/api/summaries/ensure returned HTTP ' + ensureSummaryResp.status);
         }
 
         const deadlockCard = [...document.querySelectorAll('[data-topic-card]')]

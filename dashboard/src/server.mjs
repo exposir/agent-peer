@@ -4,11 +4,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  DEFAULT_PEER_HOME,
   PeerStore,
   PeerStoreError,
   validRawFileName,
   validTopicName,
 } from "./peer-store.mjs";
+import { TopicSummarizer } from "./topic-summarizer.mjs";
 import {
   clearDeadlock,
   clearDeadlocks,
@@ -109,6 +111,12 @@ function apiError(res, error) {
 
 function assertGet(req) {
   if (req.method !== "GET") {
+    throw new PeerStoreError("method not allowed", 405, "METHOD_NOT_ALLOWED");
+  }
+}
+
+function assertPost(req) {
+  if (req.method !== "POST") {
     throw new PeerStoreError("method not allowed", 405, "METHOD_NOT_ALLOWED");
   }
 }
@@ -600,6 +608,23 @@ async function handleApi(req, res, requestUrl, context) {
     return;
   }
 
+  if (segments[1] === "summaries" && segments[2] === "ensure" && segments.length === 3) {
+    assertPost(req);
+    const body = await readJsonBody(req);
+    const rawTopics = Array.isArray(body?.topics) ? body.topics : [];
+    const valid = rawTopics.filter((name) => validTopicName(String(name || "")));
+    const force = Boolean(body?.force);
+    const queued = context.summarizer
+      ? context.summarizer.enqueue(valid.slice(0, 30), { force })
+      : [];
+    sendJson(res, 200, {
+      ok: true,
+      enabled: Boolean(context.summarizer?.enabled),
+      queued,
+    });
+    return;
+  }
+
   if (segments[1] === "ops") {
     await handleOps(req, res, segments, context, requestUrl);
     if (req.method === "POST" && typeof context.store.invalidate === "function") {
@@ -693,8 +718,26 @@ export function createServer(options = {}) {
   );
   const peerSh =
     options.peerSh === undefined ? detectPeerSh() : options.peerSh;
+  const enableAiSummary =
+    options.enableAiSummary !== undefined
+      ? Boolean(options.enableAiSummary)
+      : peerHome === path.resolve(DEFAULT_PEER_HOME);
+  const summarizer =
+    options.summarizer ||
+    new TopicSummarizer({
+      peerHome,
+      store,
+      env: options.env,
+      enabled: enableAiSummary,
+      onSummarized: (topicName) => {
+        if (typeof store.invalidate === "function") {
+          store.invalidate(topicName);
+        }
+      },
+    });
   const context = {
     store,
+    summarizer,
     procInspector: options.procInspector,
     publicDir,
     signalProcess:
@@ -742,11 +785,29 @@ export function createServer(options = {}) {
     socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
   });
 
-  if (ownsStore && typeof store.close === "function") {
-    server.on("close", () => {
-      store.close();
-    });
+  if (enableAiSummary && summarizer.enabled) {
+    const warmTimer = setTimeout(() => {
+      void store
+        .getOverview()
+        .then((overview) => {
+          const candidates = (overview.topics || [])
+            .filter((topic) => topic.summaryStale)
+            .slice(0, 12)
+            .map((topic) => topic.name);
+          if (candidates.length > 0) summarizer.enqueue(candidates);
+        })
+        .catch(() => {});
+    }, 600);
+    warmTimer.unref?.();
+    server.on("close", () => clearTimeout(warmTimer));
   }
+
+  server.on("close", () => {
+    summarizer?.close?.();
+    if (ownsStore && typeof store.close === "function") {
+      store.close();
+    }
+  });
 
   return server;
 }

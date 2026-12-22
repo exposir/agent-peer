@@ -12,10 +12,15 @@ const mockHook = vi.hoisted(() => ({
   loading: false,
   error: null as string | null,
   reload: vi.fn(),
+  ensureTopicSummaries: vi.fn().mockResolvedValue({ ok: true, enabled: true, queued: [] }),
 }));
 
 vi.mock("../hooks/use-orchestration", () => ({
   useOrchestration: () => mockHook,
+}));
+
+vi.mock("../lib/api", () => ({
+  ensureTopicSummaries: (...args: unknown[]) => mockHook.ensureTopicSummaries(...args),
 }));
 
 const BASE_MS = Date.parse("2026-12-22T14:40:00+08:00");
@@ -300,6 +305,7 @@ describe("FlowView", () => {
     mockHook.loading = false;
     mockHook.error = null;
     mockHook.reload.mockClear();
+    mockHook.ensureTopicSummaries.mockClear();
   });
 
   it("renders topology, swimlanes with straggler badge, blackboard task tree and reply threads", async () => {
@@ -310,9 +316,17 @@ describe("FlowView", () => {
         branches: ["discuss-root.b1-fast", "discuss-root.b2-slow"],
         hasBoard: true,
         boardSummary: { posts: 2, tasksTotal: 2, tasksDone: 2, converged: true },
+        displayTitle: "并发编排与黑板收口验证",
+        displaySummary: "2 路异步分支均已合并并通过门禁。",
       }),
-      makeTopic("discuss-root.b1-fast", "merged", { parent: "discuss-root" }),
-      makeTopic("discuss-root.b2-slow", "merged", { parent: "discuss-root" }),
+      makeTopic("discuss-root.b1-fast", "merged", {
+        parent: "discuss-root",
+        displayTitle: "后端 SQLite 黑板读取实现",
+      }),
+      makeTopic("discuss-root.b2-slow", "merged", {
+        parent: "discuss-root",
+        displayTitle: "前端编排拓扑与泳道视图",
+      }),
       makeTopic("solo-topic", "idle"),
     ];
 
@@ -328,6 +342,10 @@ describe("FlowView", () => {
     expect(container.querySelector("[data-flow-view]")).toBeTruthy();
     expect(container.querySelector(".flow-sidebar")).toBeNull();
     expect(container.querySelector("[data-flow-board]")).toBeTruthy();
+    expect(screen.getAllByText("并发编排与黑板收口验证").length).toBeGreaterThan(0);
+    expect(screen.getByText("2 路异步分支均已合并并通过门禁。")).toBeVisible();
+    expect(screen.getAllByText("后端 SQLite 黑板读取实现").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("前端编排拓扑与泳道视图").length).toBeGreaterThan(0);
     expect(screen.getByText("实现 SQLite 黑板读取")).toBeVisible();
     expect(screen.getByText("实现前端编排流组件")).toBeVisible();
     expect(screen.getByText("后端 SQLite 读取验证通过")).toBeVisible();

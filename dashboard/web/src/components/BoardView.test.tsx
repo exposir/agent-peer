@@ -229,4 +229,22 @@ describe("@partition board interactions", () => {
       ]);
     });
   });
+
+  it("renders human displayTitle, displaySummary, and compact topic ID chip on summarized cards", () => {
+    const summarized = makeTopic("claude-20261222-173329", "idle", {
+      displayTitle: "今日新闻三路并行检索",
+      displaySummary: "3 路检索已归档，汇总 21 条核实新闻。",
+      summarySource: "ai",
+      summaryModel: "group/deepseek1214[1m]",
+    });
+    const { container } = render(
+      <BoardView topics={[summarized, ...topics]} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+    const card = container.querySelector(
+      '[data-topic-card="claude-20261222-173329"]',
+    ) as HTMLElement;
+    expect(within(card).getByText("今日新闻三路并行检索")).toBeVisible();
+    expect(within(card).getByText("3 路检索已归档，汇总 21 条核实新闻。")).toBeVisible();
+    expect(within(card).getByText("claude-20261222-173329")).toBeVisible();
+  });
 });

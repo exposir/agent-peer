@@ -15,9 +15,16 @@ import {
   IncrementalLogParser,
   detectAgent,
 } from "./log-parser.mjs";
+import {
+  buildSummaryFingerprint,
+  extractFallbackSummary,
+  readCachedAiSummary,
+  readTopicPreviewHead,
+} from "./topic-summarizer.mjs";
 
 const execFileAsync = promisify(execFile);
 
+export const DEFAULT_PEER_HOME = path.join(os.homedir(), ".peer");
 export const STALLED_THRESHOLD_SEC = 300;
 export const DEADLOCK_GRACE_SEC = 60;
 export const RAW_TAIL_CHARS = 64 * 1024;
@@ -141,6 +148,24 @@ function makeUsageSummary({
 }
 
 // Mirrors store.ReadUsageSummary: one JSON object per line; bad lines are skipped.
+function parseLatestUsageModel(text) {
+  if (!text) return null;
+  const lines = String(text).split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    try {
+      const obj = JSON.parse(trimmed);
+      if (typeof obj?.model === "string" && obj.model.trim()) {
+        return obj.model.trim();
+      }
+    } catch {
+      // skip corrupt line
+    }
+  }
+  return null;
+}
+
 export function parseUsageJsonl(text) {
   const sum = {
     turns: 0,
@@ -1070,6 +1095,7 @@ export class PeerStore {
     const stateSummary = trimOrNull(topicState?.summary);
     const usage =
       parseUsageJsonl(usageText) || parseStateUsage(topicState?.usage);
+    const topicModel = parseLatestUsageModel(usageText);
     const worktreeBranch = worktreeCleaned
       ? null
       : trimOrNull(worktreeKv.branch) || trimOrNull(topicState?.branch);
@@ -1214,12 +1240,51 @@ export class PeerStore {
     const touchedStats = await Promise.all(
       touchedNames.map((name) => statOrNull(path.join(dir, name))),
     );
-    for (const stat of touchedStats) {
-      if (stat?.isFile()) timestampCandidates.push(stat.mtimeMs);
+    const statByName = new Map();
+    for (let i = 0; i < touchedNames.length; i += 1) {
+      const stat = touchedStats[i];
+      if (stat?.isFile()) {
+        timestampCandidates.push(stat.mtimeMs);
+        statByName.set(touchedNames[i], stat.mtimeMs);
+      }
     }
     const updatedMs = Math.max(
       ...timestampCandidates.filter((value) => Number.isFinite(value)),
     );
+
+    const summaryFingerprint = buildSummaryFingerprint({
+      turns: logNames.length,
+      branchCount: branches.length,
+      latestLogMtimeMs: latestLogStat?.mtimeMs || 0,
+      transcriptMtimeMs: statByName.get("transcript.md") || 0,
+      stateMtimeMs: statByName.get("state.json") || 0,
+      taskMtimeMs: statByName.get("task") || 0,
+    });
+    const cachedAi = await readCachedAiSummary(this.peerHome, topic);
+    const aiFresh = Boolean(
+      cachedAi && cachedAi.fingerprint === summaryFingerprint,
+    );
+    let displayTitle = cachedAi?.title || null;
+    let displaySummary = cachedAi?.digest || null;
+    let summarySource = cachedAi ? "ai" : null;
+    if (!displayTitle) {
+      let previewHead = { taskText: "", transcriptHead: "" };
+      if (!goal && (rootNames.has("task") || rootNames.has("transcript.md"))) {
+        previewHead = await readTopicPreviewHead(dir);
+      }
+      const fallback = extractFallbackSummary({
+        name: topic,
+        repoName,
+        goal,
+        stateSummary,
+        taskText: previewHead.taskText,
+        transcriptHead: previewHead.transcriptHead,
+        branches,
+      });
+      displayTitle = fallback.title;
+      displaySummary = fallback.digest;
+      summarySource = fallback.source;
+    }
 
     const overviewGoal =
       !options.details && goal && goal.length > 240
@@ -1234,6 +1299,7 @@ export class PeerStore {
       name: topic,
       metaMissing,
       agent,
+      model: topicModel,
       session,
       cwd,
       repoName,
@@ -1258,6 +1324,12 @@ export class PeerStore {
       peerState,
       goal: overviewGoal,
       summary: overviewSummary,
+      displayTitle,
+      displaySummary,
+      summarySource,
+      summaryStale: !aiFresh,
+      summaryModel: cachedAi?.model || null,
+      summaryFingerprint,
       usage,
     };
 

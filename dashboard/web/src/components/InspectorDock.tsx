@@ -151,7 +151,7 @@ export function InspectorDock({
         items.push({
           key: `depth:${i}:${name}`,
           topicName: name,
-          label: shortTopicLabel(name, prev),
+          label: summary?.displayTitle || shortTopicLabel(name, prev),
           badge: `L${i + 1}`,
           tone: statusTone(summary?.status || "idle"),
           onSelect: () => {
@@ -174,7 +174,7 @@ export function InspectorDock({
       items.push({
         key: `hist-back:${i}:${name}`,
         topicName: name,
-        label: shortTopicLabel(name, prev),
+        label: summary?.displayTitle || shortTopicLabel(name, prev),
         badge: stack.length > 1 ? `${stack.length} 层` : "历史",
         tone: statusTone(summary?.status || "idle"),
         onSelect: () => {
@@ -199,7 +199,7 @@ export function InspectorDock({
       items.push({
         key: `hist-fwd:${i}:${name}`,
         topicName: name,
-        label: shortTopicLabel(name, prev),
+        label: summary?.displayTitle || shortTopicLabel(name, prev),
         badge: stack.length > 1 ? `L${stack.length}` : "前进",
         tone: statusTone(summary?.status || "idle"),
         onSelect: () => {
@@ -213,127 +213,133 @@ export function InspectorDock({
 
   const routeNav = showRouteNav ? (
     <div className="drawer-route-nav" data-drawer-route-nav>
-      {canStepBack ? (
-        <div
-          className="drawer-nav-anchor"
-          onMouseEnter={() => {
-            if (backMenuItems.length > 0) openHoverMenu("back");
-          }}
-          onMouseLeave={scheduleCloseMenu}
-        >
-          <button
-            type="button"
-            className={cn(
-              "drawer-nav-btn",
-              openMenu === "back" && "is-active",
-            )}
-            aria-label={depth > 1 ? "返回上一层 (⌘[)" : "后退 (⌘[)"}
-            aria-expanded={openMenu === "back"}
-            title={
-              depth > 1
+      <div
+        className="drawer-nav-anchor"
+        onMouseEnter={() => {
+          if (canStepBack && backMenuItems.length > 0) openHoverMenu("back");
+        }}
+        onMouseLeave={scheduleCloseMenu}
+      >
+        <button
+          type="button"
+          className={cn(
+            "drawer-nav-btn",
+            openMenu === "back" && "is-active",
+          )}
+          disabled={!canStepBack}
+          aria-label={depth > 1 ? "返回上一层 (⌘[)" : "后退 (⌘[)"}
+          aria-expanded={openMenu === "back"}
+          title={
+            !canStepBack
+              ? "暂无可返回历史"
+              : depth > 1
                 ? `返回 ${shortTopicLabel(topicStack[depth - 2])}（第 ${depth} 层 · 悬停展开路由栈 · ⌘[）`
                 : "后退（悬停查看历史 · ⌘[）"
-            }
-            data-nav-action="back"
-            onClick={handleStepBack}
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-
-          {openMenu === "back" && backMenuItems.length > 0 ? (
-            <div
-              className="drawer-stack-dropdown"
-              role="menu"
-              aria-label="路由栈历史"
-              data-route-stack-menu="back"
-              onMouseEnter={() => openHoverMenu("back")}
-              onMouseLeave={scheduleCloseMenu}
-            >
-              <div className="drawer-stack-dropdown-head">
-                {depth > 1 ? "路由栈（点击直达）" : "最近浏览"}
-              </div>
-              {backMenuItems.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  role="menuitem"
-                  className="drawer-stack-item"
-                  title={item.topicName}
-                  data-route-stack-item={item.topicName}
-                  onClick={item.onSelect}
-                >
-                  <span className={cn("drawer-stack-dot", `tone-${item.tone}`)} />
-                  <span className="drawer-stack-label font-mono">
-                    {item.label}
-                  </span>
-                  <span className="drawer-stack-badge font-mono tabular">
-                    {item.badge}
-                  </span>
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {canGoForward ? (
-        <div
-          className="drawer-nav-anchor"
-          onMouseEnter={() => {
-            if (forwardMenuItems.length > 0) openHoverMenu("forward");
-          }}
-          onMouseLeave={scheduleCloseMenu}
+          }
+          data-nav-action="back"
+          onClick={handleStepBack}
         >
-          <button
-            type="button"
-            className={cn(
-              "drawer-nav-btn",
-              openMenu === "forward" && "is-active",
-            )}
-            aria-label="前进 (⌘])"
-            title="前进（悬停查看前进栈 · ⌘]）"
-            data-nav-action="forward"
-            onClick={() => {
-              setOpenMenu(null);
-              onGoForward();
-            }}
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
+          <ChevronLeft className="h-3.5 w-3.5" />
+        </button>
 
-          {openMenu === "forward" && forwardMenuItems.length > 0 ? (
-            <div
-              className="drawer-stack-dropdown"
-              role="menu"
-              aria-label="前进历史"
-              data-route-stack-menu="forward"
-              onMouseEnter={() => openHoverMenu("forward")}
-              onMouseLeave={scheduleCloseMenu}
-            >
-              <div className="drawer-stack-dropdown-head">前进历史</div>
-              {forwardMenuItems.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  role="menuitem"
-                  className="drawer-stack-item"
-                  title={item.topicName}
-                  data-route-stack-item={item.topicName}
-                  onClick={item.onSelect}
-                >
-                  <span className={cn("drawer-stack-dot", `tone-${item.tone}`)} />
-                  <span className="drawer-stack-label font-mono">
-                    {item.label}
-                  </span>
-                  <span className="drawer-stack-badge font-mono tabular">
-                    {item.badge}
-                  </span>
-                </button>
-              ))}
+        {canStepBack && openMenu === "back" && backMenuItems.length > 0 ? (
+          <div
+            className="drawer-stack-dropdown"
+            role="menu"
+            aria-label="路由栈历史"
+            data-route-stack-menu="back"
+            onMouseEnter={() => openHoverMenu("back")}
+            onMouseLeave={scheduleCloseMenu}
+          >
+            <div className="drawer-stack-dropdown-head">
+              {depth > 1 ? "路由栈（点击直达）" : "最近浏览"}
             </div>
-          ) : null}
-        </div>
-      ) : null}
+            {backMenuItems.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                role="menuitem"
+                className="drawer-stack-item"
+                title={item.topicName}
+                data-route-stack-item={item.topicName}
+                onClick={item.onSelect}
+              >
+                <span className={cn("drawer-stack-dot", `tone-${item.tone}`)} />
+                <span className="drawer-stack-label font-mono">
+                  {item.label}
+                </span>
+                <span className="drawer-stack-badge font-mono tabular">
+                  {item.badge}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <div
+        className="drawer-nav-anchor"
+        onMouseEnter={() => {
+          if (canGoForward && forwardMenuItems.length > 0) {
+            openHoverMenu("forward");
+          }
+        }}
+        onMouseLeave={scheduleCloseMenu}
+      >
+        <button
+          type="button"
+          className={cn(
+            "drawer-nav-btn",
+            openMenu === "forward" && "is-active",
+          )}
+          disabled={!canGoForward}
+          aria-label="前进 (⌘])"
+          aria-expanded={openMenu === "forward"}
+          title={
+            canGoForward ? "前进（悬停查看前进栈 · ⌘]）" : "已是最新位置"
+          }
+          data-nav-action="forward"
+          onClick={() => {
+            if (!canGoForward) return;
+            setOpenMenu(null);
+            onGoForward();
+          }}
+        >
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+
+        {canGoForward && openMenu === "forward" && forwardMenuItems.length > 0 ? (
+          <div
+            className="drawer-stack-dropdown"
+            role="menu"
+            aria-label="前进历史"
+            data-route-stack-menu="forward"
+            onMouseEnter={() => openHoverMenu("forward")}
+            onMouseLeave={scheduleCloseMenu}
+          >
+            <div className="drawer-stack-dropdown-head">前进历史</div>
+            {forwardMenuItems.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                role="menuitem"
+                className="drawer-stack-item"
+                title={item.topicName}
+                data-route-stack-item={item.topicName}
+                onClick={item.onSelect}
+              >
+                <span className={cn("drawer-stack-dot", `tone-${item.tone}`)} />
+                <span className="drawer-stack-label font-mono">
+                  {item.label}
+                </span>
+                <span className="drawer-stack-badge font-mono tabular">
+                  {item.badge}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
     </div>
   ) : null;
 

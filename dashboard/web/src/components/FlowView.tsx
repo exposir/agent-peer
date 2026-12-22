@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Bot,
@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { useOrchestration } from "../hooks/use-orchestration";
+import { ensureTopicSummaries } from "../lib/api";
 import {
   formatDuration,
   statusLabel,
@@ -164,15 +165,15 @@ const GRAPH_PAD_Y = 16;
 const GRAPH_GAP = 8;
 const ROOT_X = 0;
 const ROOT_W = 185;
-const ROOT_H = 96;
+const ROOT_H = 110;
 const BRANCH_X = 220;
 const BRANCH_W = 410;
 const BOARD_X = 665;
 const BOARD_W = 160;
 const BOARD_H = 112;
 const CONVERGE_H = 112;
-const NODE_H = 94;
-const COMPACT_NODE_H = 78;
+const NODE_H = 108;
+const COMPACT_NODE_H = 88;
 
 function isBoardRef(name: string, known: Set<string>) {
   if (known.has(name)) return false;
@@ -458,6 +459,8 @@ function buildTopology(data: OrchestrationPayload): TopologyModel {
 
 function FlowNodeCard({
   node,
+  displayTitle,
+  displaySummary,
   box,
   selected,
   hovered,
@@ -466,6 +469,8 @@ function FlowNodeCard({
   onHover,
 }: {
   node: OrchestrationNode;
+  displayTitle?: string | null;
+  displaySummary?: string | null;
   box: GraphBox;
   selected: boolean;
   hovered: boolean;
@@ -483,9 +488,12 @@ function FlowNodeCard({
       ? node.runningElapsedSec * 1000
       : 0);
   const merged = Boolean(node.mergedAt) || node.status === "merged";
+  const rawSlug = node.label || node.name;
+  const primaryLabel = displayTitle || rawSlug;
   const title = [
+    displayTitle || null,
     node.name,
-    node.goal || node.task || node.summary || "",
+    displaySummary || node.goal || node.task || node.summary || "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -521,14 +529,24 @@ function FlowNodeCard({
       onBlur={() => onHover(null)}
     >
       <span className="flow-node-row flow-node-head">
-        <span className="flow-node-name font-mono">
-          {node.label || node.name}
+        <span
+          className={cn(
+            "flow-node-name",
+            displayTitle ? "is-human-title" : "font-mono",
+          )}
+        >
+          {primaryLabel}
         </span>
         <span className="flow-node-agent">
           <Bot className="h-2.5 w-2.5" />
           {node.agent || "agent?"}
         </span>
       </span>
+      {displayTitle ? (
+        <span className="flow-node-row flow-node-sub font-mono">
+          {rawSlug}
+        </span>
+      ) : null}
       <span className="flow-node-row flow-node-status">
         <span className="flow-node-status-main">
           {node.isRunning || node.status === "running" ? (
@@ -870,6 +888,12 @@ export function FlowView({
   const [expandedTasks, setExpandedTasks] = useState<Set<number>>(
     () => new Set(),
   );
+  const prefetchedFamilyRef = useRef<Set<string>>(new Set());
+
+  const topicByName = useMemo(
+    () => new Map(topics.map((topic) => [topic.name, topic])),
+    [topics],
+  );
 
   const activeRoot = useMemo(
     () => resolveRootTopic(topics, selectedTopic) || selectedTopic || null,
@@ -890,6 +914,32 @@ export function FlowView({
     }
     return data;
   }, [activeRoot, data]);
+
+  // Ensure any stale nodes in the viewed orchestration family get AI summaries
+  useEffect(() => {
+    if (!displayData?.nodes?.length) return;
+    const stale: Array<{ name: string; reqKey: string }> = [];
+    for (const node of displayData.nodes) {
+      const summary = topicByName.get(node.name);
+      if (!summary?.summaryStale) continue;
+      const reqKey = `${node.name}:${summary.summaryFingerprint || summary.updatedAt || ""}`;
+      if (prefetchedFamilyRef.current.has(reqKey)) continue;
+      stale.push({ name: node.name, reqKey });
+    }
+    if (stale.length === 0) return;
+    const timer = window.setTimeout(() => {
+      const names: string[] = [];
+      for (const entry of stale) {
+        if (prefetchedFamilyRef.current.has(entry.reqKey)) continue;
+        prefetchedFamilyRef.current.add(entry.reqKey);
+        names.push(entry.name);
+      }
+      if (names.length > 0) {
+        void ensureTopicSummaries(names).catch(() => {});
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [displayData?.nodes, topicByName]);
 
   const topology = useMemo(
     () => (displayData ? buildTopology(displayData) : null),
@@ -1060,11 +1110,25 @@ export function FlowView({
                     {orchestrationModeLabel(displayData.mode)}
                   </Badge>
                   <h2
-                    className="flow-summary-title font-mono"
-                    title={displayData.rootTopic}
+                    className={cn(
+                      "flow-summary-title",
+                      !topicByName.get(displayData.rootTopic)?.displayTitle &&
+                        "font-mono",
+                    )}
+                    title={
+                      topicByName.get(displayData.rootTopic)?.displayTitle
+                        ? `${topicByName.get(displayData.rootTopic)?.displayTitle}\n${displayData.rootTopic}`
+                        : displayData.rootTopic
+                    }
                   >
-                    {displayData.rootTopic}
+                    {topicByName.get(displayData.rootTopic)?.displayTitle ||
+                      displayData.rootTopic}
                   </h2>
+                  {topicByName.get(displayData.rootTopic)?.displayTitle ? (
+                    <span className="flow-summary-id font-mono">
+                      {displayData.rootTopic}
+                    </span>
+                  ) : null}
                   {rootNode ? (
                     <Badge tone={statusTone(rootNode.status)} mono>
                       {statusLabel(rootNode.status)}
@@ -1094,12 +1158,21 @@ export function FlowView({
                 </div>
               </div>
 
-              {displayData.goal || displayData.summaryText ? (
+              {topicByName.get(displayData.rootTopic)?.displaySummary ||
+              displayData.goal ||
+              displayData.summaryText ? (
                 <p
                   className="flow-summary-goal"
-                  title={displayData.goal || displayData.summaryText || ""}
+                  title={
+                    topicByName.get(displayData.rootTopic)?.displaySummary ||
+                    displayData.goal ||
+                    displayData.summaryText ||
+                    ""
+                  }
                 >
-                  {displayData.goal || displayData.summaryText}
+                  {topicByName.get(displayData.rootTopic)?.displaySummary ||
+                    displayData.goal ||
+                    displayData.summaryText}
                 </p>
               ) : null}
 
@@ -1288,6 +1361,14 @@ export function FlowView({
                       {topology.rootNode ? (
                         <FlowNodeCard
                           node={topology.rootNode}
+                          displayTitle={
+                            topicByName.get(topology.rootNode.name)
+                              ?.displayTitle
+                          }
+                          displaySummary={
+                            topicByName.get(topology.rootNode.name)
+                              ?.displaySummary
+                          }
                           box={topology.rootBox}
                           selected={focusedTopic === topology.rootNode.name}
                           hovered={hoveredTopic === topology.rootNode.name}
@@ -1304,10 +1385,13 @@ export function FlowView({
                           node,
                           displayData.metrics.medianBranchDurationMs,
                         );
+                        const branchTopic = topicByName.get(node.name);
                         return (
                           <FlowNodeCard
                             key={node.name}
                             node={node}
+                            displayTitle={branchTopic?.displayTitle}
+                            displaySummary={branchTopic?.displaySummary}
                             box={box}
                             selected={focusedTopic === node.name}
                             hovered={hoveredTopic === node.name}
@@ -1508,7 +1592,11 @@ export function FlowView({
                               className="flow-lane-label"
                               data-flow-lane-label={lane.name}
                               aria-label={`选择泳道 ${lane.name}`}
-                              title={lane.name}
+                              title={
+                                topicByName.get(lane.name)?.displayTitle
+                                  ? `${topicByName.get(lane.name)?.displayTitle}\n${lane.name}`
+                                  : lane.name
+                              }
                               onClick={() => onSelect(lane.name)}
                             >
                               <span
@@ -1519,8 +1607,16 @@ export function FlowView({
                                   )}`,
                                 )}
                               />
-                              <span className="flow-lane-name font-mono">
-                                {node?.label || lane.name}
+                              <span
+                                className={cn(
+                                  "flow-lane-name",
+                                  !topicByName.get(lane.name)?.displayTitle &&
+                                    "font-mono",
+                                )}
+                              >
+                                {topicByName.get(lane.name)?.displayTitle ||
+                                  node?.label ||
+                                  lane.name}
                               </span>
                               <span className="flow-lane-agent">
                                 {node?.agent || "—"}
