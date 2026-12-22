@@ -1,0 +1,228 @@
+package adapter
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/exposir/agent-peer/internal/proc"
+)
+
+func runCodex(opts RunOpts, env []string, model string) (RunResult, error) {
+	fbRaw := setting(opts, "codex_fallback_model", "PEER_CODEX_FALLBACK_MODEL")
+
+	cands := []string{model}
+	if fbRaw != "" {
+		for _, item := range strings.Split(fbRaw, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			dup := false
+			for _, prev := range cands {
+				if prev == item {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				cands = append(cands, item)
+			}
+		}
+	}
+
+	curMsg := opts.Prompt
+	curSid := opts.Session
+	qcount := 0
+	lastIdx := len(cands) - 1
+	var lastRes RunResult
+	var lastErr error
+
+	for idx, cur := range cands {
+		abortSec := 0
+		if idx < lastIdx {
+			abortSec = fallbackAbortSec(opts)
+		}
+		lastRes, curSid, lastErr = codexRunOnce(opts, env, curSid, curMsg, cur, abortSec)
+		if idx >= lastIdx {
+			break
+		}
+		ansInfo, statErr := os.Stat(opts.RawLog + ".answer")
+		ansEmpty := statErr != nil || ansInfo.Size() == 0
+		if (lastRes.ExitCode != 0 || ansEmpty) && proc.QuotaLine(opts.RawLog, curMsg) != "" {
+			qcount++
+			qbak := opts.RawLog + ".quota"
+			if qcount > 1 {
+				qbak = fmt.Sprintf("%s.quota.%d", opts.RawLog, qcount)
+			}
+			if rawBytes, err := os.ReadFile(opts.RawLog); err == nil {
+				_ = os.WriteFile(qbak, rawBytes, 0o644)
+			}
+			_ = os.Remove(opts.RawLog + ".err")
+			next := cands[idx+1]
+			role := "主模型"
+			if idx > 0 {
+				role = "兜底模型"
+			}
+			curLabel := cur
+			if curLabel == "" {
+				curLabel = "默认"
+			}
+			if curSid != "" {
+				fmt.Fprintf(stderrOf(opts), "[peer] codex %s（%s）额度不足，自动切换兜底模型 %s 接续会话 %s\n", role, curLabel, next, curSid)
+				curMsg = "上一模型在执行过程中因额度不足中断。请基于本会话上下文先检查当前工作目录是否已有部分改动，然后继续完成用户的上一条任务（不要重复做已完成的部分）：\n\n" + opts.Prompt
+			} else {
+				fmt.Fprintf(stderrOf(opts), "[peer] codex %s（%s）额度不足，自动切换兜底模型 %s 重新执行\n", role, curLabel, next)
+				curMsg = opts.Prompt
+			}
+			continue
+		}
+		break
+	}
+	return lastRes, lastErr
+}
+
+func codexRunOnce(opts RunOpts, env []string, session, msg, spec string, abortSec int) (RunResult, string, error) {
+	cleanSidecars(opts)
+	base := []string{"--json", "--skip-git-repo-check"}
+	if opts.Readonly {
+		base = append(base, "-s", "read-only", "-c", `approval_policy="never"`, "-c", `sandbox_permissions=["disk-full-read-access","network-full-access"]`)
+	} else {
+		base = append(base, "--dangerously-bypass-approvals-and-sandbox")
+	}
+	if spec != "" {
+		m, eff := splitModelEffort(spec)
+		if eff != "" {
+			base = append([]string{"-c", fmt.Sprintf(`model_reasoning_effort="%s"`, eff)}, base...)
+		}
+		if m != "" {
+			base = append([]string{"-m", m}, base...)
+		}
+	}
+
+	var args []string
+	if session == "" {
+		args = append([]string{"exec"}, base...)
+		if strings.HasPrefix(msg, "-") {
+			args = append(args, "--")
+		}
+		args = append(args, msg)
+	} else {
+		args = append([]string{"exec", "resume"}, base...)
+		if strings.HasPrefix(msg, "-") {
+			args = append(args, "--")
+		}
+		args = append(args, session, msg)
+	}
+
+	var watcher func(context.Context, func())
+	if abortSec > 0 {
+		rawPath := opts.RawLog
+		promptCopy := msg
+		limit := time.Duration(abortSec) * time.Second
+		watcher = func(ctx context.Context, killFn func()) {
+			ticker := time.NewTicker(500 * time.Millisecond)
+			defer ticker.Stop()
+			var firstSeen time.Time
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if proc.QuotaLine(rawPath, promptCopy) != "" {
+						if firstSeen.IsZero() {
+							firstSeen = time.Now()
+						} else if time.Since(firstSeen) >= limit {
+							killFn()
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+
+	res, err := runCommand(opts, env, "codex", args, watcher)
+	if err != nil {
+		return makeRunResult(opts, session, res.ExitCode, res.TimedOut), session, err
+	}
+	rc := res.ExitCode
+
+	got, parseErr := parseCodexOutput(opts)
+	if parseErr && rc == 0 {
+		rc = 1
+	}
+	if session != "" && got != "" && got != session {
+		appendText(proc.DiagFile(opts.RawLog), fmt.Sprintf("peer: codex 没有接上会话 %s（返回的是 %s），话题会话号保持不变\n", session, got))
+		if rc == 0 {
+			rc = 1
+		}
+	}
+	outSid := session
+	if outSid == "" && got != "" {
+		outSid = got
+	}
+	return makeRunResult(opts, outSid, rc, res.TimedOut), outSid, nil
+}
+
+func parseCodexOutput(opts RunOpts) (string, bool) {
+	raw, _ := os.ReadFile(opts.RawLog)
+	sid, last := "", ""
+	var errs []string
+	errFlag, sawJSON := false, false
+
+	for _, line := range strings.Split(string(raw), "\n") {
+		s := strings.TrimSpace(line)
+		if !strings.HasPrefix(s, "{") {
+			continue
+		}
+		d, ok := parseJSONMap(s)
+		if !ok {
+			continue
+		}
+		sawJSON = true
+		t := fieldStr(d, "type")
+		switch t {
+		case "thread.started":
+			if tid := fieldStr(d, "thread_id"); tid != "" {
+				sid = tid
+			}
+		case "error", "turn.failed":
+			errFlag = true
+			msg := fieldStr(d, "message")
+			if msg == "" {
+				if e := fieldMap(d, "error"); e != nil {
+					msg = fieldStr(e, "message")
+				}
+			}
+			if msg == "" {
+				msg = jsonStringify(d)
+			}
+			errs = append(errs, msg)
+		case "turn.completed":
+			errFlag = false
+			errs = errs[:0]
+		}
+		if t == "item.completed" {
+			item := fieldMap(d, "item")
+			if fieldStr(item, "type") == "agent_message" {
+				if txt := fieldStr(item, "text"); txt != "" {
+					last = txt
+				}
+			}
+		}
+	}
+
+	writeText(opts.RawLog+".answer", last)
+	if sawJSON {
+		var sb strings.Builder
+		for _, e := range errs {
+			sb.WriteString(e)
+			sb.WriteByte('\n')
+		}
+		writeText(opts.RawLog+".err", sb.String())
+	}
+	return sid, errFlag
+}
