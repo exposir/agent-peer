@@ -140,6 +140,105 @@ function parseBoardEntries(text) {
   return entries;
 }
 
+function usageNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function makeUsageSummary({
+  turns = 0,
+  inputTokens = 0,
+  outputTokens = 0,
+  cacheReadTokens = 0,
+  cacheWriteTokens = 0,
+  costUsd = 0,
+  durationMs = 0,
+} = {}) {
+  return {
+    turns: Math.max(0, Math.trunc(usageNumber(turns))),
+    inputTokens: usageNumber(inputTokens),
+    outputTokens: usageNumber(outputTokens),
+    cacheReadTokens: usageNumber(cacheReadTokens),
+    cacheWriteTokens: usageNumber(cacheWriteTokens),
+    totalTokens: usageNumber(inputTokens) + usageNumber(outputTokens),
+    costUsd: Math.round(usageNumber(costUsd) * 1e6) / 1e6,
+    durationMs: usageNumber(durationMs),
+  };
+}
+
+// Mirrors store.ReadUsageSummary: one JSON object per line; bad lines are skipped.
+export function parseUsageJsonl(text) {
+  const sum = {
+    turns: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+    durationMs: 0,
+  };
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    const raw = line.trim();
+    if (!raw) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    sum.turns += 1;
+    sum.inputTokens += usageNumber(parsed.input_tokens);
+    sum.outputTokens += usageNumber(parsed.output_tokens);
+    sum.cacheReadTokens += usageNumber(parsed.cache_read_tokens);
+    sum.cacheWriteTokens += usageNumber(parsed.cache_write_tokens);
+    sum.costUsd += usageNumber(parsed.cost_usd);
+    sum.durationMs += usageNumber(parsed.duration_ms);
+  }
+  if (sum.turns === 0) return null;
+  return makeUsageSummary(sum);
+}
+
+function parseStateUsage(usage) {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const summary = makeUsageSummary({
+    turns: usage.turns,
+    inputTokens: usage.input_tokens,
+    outputTokens: usage.output_tokens,
+    cacheReadTokens: usage.cache_read_tokens,
+    cacheWriteTokens: usage.cache_write_tokens,
+    costUsd: usage.cost_usd,
+    durationMs: usage.duration_ms,
+  });
+  return summary.turns > 0 ? summary : null;
+}
+
+function aggregateUsage(topics) {
+  let found = false;
+  const sum = {
+    turns: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+    durationMs: 0,
+  };
+  for (const topic of topics) {
+    const usage = topic.usage;
+    if (!usage) continue;
+    found = true;
+    sum.turns += usageNumber(usage.turns);
+    sum.inputTokens += usageNumber(usage.inputTokens);
+    sum.outputTokens += usageNumber(usage.outputTokens);
+    sum.cacheReadTokens += usageNumber(usage.cacheReadTokens);
+    sum.cacheWriteTokens += usageNumber(usage.cacheWriteTokens);
+    sum.costUsd += usageNumber(usage.costUsd);
+    sum.durationMs += usageNumber(usage.durationMs);
+  }
+  return found ? makeUsageSummary(sum) : null;
+}
+
 function parseBoardTasks(text) {
   const parsed = parseStateJson(text);
   if (!parsed || !Array.isArray(parsed.tasks)) return [];
@@ -716,6 +815,7 @@ export class PeerStore {
       mergedText,
       stateText,
       worktreeText,
+      usageText,
     ] = await Promise.all([
       readText(path.join(dir, "meta")),
       readText(path.join(dir, "lock", "info")),
@@ -726,6 +826,7 @@ export class PeerStore {
       readText(path.join(dir, "merged")),
       readText(path.join(dir, "state.json")),
       readText(path.join(dir, "worktree")),
+      readText(path.join(dir, "usage.jsonl")),
     ]);
 
     const meta = parseKeyValue(metaText);
@@ -739,6 +840,8 @@ export class PeerStore {
     const project = trimOrNull(topicState?.project);
     const goal = trimOrNull(topicState?.goal);
     const stateSummary = trimOrNull(topicState?.summary);
+    const usage =
+      parseUsageJsonl(usageText) || parseStateUsage(topicState?.usage);
     const worktreeBranch = worktreeCleaned
       ? null
       : trimOrNull(worktreeKv.branch) || trimOrNull(topicState?.branch);
@@ -904,6 +1007,7 @@ export class PeerStore {
       peerState,
       goal,
       summary: stateSummary,
+      usage,
     };
 
     const record = {
@@ -1002,6 +1106,7 @@ export class PeerStore {
           0,
         ),
         byAgent,
+        usage: aggregateUsage(topics),
       },
       locks: await this.getResourceLocks(),
       scopes: await this.getScopes(),
