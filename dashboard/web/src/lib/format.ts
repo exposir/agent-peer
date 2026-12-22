@@ -1,0 +1,91 @@
+import type { TopicStatus } from "../types";
+
+export {
+  displayValue,
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatRelativeTime,
+  parseTimestamp,
+} from "../../../src/formatters.mjs";
+
+export const STATUS_META: Record<
+  TopicStatus,
+  { label: string; tone: "neutral" | "green" | "red" | "amber" | "blue" }
+> = {
+  deadlock: { label: "死锁", tone: "red" },
+  stalled: { label: "卡住", tone: "amber" },
+  running: { label: "运行中", tone: "green" },
+  failed: { label: "失败", tone: "red" },
+  merged: { label: "已合并", tone: "green" },
+  unmerged: { label: "未合并", tone: "blue" },
+  idle: { label: "空闲", tone: "neutral" },
+};
+
+export function statusLabel(status: TopicStatus) {
+  return STATUS_META[status]?.label || status;
+}
+
+export function statusTone(status: TopicStatus) {
+  return STATUS_META[status]?.tone || "neutral";
+}
+
+export function eventCategory(kind: string) {
+  const value = String(kind || "").toLowerCase();
+  if (value === "thinking" || value === "reasoning") return "thinking";
+  if (value === "tool" || value === "tool_use" || value === "tool_result") {
+    return "tool";
+  }
+  if (value === "text" || value === "agent_message") return "text";
+  if (value === "error") return "error";
+  return "other";
+}
+
+export function truncateMiddle(value: string, max = 42) {
+  if (value.length <= max) return value;
+  const left = Math.ceil((max - 1) / 2);
+  const right = Math.floor((max - 1) / 2);
+  return `${value.slice(0, left)}…${value.slice(-right)}`;
+}
+
+export function shortModelName(value: string | null | undefined) {
+  const text = String(value || "").trim();
+  if (!text) return "未配置";
+  return text.replace(/^(?:group|codex)\//, "");
+}
+
+export function formatModelRoute(
+  mainValue: string | null | undefined,
+  fallbackValue: string | null | undefined,
+) {
+  const mainFull = String(mainValue || "").trim();
+  const fallbackFull = String(fallbackValue || "").trim();
+  const primary = shortModelName(mainFull);
+  const fallback = shortModelName(fallbackFull);
+  if (!mainFull && !fallbackFull) {
+    return {
+      primary: "未配置",
+      fallback: null,
+      label: "未配置",
+      fullTitle: "model route not configured",
+      same: true,
+    };
+  }
+  if (!fallbackFull || primary === fallback) {
+    return {
+      primary,
+      fallback: null,
+      label: primary,
+      fullTitle:
+        mainFull && fallbackFull ? `${mainFull} → ${fallbackFull}` : mainFull,
+      same: Boolean(fallbackFull),
+    };
+  }
+  return {
+    primary,
+    fallback,
+    label: `${primary} → ${fallback}`,
+    fullTitle: `${mainFull} → ${fallbackFull}`,
+    same: false,
+  };
+}

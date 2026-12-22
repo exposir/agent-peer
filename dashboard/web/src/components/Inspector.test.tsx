@@ -1,0 +1,605 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { resetDashboardStoreForTests } from "../store/use-dashboard-store";
+import {
+  makeDetail,
+  makeRound,
+  makeTopic,
+  makeTurn,
+} from "../test/fixtures";
+import type { LogState } from "../lib/log-state";
+import { Inspector } from "./Inspector";
+
+const apiMocks = vi.hoisted(() => ({
+  clearDeadlock: vi.fn(),
+  clearDeadlocks: vi.fn(),
+  killChild: vi.fn(),
+  stopRound: vi.fn(),
+}));
+
+vi.mock("../lib/api", () => apiMocks);
+
+const mocks = vi.hoisted(() => ({
+  detail: null as unknown,
+  log: {
+    file: "002-codex.log",
+    offset: 100,
+    events: [{ seq: 1, kind: "text", title: "event" }],
+    rawText: "",
+    sequenceGap: false,
+    awaitingSnapshot: false,
+  } as LogState,
+  reload: vi.fn(),
+}));
+
+vi.mock("../hooks/use-topic-detail", () => ({
+  useTopicDetail: () => ({
+    detail: mocks.detail,
+    loading: false,
+    error: null,
+    reload: mocks.reload,
+  }),
+}));
+
+vi.mock("../hooks/use-log-stream", () => ({
+  useLogStream: () => ({
+    log: mocks.log,
+    status: "live",
+    error: null,
+  }),
+}));
+
+const runningTopic = makeTopic("running-topic", "running");
+const plannedTopic = makeTopic("planned-topic", "idle", { hasPlan: true });
+const idleTopic = makeTopic("idle-topic", "idle");
+const otherIdleTopic = makeTopic("other-idle-topic", "idle");
+const deadlockTopic = makeTopic("deadlock-topic", "deadlock");
+const topics = [
+  runningTopic,
+  plannedTopic,
+  idleTopic,
+  otherIdleTopic,
+  deadlockTopic,
+];
+
+function transcriptTurns(count: number) {
+  return Array.from({ length: count }, (_, index) =>
+    makeTurn(
+      index + 1,
+      `### **主题 ${index + 1}**\n\n第 ${index + 1} 轮正文`,
+    ),
+  );
+}
+
+describe("@partition inspector interactions", () => {
+  beforeEach(() => {
+    resetDashboardStoreForTests();
+    apiMocks.clearDeadlock.mockReset().mockResolvedValue({
+      ok: true,
+      topic: "deadlock-topic",
+      cleared: true,
+      markerRemoved: true,
+      message: "已解除死锁",
+    });
+    apiMocks.clearDeadlocks.mockReset();
+    apiMocks.killChild.mockReset();
+    apiMocks.stopRound.mockReset().mockResolvedValue({
+      ok: true,
+      message: "已发送停止信号",
+    });
+    mocks.reload.mockClear();
+    mocks.detail = makeDetail(runningTopic, [
+      makeRound("001-codex.log", 1),
+      makeRound("002-codex.log", 2),
+    ]);
+    mocks.log = {
+      file: "002-codex.log",
+      offset: 100,
+      events: [{ seq: 1, kind: "text", title: "event" }],
+      rawText: "",
+      sequenceGap: false,
+      awaitingSnapshot: false,
+    };
+  });
+
+  it("preserves a manually selected historical log when rounds refresh", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <Inspector
+        topics={topics}
+        selectedTopic="running-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const select = screen.getByRole("combobox", { name: "选择轮次日志" });
+    await user.selectOptions(select, "001-codex.log");
+
+    mocks.detail = makeDetail(runningTopic, [
+      makeRound("002-codex.log", 2),
+      makeRound("001-codex.log", 1),
+    ]);
+    rerender(
+      <Inspector
+        topics={topics}
+        selectedTopic="running-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "选择轮次日志" }),
+      ).toHaveValue("001-codex.log");
+    });
+  });
+
+  it("pauses auto-scroll when the user moves upward and resumes from the bottom button", async () => {
+    const { container } = render(
+      <Inspector
+        topics={topics}
+        selectedTopic="running-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const stream = container.querySelector(".log-stream") as HTMLElement;
+    Object.defineProperties(stream, {
+      scrollHeight: { value: 1000, configurable: true },
+      clientHeight: { value: 200, configurable: true },
+      scrollTop: { value: 0, writable: true, configurable: true },
+    });
+    fireEvent.scroll(stream);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "回到底部" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("chooses the default tab by status but preserves a manual tab within the same topic", async () => {
+    const user = userEvent.setup();
+    const props = {
+      topics,
+      selectedTopic: "running-topic",
+      onSelect: vi.fn(),
+      onRefresh: vi.fn(),
+      onCollapse: vi.fn(),
+    };
+    const { rerender } = render(<Inspector {...props} />);
+    expect(screen.getByRole("tab", { name: /Live/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await user.click(screen.getByRole("tab", { name: /Branches/ }));
+    mocks.detail = makeDetail(runningTopic, [makeRound("002-codex.log", 2)]);
+    rerender(<Inspector {...props} />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Branches/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    mocks.detail = makeDetail(plannedTopic, [], {
+      plan: { raw: "# plan", nodes: [], decisions: [] },
+    });
+    rerender(<Inspector {...props} selectedTopic="planned-topic" />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Plan/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    mocks.detail = makeDetail(idleTopic);
+    rerender(<Inspector {...props} selectedTopic="idle-topic" />);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Transcript/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+  });
+
+  it("defaults to the latest two transcript turns and supports preview and all-state controls", async () => {
+    const user = userEvent.setup();
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(4),
+    });
+    const { container } = render(
+      <Inspector
+        topics={topics}
+        selectedTopic="idle-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const cards = [
+      ...container.querySelectorAll<HTMLElement>("[data-turn-card]"),
+    ];
+    expect(cards).toHaveLength(4);
+    expect(cards.map((card) => card.dataset.expanded)).toEqual([
+      "false",
+      "false",
+      "true",
+      "true",
+    ]);
+    expect(
+      within(cards[0]).getByText("主题 1"),
+    ).toHaveClass("turn-preview");
+
+    await user.click(
+      within(cards[0]).getByRole("button", { name: "展开第 #1 轮" }),
+    );
+    expect(cards[0]).toHaveAttribute("data-expanded", "true");
+    expect(cards[0].querySelector("pre")).toHaveTextContent("第 1 轮正文");
+
+    await user.click(screen.getByRole("button", { name: "全部折叠" }));
+    expect(cards.map((card) => card.dataset.expanded)).toEqual([
+      "false",
+      "false",
+      "false",
+      "false",
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "全部展开" }));
+    expect(cards.map((card) => card.dataset.expanded)).toEqual([
+      "true",
+      "true",
+      "true",
+      "true",
+    ]);
+  });
+
+  it("preserves manual transcript choices while appending a new expanded turn", async () => {
+    const user = userEvent.setup();
+    const props = {
+      topics,
+      selectedTopic: "idle-topic",
+      onSelect: vi.fn(),
+      onRefresh: vi.fn(),
+      onCollapse: vi.fn(),
+    };
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(3),
+    });
+    const { container, rerender } = render(<Inspector {...props} />);
+    const thirdCard = container.querySelector<HTMLElement>(
+      '[data-turn-card][data-turn-index="3"]',
+    );
+    expect(thirdCard).not.toBeNull();
+    await user.click(
+      within(thirdCard!).getByRole("button", { name: "折叠第 #3 轮" }),
+    );
+    expect(thirdCard).toHaveAttribute("data-expanded", "false");
+
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(4),
+    });
+    rerender(<Inspector {...props} />);
+    await waitFor(() => {
+      const cards = [
+        ...container.querySelectorAll<HTMLElement>("[data-turn-card]"),
+      ];
+      expect(cards.map((card) => card.dataset.expanded)).toEqual([
+        "false",
+        "true",
+        "false",
+        "true",
+      ]);
+    });
+  });
+
+  it("resets transcript defaults only when the selected topic changes", async () => {
+    const user = userEvent.setup();
+    const props = {
+      topics,
+      selectedTopic: "idle-topic",
+      onSelect: vi.fn(),
+      onRefresh: vi.fn(),
+      onCollapse: vi.fn(),
+    };
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(3),
+    });
+    const { container, rerender } = render(<Inspector {...props} />);
+    const firstCard = container.querySelector<HTMLElement>(
+      '[data-turn-card][data-turn-index="1"]',
+    );
+    expect(firstCard).toHaveAttribute("data-expanded", "false");
+    await user.click(
+      within(firstCard!).getByRole("button", { name: "展开第 #1 轮" }),
+    );
+    expect(firstCard).toHaveAttribute("data-expanded", "true");
+
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: transcriptTurns(3),
+    });
+    rerender(<Inspector {...props} />);
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-turn-card][data-turn-index="1"]'),
+      ).toHaveAttribute("data-expanded", "true");
+    });
+
+    mocks.detail = makeDetail(otherIdleTopic, [], {
+      turns: transcriptTurns(3),
+    });
+    rerender(<Inspector {...props} selectedTopic="other-idle-topic" />);
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-turn-card][data-turn-index="1"]'),
+      ).toHaveAttribute("data-expanded", "false");
+    });
+  });
+
+  it("folds only long live events to three lines and toggles them individually or in bulk", async () => {
+    const user = userEvent.setup();
+    mocks.log = {
+      file: "002-codex.log",
+      offset: 100,
+      events: [
+        {
+          seq: 1,
+          kind: "text",
+          title: "短事件",
+          detail: "短内容",
+        },
+        {
+          seq: 2,
+          kind: "thinking",
+          title: "长事件",
+          detail: "第一行\n第二行\n第三行\n第四行\n第五行",
+        },
+      ],
+      rawText: "",
+      sequenceGap: false,
+      awaitingSnapshot: false,
+    };
+    const { container } = render(
+      <Inspector
+        topics={topics}
+        selectedTopic="running-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const shortEvent = container.querySelector<HTMLElement>(
+      '[data-long-event="false"]',
+    );
+    const longEvent = container.querySelector<HTMLElement>(
+      '[data-long-event="true"]',
+    );
+    expect(shortEvent?.querySelector("[data-live-event-toggle]")).toBeNull();
+    expect(longEvent).toHaveAttribute("data-expanded", "false");
+    expect(
+      longEvent?.querySelector(".log-event-detail"),
+    ).toHaveClass("is-collapsed");
+
+    await user.click(
+      within(longEvent!).getByRole("button", { name: "展开长事件 2" }),
+    );
+    expect(longEvent).toHaveAttribute("data-expanded", "true");
+    expect(
+      within(longEvent!).getByRole("button", { name: "收起长事件 2" }),
+    ).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "收起长日志" }));
+    expect(longEvent).toHaveAttribute("data-expanded", "false");
+    await user.click(screen.getByRole("button", { name: "展开长日志" }));
+    expect(longEvent).toHaveAttribute("data-expanded", "true");
+  });
+
+  it("collapses parsed plan markdown but expands raw-only plans by default", async () => {
+    const user = userEvent.setup();
+    const parsedPlan = {
+      raw: "# 原始计划\nnode-1",
+      nodes: [
+        {
+          node: "node-1",
+          task: "实现折叠",
+          agent: "codex",
+          deps: "—",
+          rw: "web",
+          status: "done",
+        },
+      ],
+      decisions: [],
+    };
+    mocks.detail = makeDetail(plannedTopic, [], { plan: parsedPlan });
+    const { container, rerender } = render(
+      <Inspector
+        topics={topics}
+        selectedTopic="planned-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("tab", { name: /Plan/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const toggle = screen.getByRole("button", { name: /原始 plan.md/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector("[data-plan-raw]")).toBeNull();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(container.querySelector("[data-plan-raw]")).toHaveTextContent(
+      "node-1",
+    );
+    await user.click(toggle);
+    expect(container.querySelector("[data-plan-raw]")).toBeNull();
+
+    mocks.detail = makeDetail(plannedTopic, [], {
+      plan: { raw: "# 仅原始计划", nodes: [], decisions: [] },
+    });
+    rerender(
+      <Inspector
+        topics={topics}
+        selectedTopic="planned-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /原始 plan.md/ }),
+      ).toHaveAttribute("aria-expanded", "true");
+      expect(container.querySelector("[data-plan-raw]")).toHaveTextContent(
+        "# 仅原始计划",
+      );
+    });
+  });
+
+  it("shows and executes deadlock clearing from the Inspector header", async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    mocks.detail = makeDetail(deadlockTopic);
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="deadlock-topic"
+        onSelect={vi.fn()}
+        onRefresh={onRefresh}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const clear = screen.getByRole("button", { name: "解除死锁" });
+    expect(clear).toHaveAttribute("data-inspector-action", "clear-deadlock");
+    expect(
+      screen.queryByRole("button", { name: "停轮" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(clear);
+    const dialog = screen.getByRole("dialog", { name: "解除死锁" });
+    expect(dialog).toHaveTextContent("历史数据全部保留");
+    await user.click(
+      within(dialog).getByRole("button", { name: "确认解除" }),
+    );
+    await waitFor(() => {
+      expect(apiMocks.clearDeadlock).toHaveBeenCalledWith("deadlock-topic");
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(mocks.reload).toHaveBeenCalled();
+    });
+  });
+
+  it("renders read-only peerState and worktreeBranch badges in the header", () => {
+    const worktreeTopic = makeTopic("feature-ready-topic", "idle", {
+      peerState: "needs_you",
+      worktreeBranch: "peer/feature-ready.b1",
+      worktreePath: "/tmp/worktrees/feature-ready",
+      project: "peer-dashboard",
+      goal: "交付共享看板",
+    });
+    mocks.detail = makeDetail(worktreeTopic);
+    render(
+      <Inspector
+        topics={[...topics, worktreeTopic]}
+        selectedTopic="feature-ready-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/needs_you/)).toHaveTextContent("需要你");
+    expect(screen.getByText(/worktree peer\/feature-ready\.b1/)).toBeVisible();
+  });
+
+  it("renders shared board entries with seq, from, kind and text", () => {
+    mocks.detail = makeDetail(idleTopic, [], {
+      boardEntries: [
+        {
+          seq: 1,
+          time: "2026-12-21 19:50:00 CST",
+          from: "claude",
+          topic: "idle-topic",
+          kind: "note",
+          text: "第一版接口已完成",
+        },
+        {
+          seq: 2,
+          time: "2026-12-21 19:52:00 CST",
+          from: "codex",
+          topic: "idle-topic",
+          kind: "status",
+          text: "等待前端联调",
+        },
+      ],
+    });
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="idle-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    const board = screen.getByRole("region", { name: "共享看板（board）" });
+    expect(board.querySelectorAll("[data-board-entry]")).toHaveLength(2);
+    expect(within(board).getByText("#1")).toBeVisible();
+    expect(within(board).getByText("claude")).toBeVisible();
+    expect(within(board).getByText("note")).toBeVisible();
+    expect(within(board).getByText("第一版接口已完成")).toBeVisible();
+    expect(within(board).getByText("#2")).toBeVisible();
+    expect(within(board).getByText("codex")).toBeVisible();
+    expect(within(board).getByText("status")).toBeVisible();
+    expect(within(board).getByText("等待前端联调")).toBeVisible();
+  });
+
+  it("omits the board section and peer badges when optional fields are absent or empty", () => {
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="running-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("region", { name: "共享看板（board）" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/worktree/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/needs_you|verified|closed/)).not.toBeInTheDocument();
+    expect(screen.getByText("event")).toBeVisible();
+  });
+
+  it("does not render the board section when boardEntries is empty", () => {
+    mocks.detail = makeDetail(idleTopic, [], { boardEntries: [] });
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="idle-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("region", { name: "共享看板（board）" }),
+    ).not.toBeInTheDocument();
+  });
+});

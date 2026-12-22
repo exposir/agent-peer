@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+
+import { buildTopicUrl, getDeepLinkedTopic } from "./deep-link";
+import {
+  EMPTY_FILTERS,
+  filterTopics,
+  getAgentOptions,
+  getRepoOptions,
+} from "./filters";
+import type { TopicSummary } from "../types";
+import { formatModelRoute } from "./format";
+
+function topic(overrides: Partial<TopicSummary> & { name: string }): TopicSummary {
+  return {
+    status: "idle",
+    agent: "codex",
+    session: null,
+    cwd: "/repo",
+    repoName: "repo",
+    created: null,
+    updatedAt: "2026-12-03T10:00:00.000Z",
+    turns: 0,
+    parent: null,
+    branches: [],
+    merged: null,
+    hasPlan: false,
+    quotaFallbackCount: 0,
+    metaMissing: false,
+    deadlock: null,
+    running: null,
+    ...overrides,
+  };
+}
+
+describe("deep links", () => {
+  it("prefers query topic over legacy hash and rejects unsafe names", () => {
+    expect(getDeepLinkedTopic("?topic=query", "#topic=hash")).toBe("query");
+    expect(getDeepLinkedTopic("", "#topic=legacy")).toBe("legacy");
+    expect(getDeepLinkedTopic("?topic=../bad", "")).toBeNull();
+    expect(buildTopicUrl("topic.a", "/")).toBe("/?topic=topic.a");
+  });
+});
+
+describe("filters", () => {
+  it("combines query, agent, repo and active-alert filters", () => {
+    const topics = [
+      topic({ name: "run", status: "running", agent: "codex", repoName: "yike" }),
+      topic({ name: "stuck", status: "stalled", agent: "qoder", repoName: "yike" }),
+      topic({ name: "old", status: "failed", agent: "codex", repoName: "other" }),
+    ];
+    expect(
+      filterTopics(topics, {
+        ...EMPTY_FILTERS,
+        query: "yike",
+        agent: "qoder",
+        attentionOnly: true,
+      }).map((item) => item.name),
+    ).toEqual(["stuck"]);
+    expect(filterTopics(topics, { ...EMPTY_FILTERS, repo: "other" })).toHaveLength(1);
+    expect(getAgentOptions(topics)).toEqual(["codex", "qoder"]);
+    expect(getRepoOptions(topics)).toEqual(["other", "yike"]);
+  });
+});
+
+describe("model route formatting", () => {
+  it("strips provider prefixes and does not duplicate equal primary/fallback", () => {
+    const same = formatModelRoute(
+      "group/deepseek-flash-max-1m#max",
+      "group/deepseek-flash-max-1m#max",
+    );
+    expect(same.label).toBe("deepseek-flash-max-1m#max");
+    expect(same.label).not.toContain("→");
+    expect(same.fullTitle).toContain("group/deepseek-flash-max-1m#max");
+
+    const different = formatModelRoute(
+      "codex/gpt-6.2-sol#high",
+      "group/deepseek-flash-max-1m#max",
+    );
+    expect(different.label).toBe(
+      "gpt-6.2-sol#high → deepseek-flash-max-1m#max",
+    );
+  });
+});

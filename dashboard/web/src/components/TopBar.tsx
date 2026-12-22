@@ -1,0 +1,282 @@
+import {
+  Activity,
+  Bot,
+  FilterX,
+  LayoutGrid,
+  ListTree,
+  LockKeyhole,
+  Moon,
+  PanelRightClose,
+  PanelRightOpen,
+  Search,
+  Sun,
+  TriangleAlert,
+  Waypoints,
+  Wrench,
+} from "lucide-react";
+import type { RefObject } from "react";
+
+import { countActiveAlerts, filterTopics } from "../lib/filters";
+import { formatModelRoute } from "../lib/format";
+import { cn } from "../lib/utils";
+import { useDashboardStore } from "../store/use-dashboard-store";
+import type { Overview } from "../types";
+import type { ConnectionState } from "../hooks/use-overview-stream";
+import { Button, IconButton, Input, Select } from "./ui/primitives";
+
+const REQUIRED_LOCKS = ["phone", "deploy", "mac-gpu"] as const;
+
+export function TopBar({
+  overview,
+  connection,
+  agentOptions,
+  repoOptions,
+  onGc,
+  onToggleInspector,
+  searchInputRef,
+}: {
+  overview: Overview | null;
+  connection: ConnectionState;
+  agentOptions: string[];
+  repoOptions: string[];
+  onGc: () => void;
+  onToggleInspector: () => void;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+}) {
+  const theme = useDashboardStore((state) => state.theme);
+  const view = useDashboardStore((state) => state.view);
+  const filters = useDashboardStore((state) => state.filters);
+  const toggleTheme = useDashboardStore((state) => state.toggleTheme);
+  const setView = useDashboardStore((state) => state.setView);
+  const setFilter = useDashboardStore((state) => state.setFilter);
+  const resetFilters = useDashboardStore((state) => state.resetFilters);
+  const inspectorOpen = useDashboardStore((state) => state.inspectorOpen);
+  const topics = overview?.topics || [];
+  const alerts = countActiveAlerts(overview?.topics || []);
+  const filtersActive =
+    Boolean(filters.query.trim()) ||
+    filters.agent !== "all" ||
+    filters.repo !== "all" ||
+    filters.attentionOnly;
+  const visibleCount = filterTopics(topics, filters).length;
+  const locks = overview?.locks || [];
+  const lockStates = REQUIRED_LOCKS.map((resource) => ({
+    resource,
+    lock: locks.find((item) => item.resource === resource) || null,
+  }));
+  const occupiedLocks = lockStates.filter((item) => item.lock?.alive);
+  const staleLocks = lockStates.filter(
+    (item) => item.lock && !item.lock.alive,
+  );
+  const lockLabel =
+    occupiedLocks.length > 0
+      ? occupiedLocks.map((item) => item.resource).join(" · ")
+      : staleLocks.length > 0
+        ? `${staleLocks.map((item) => item.resource).join(" · ")} stale`
+        : `锁 0/${REQUIRED_LOCKS.length}`;
+  const lockTitle = lockStates
+    .map(({ resource, lock }) =>
+      lock
+        ? `${resource}: ${lock.alive ? "locked" : "stale"} · ${lock.topic || "unknown"} · pid ${lock.pid ?? "—"}`
+        : `${resource}: free`,
+    )
+    .join("\n");
+  const modelRoute = formatModelRoute(
+    overview?.config?.codex_model,
+    overview?.config?.codex_fallback_model,
+  );
+
+  return (
+    <header className="topbar">
+      <div className="topbar-primary">
+        <div className="brand-shell" data-topbar-item="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <Waypoints className="h-4 w-4" strokeWidth={1.7} />
+          </span>
+          <span className="brand-title">peer/dashboard</span>
+          <span
+            className={cn(
+              "connection-pill",
+              connection === "live" ? "is-live" : "is-reconnecting",
+            )}
+          >
+            <span className="connection-dot" />
+            {connection === "live" ? "LIVE" : "SYNC"}
+          </span>
+        </div>
+
+        <div className="topbar-primary-actions">
+          <div className="segmented-control" aria-label="视图切换">
+            <button
+              type="button"
+              className={cn("segmented-item", view === "board" && "is-active")}
+              data-topbar-item="view-board"
+              onClick={() => setView("board")}
+              title="看板视图"
+            >
+              <LayoutGrid className="h-3 w-3" />
+              <span>Board</span>
+            </button>
+            <button
+              type="button"
+              className={cn("segmented-item", view === "tree" && "is-active")}
+              data-topbar-item="view-tree"
+              onClick={() => setView("tree")}
+              title="树形视图"
+            >
+              <ListTree className="h-3 w-3" />
+              <span>Tree</span>
+            </button>
+          </div>
+
+          <IconButton
+            label={theme === "dark" ? "切换亮色主题" : "切换暗色主题"}
+            data-topbar-item="theme"
+            onClick={toggleTheme}
+          >
+            {theme === "dark" ? (
+              <Sun className="h-3.5 w-3.5" />
+            ) : (
+              <Moon className="h-3.5 w-3.5" />
+            )}
+          </IconButton>
+
+          <IconButton
+            label={inspectorOpen ? "收起检视器" : "展开检视器"}
+            data-topbar-item="inspector"
+            onClick={onToggleInspector}
+          >
+            {inspectorOpen ? (
+              <PanelRightClose className="h-3.5 w-3.5" />
+            ) : (
+              <PanelRightOpen className="h-3.5 w-3.5" />
+            )}
+          </IconButton>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            data-topbar-item="gc"
+            onClick={onGc}
+          >
+            <Wrench className="h-3.5 w-3.5" />
+            GC
+          </Button>
+        </div>
+      </div>
+
+      <div className="topbar-secondary">
+        <div className="topbar-filters">
+          <label className="search-shell" data-topbar-item="search">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+            <Input
+              ref={searchInputRef}
+              className="h-7 min-w-0 flex-1 border-0 bg-transparent px-0"
+              value={filters.query}
+              placeholder="搜索话题、agent、repo、cwd"
+              aria-label="全局搜索"
+              onChange={(event) => setFilter({ query: event.target.value })}
+            />
+          </label>
+
+          <Select
+            aria-label="Agent 筛选"
+            title="按 Agent 筛选"
+            data-topbar-item="agent-filter"
+            value={filters.agent}
+            onChange={(event) => setFilter({ agent: event.target.value })}
+          >
+            <option value="all">全部 agent</option>
+            {agentOptions.map((agent) => (
+              <option key={agent} value={agent}>
+                {agent}
+              </option>
+            ))}
+          </Select>
+
+          <Select
+            aria-label="仓库筛选"
+            title="按仓库筛选"
+            data-topbar-item="repo-filter"
+            value={filters.repo}
+            onChange={(event) => setFilter({ repo: event.target.value })}
+          >
+            <option value="all">全部 repo</option>
+            {repoOptions.map((repo) => (
+              <option key={repo} value={repo}>
+                {repo}
+              </option>
+            ))}
+          </Select>
+
+          {filtersActive && (
+            <button
+              type="button"
+              className="filter-status"
+              data-topbar-item="filter-status"
+              onClick={resetFilters}
+              title="清除搜索、Agent、Repo 和活跃告警筛选"
+            >
+              <FilterX className="h-3 w-3" />
+              <span className="font-mono tabular">
+                命中 {visibleCount}/{topics.length}
+              </span>
+              <span>重置</span>
+            </button>
+          )}
+        </div>
+
+        <div className="topbar-telemetry">
+          <span
+            className="telemetry-pill font-mono tabular"
+            data-topbar-item="capacity"
+            title={`并发 ${overview?.concurrency.running ?? "—"} / ${overview?.concurrency.limit ?? "—"}`}
+          >
+            <Activity className="h-3 w-3 text-[var(--green)]" />
+            {overview?.concurrency.running ?? "—"}/
+            {overview?.concurrency.limit ?? "—"}
+          </span>
+
+          <button
+            type="button"
+            className={cn(
+              "telemetry-pill",
+              alerts > 0 && "has-alert",
+              filters.attentionOnly && "is-active",
+            )}
+            data-topbar-item="alerts"
+            title={`${alerts} 个活跃告警；点击筛选 Attention 列`}
+            onClick={() =>
+              setFilter({ attentionOnly: !filters.attentionOnly })
+            }
+          >
+            <TriangleAlert className="h-3 w-3" />
+            <span className="font-mono tabular">{alerts} 告警</span>
+          </button>
+
+          <span
+            className={cn(
+              "telemetry-pill",
+              occupiedLocks.length > 0 && "is-busy",
+              staleLocks.length > 0 && "has-alert",
+            )}
+            data-topbar-item="locks"
+            title={lockTitle}
+          >
+            <LockKeyhole className="h-3 w-3" />
+            <span className="font-mono tabular">{lockLabel}</span>
+          </span>
+
+          <span
+            className="telemetry-pill telemetry-model"
+            data-topbar-item="model"
+            title={modelRoute.fullTitle}
+          >
+            <Bot className="h-3 w-3 shrink-0 text-[var(--subtle-foreground)]" />
+            <span className="model-route-label font-mono">{modelRoute.label}</span>
+          </span>
+        </div>
+      </div>
+    </header>
+  );
+}
