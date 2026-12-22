@@ -31,9 +31,10 @@ type TopicState struct {
 	Turns     int    `json:"turns"`
 	Goal      string `json:"goal"`
 	Summary   string `json:"summary"`
-	MergedAt  string `json:"merged_at"`
-	ClosedAt  string `json:"closed_at"`
-	UpdatedAt string `json:"updated_at"`
+	MergedAt  string        `json:"merged_at"`
+	ClosedAt  string        `json:"closed_at"`
+	UpdatedAt string        `json:"updated_at"`
+	Usage     *UsageSummary `json:"usage,omitempty"`
 }
 
 var rawLogRe = regexp.MustCompile(`^\d+-[A-Za-z0-9._-]+\.log$`)
@@ -334,6 +335,7 @@ func StateWrite(dir, status string, lastRC int, goalHint, summary string) error 
 		MergedAt:  ReadTrim(filepath.Join(dir, "merged")),
 		ClosedAt:  ReadTrim(filepath.Join(dir, "closed")),
 		UpdatedAt: NowISO(),
+		Usage:     ReadUsageSummary(dir),
 	}
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {

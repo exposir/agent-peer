@@ -32,4 +32,5 @@ type RunResult struct {
 	AnswerFile string
 	ExitCode   int
 	TimedOut   bool
+	Usage      *store.UsageRecord
 }
