@@ -31,20 +31,24 @@ function validExecutable(filePath) {
 }
 
 function commandOnPath() {
-  try {
-    const output = execFileSync(
-      process.platform === "win32" ? "where" : "which",
-      ["peer.sh"],
-      {
-        encoding: "utf8",
-        timeout: 3000,
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    ).trim();
-    return output.split(/\r?\n/).find(Boolean) || null;
-  } catch {
-    return null;
+  for (const name of ["peer-bin", "peer.sh"]) {
+    try {
+      const output = execFileSync(
+        process.platform === "win32" ? "where" : "which",
+        [name],
+        {
+          encoding: "utf8",
+          timeout: 3000,
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      ).trim();
+      const found = output.split(/\r?\n/).find(Boolean);
+      if (found) return found;
+    } catch {
+      // try next candidate
+    }
   }
+  return null;
 }
 
 export function detectPeerSh(options = {}) {
@@ -52,7 +56,11 @@ export function detectPeerSh(options = {}) {
   if (env.PEER_SH) return path.resolve(env.PEER_SH);
 
   const home = options.homeDir || os.homedir();
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..");
   const candidates = [
+    path.join(repoRoot, "scripts", "peer-shim.sh"),
+    path.join(repoRoot, "bin", "peer-bin"),
+    path.join(home, ".local", "bin", "peer-bin"),
     path.join(home, "ai-home", "repos", "harness", "skills", "peer", "scripts", "peer.sh"),
     path.join(home, ".agents", "skills", "peer", "scripts", "peer.sh"),
     path.join(home, ".codex", "skills", "peer", "scripts", "peer.sh"),
