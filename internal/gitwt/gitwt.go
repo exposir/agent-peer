@@ -1,0 +1,484 @@
+package gitwt
+
+import (
+	"bytes"
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/exposir/agent-peer/internal/store"
+)
+
+var slugUnsafeRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// ReadInfo parses $branchDir/worktree metadata (missing fields yield empty strings).
+func ReadInfo(branchDir string) WorktreeInfo {
+	m := store.ParseKV(filepath.Join(branchDir, "worktree"))
+	return WorktreeInfo{
+		Path:    m["path"],
+		Branch:  m["branch"],
+		Repo:    m["repo"],
+		BaseRef: m["base_ref"],
+		BaseSHA: m["base_sha"],
+		Cleaned: m["cleaned"],
+	}
+}
+
+// RepoSlug returns "<sanitized-basename>-<8 hex>" matching peer.sh:wt_repo_slug.
+// Note: peer.sh hashes the resolved real path with SHA-1 (first 8 hex chars).
+func RepoSlug(repoRoot string) string {
+	p := repoRoot
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	} else if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	base := slugUnsafeRe.ReplaceAllString(filepath.Base(p), "-")
+	base = strings.Trim(base, "-.")
+	if base == "" {
+		base = "repo"
+	}
+	sum := sha1.Sum([]byte(p))
+	return base + "-" + hex.EncodeToString(sum[:])[:8]
+}
+
+func nowString() string {
+	return time.Now().Format("2006-01-02 15:04:05 MST")
+}
+
+func gitRun(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	err := cmd.Run()
+	return out.String(), err
+}
+
+func gitRunCombined(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func countNonEmptyLines(out string) int {
+	out = strings.TrimRight(out, "\n")
+	if out == "" {
+		return 0
+	}
+	n := 0
+	for _, ln := range strings.Split(out, "\n") {
+		if ln != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func dirtyCount(dir string) int {
+	out, _ := gitRun(dir, "status", "--porcelain")
+	return countNonEmptyLines(out)
+}
+
+// aheadCount returns `git rev-list --count HEAD..<branch>`, falling back to fallback on any error.
+func aheadCount(repo, branch string, fallback string) string {
+	out, err := gitRun(repo, "rev-list", "--count", "HEAD.."+branch)
+	if err != nil {
+		return fallback
+	}
+	v := strings.TrimSpace(out)
+	if v == "" {
+		return fallback
+	}
+	return v
+}
+
+func isNonNegInt(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeCheck mirrors peer.sh:wt_merge_check: runs `git merge-tree --write-tree HEAD <branch>`.
+// Returns (conflictLines, ok); ok=false means the merge would conflict.
+func mergeCheck(repo, branch string) (string, bool) {
+	out, err := gitRunCombined(repo, "merge-tree", "--write-tree", "HEAD", branch)
+	if err == nil {
+		return "", true
+	}
+	var lines []string
+	for _, ln := range strings.Split(out, "\n") {
+		if strings.HasPrefix(ln, "CONFLICT ") {
+			lines = append(lines, ln)
+		}
+	}
+	return strings.Join(lines, "\n"), false
+}
+
+func appendCleaned(branchDir string) error {
+	f, err := os.OpenFile(filepath.Join(branchDir, "worktree"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString("cleaned=" + nowString() + "\n")
+	return err
+}
+
+// Create allocates a non-colliding peer/<branch>[-N] branch, adds a managed worktree under
+// $PEER_HOME/worktrees/<slug>/<branch>, and writes $branchDir/worktree metadata.
+func Create(cfg *store.Config, branch, repoRoot, baseRef string) (WorktreeInfo, error) {
+	if baseRef == "" {
+		baseRef = "HEAD"
+	}
+	if _, err := gitRun(repoRoot, "rev-parse", "--git-dir"); err != nil {
+		return WorktreeInfo{}, fmt.Errorf("--worktree 只能在 git 仓库里使用：%s", repoRoot)
+	}
+	baseSHA, err := gitRun(repoRoot, "rev-parse", "--verify", baseRef+"^{commit}")
+	if err != nil {
+		return WorktreeInfo{}, fmt.Errorf("无效的 --base 引用：%s", baseRef)
+	}
+	baseSHA = strings.TrimSpace(baseSHA)
+
+	slug := RepoSlug(repoRoot)
+	wtDir := filepath.Join(cfg.WorktreesDir(), slug, branch)
+	wtBranch := "peer/" + branch
+	i := 1
+	for {
+		if _, err := gitRun(repoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+wtBranch); err != nil {
+			break
+		}
+		i++
+		wtBranch = fmt.Sprintf("peer/%s-%d", branch, i)
+	}
+	if err := os.MkdirAll(filepath.Dir(wtDir), 0o755); err != nil {
+		return WorktreeInfo{}, fmt.Errorf("创建 worktree 失败：%s", wtDir)
+	}
+	if _, err := gitRun(repoRoot, "worktree", "add", "-b", wtBranch, wtDir, baseSHA); err != nil {
+		return WorktreeInfo{}, fmt.Errorf("创建 worktree 失败：%s", wtDir)
+	}
+
+	branchDir := cfg.TopicDir(branch)
+	content := fmt.Sprintf("path=%s\nbranch=%s\nrepo=%s\nbase_ref=%s\nbase_sha=%s\n",
+		wtDir, wtBranch, repoRoot, baseRef, baseSHA)
+	if err := os.MkdirAll(branchDir, 0o755); err != nil {
+		return WorktreeInfo{}, err
+	}
+	if err := os.WriteFile(filepath.Join(branchDir, "worktree"), []byte(content), 0o644); err != nil {
+		return WorktreeInfo{}, err
+	}
+	return WorktreeInfo{
+		Path:    wtDir,
+		Branch:  wtBranch,
+		Repo:    repoRoot,
+		BaseRef: baseRef,
+		BaseSHA: baseSHA,
+	}, nil
+}
+
+// PreflightOne mirrors peer.sh:wt_preflight_one.
+// out is the exact user-facing report; err is non-nil (return code 1 semantics) when the
+// worktree is missing, dirty, or would conflict.
+func PreflightOne(branchDir string) (string, error) {
+	b := filepath.Base(filepath.Clean(branchDir))
+	wtFile := filepath.Join(branchDir, "worktree")
+	if _, err := os.Stat(wtFile); err != nil {
+		return fmt.Sprintf("分支 %s：无托管 worktree（常规分支）\n", b), nil
+	}
+	info := ReadInfo(branchDir)
+	if info.Cleaned != "" {
+		return fmt.Sprintf("分支 %s：worktree 已清理（%s）\n", b, info.Cleaned), nil
+	}
+	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
+		return fmt.Sprintf("分支 %s：worktree 目录已不存在（%s）\n", b, info.Path),
+			fmt.Errorf("分支 %s 的 worktree 目录已不存在（%s）", b, info.Path)
+	}
+
+	dirty := dirtyCount(info.Path)
+	ahead := aheadCount(info.Repo, info.Branch, "0")
+	conflicts := ""
+	bad := false
+	if dirty > 0 {
+		bad = true
+	}
+	if isNonNegInt(ahead) && ahead != "0" {
+		var ok bool
+		conflicts, ok = mergeCheck(info.Repo, info.Branch)
+		if !ok {
+			bad = true
+		}
+	}
+
+	check := "clean"
+	if bad {
+		check = "blocked"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "分支 %s：branch=%s ahead=%s dirty=%d check=%s\n", b, info.Branch, ahead, dirty, check)
+	if dirty > 0 {
+		sb.WriteString("  未提交改动（先让该分支提交或清理）：\n")
+		if out, err := gitRun(info.Path, "status", "--short"); err == nil {
+			lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+			for i, ln := range lines {
+				if i >= 15 {
+					break
+				}
+				if ln == "" && len(lines) == 1 {
+					break
+				}
+				sb.WriteString("    " + ln + "\n")
+			}
+		}
+	}
+	if conflicts != "" {
+		sb.WriteString("  预计合并冲突：\n")
+		for _, ln := range strings.Split(conflicts, "\n") {
+			sb.WriteString("    " + ln + "\n")
+		}
+	}
+	out := sb.String()
+	if bad {
+		return out, fmt.Errorf("分支 %s 未通过合入预检", b)
+	}
+	return out, nil
+}
+
+// LandOne mirrors peer.sh:wt_land_one: acquires the branch-dir mutex, re-validates cleanliness,
+// conflict-checks and merges with --no-ff into the main repo, removes the worktree and branch,
+// and appends cleaned=<now> to $branchDir/worktree.
+// Returned errors are the exact message to print after "peer: " (die convention).
+func LandOne(branchDir string) error {
+	b := filepath.Base(filepath.Clean(branchDir))
+	lockDir := filepath.Join(branchDir, "lock")
+	if !store.TryMutex(lockDir, os.Stderr) {
+		return fmt.Errorf("分支 %s 还有轮次在进行，等它结束再合并", b)
+	}
+	defer os.RemoveAll(lockDir)
+
+	if _, err := os.Stat(filepath.Join(branchDir, "worktree")); err != nil {
+		return nil
+	}
+	info := ReadInfo(branchDir)
+	if info.Cleaned != "" {
+		return nil
+	}
+	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
+		return fmt.Errorf("分支 %s 的 worktree 目录不存在：%s", b, info.Path)
+	}
+
+	dirty := dirtyCount(info.Path)
+	if dirty != 0 {
+		return fmt.Errorf("分支 %s 的 worktree（%s）还有 %d 个未提交文件；先用 ask %s 让它提交或清理后再 --land",
+			b, info.Path, dirty, b)
+	}
+	mainOut, _ := gitRun(info.Repo, "status", "--porcelain", "--untracked-files=no")
+	mainDirty := countNonEmptyLines(mainOut)
+	if mainDirty != 0 {
+		return fmt.Errorf("主仓库（%s）有 %d 个未提交的已跟踪改动；先清理主工作树再 --land", info.Repo, mainDirty)
+	}
+
+	ahead := aheadCount(info.Repo, info.Branch, "0")
+	if isNonNegInt(ahead) && ahead != "0" {
+		conflicts, ok := mergeCheck(info.Repo, info.Branch)
+		if !ok {
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "分支 %s（%s）合入主仓库会冲突，未改动主工作树：", b, info.Branch)
+			for _, ln := range strings.Split(conflicts, "\n") {
+				if ln == "" {
+					continue
+				}
+				sb.WriteString("\n  " + ln)
+			}
+			sb.WriteString("\npeer: 可用 ask " + b + " 让该持久化分支先基于最新主干解冲突")
+			return errors.New(sb.String())
+		}
+		if _, err := gitRun(info.Repo, "merge", "--no-ff", info.Branch, "-m", "peer: merge "+info.Branch); err != nil {
+			return fmt.Errorf("合入分支 %s 失败", info.Branch)
+		}
+	}
+
+	if _, err := gitRun(info.Repo, "worktree", "remove", info.Path); err != nil {
+		return fmt.Errorf("移除 worktree 失败：%s", info.Path)
+	}
+	_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
+	if err := appendCleaned(branchDir); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "[peer] 已合入 %s（%s 提交）并清理 worktree（%s）\n", info.Branch, ahead, info.Path)
+	return nil
+}
+
+// CleanupOne mirrors peer.sh:wt_cleanup_if_safe.
+// Only removes the worktree/branch when dirty==0 && ahead==0; otherwise keeps it and prints a hint.
+func CleanupOne(branchDir string) error {
+	b := filepath.Base(filepath.Clean(branchDir))
+	if _, err := os.Stat(filepath.Join(branchDir, "worktree")); err != nil {
+		return nil
+	}
+	info := ReadInfo(branchDir)
+	if info.Cleaned != "" {
+		return nil
+	}
+	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
+		return nil
+	}
+	dirty := dirtyCount(info.Path)
+	ahead := aheadCount(info.Repo, info.Branch, "1")
+	if dirty > 0 || ahead != "0" {
+		fmt.Fprintf(os.Stderr, "[peer] 保留分支 %s 的 worktree（dirty=%d ahead=%s）：请用 merge --land 合入或 drop --force 放弃\n",
+			b, dirty, ahead)
+		return nil
+	}
+	if _, err := gitRun(info.Repo, "worktree", "remove", info.Path); err != nil {
+		return nil
+	}
+	_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
+	_ = appendCleaned(branchDir)
+	fmt.Fprintf(os.Stderr, "[peer] 已清理分支 %s 的空/已合并 worktree（%s）\n", b, info.Path)
+	return nil
+}
+
+// DropCleanup mirrors the worktree-cleanup half of peer.sh cmd_drop.
+// Refuses when the worktree is dirty or has unmerged commits unless force is true.
+func DropCleanup(branchDir string, force bool) error {
+	b := filepath.Base(filepath.Clean(branchDir))
+	if _, err := os.Stat(filepath.Join(branchDir, "worktree")); err != nil {
+		return nil
+	}
+	info := ReadInfo(branchDir)
+	if info.Cleaned != "" {
+		return nil
+	}
+	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
+		return nil
+	}
+	dirty := dirtyCount(info.Path)
+	ahead := aheadCount(info.Repo, info.Branch, "0")
+	if !force && (dirty > 0 || (isNonNegInt(ahead) && ahead != "0")) {
+		return fmt.Errorf("分支 %s 的 worktree 有未提交改动（%d）或未合并提交（%s）；确认丢弃请加 --force",
+			b, dirty, ahead)
+	}
+	args := []string{"worktree", "remove"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, info.Path)
+	if _, err := gitRun(info.Repo, args...); err != nil {
+		return fmt.Errorf("移除 worktree 失败：%s", info.Path)
+	}
+	if force {
+		_, _ = gitRun(info.Repo, "branch", "-D", info.Branch)
+	} else {
+		_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
+	}
+	if err := appendCleaned(branchDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ProtectCheck mirrors the inline Python check in peer.sh cmd_verify.
+// It collects `git diff --name-only <baseRef>` plus untracked files and returns sorted paths
+// that fall inside any protected spec, using filepath.Rel boundary semantics (so "tests" does
+// not match "tests-backup/...").
+func ProtectCheck(cwd, baseRef string, protectSpecs []string) ([]string, error) {
+	if baseRef == "" {
+		baseRef = "HEAD"
+	}
+	var prot []string
+	for _, spec := range protectSpecs {
+		for _, p := range strings.Split(spec, ",") {
+			p = strings.TrimSpace(p)
+			p = strings.TrimRight(p, "/")
+			if p == "" {
+				continue
+			}
+			prot = append(prot, filepath.Clean(p))
+		}
+	}
+
+	changedSet := map[string]struct{}{}
+	collect := func(args ...string) error {
+		out, err := gitRun(cwd, args...)
+		if err != nil {
+			return err
+		}
+		for _, ln := range strings.Split(out, "\n") {
+			ln = strings.TrimSpace(ln)
+			if ln != "" {
+				changedSet[filepath.Clean(ln)] = struct{}{}
+			}
+		}
+		return nil
+	}
+	if err := collect("diff", "--name-only", baseRef); err != nil {
+		return nil, err
+	}
+	if err := collect("ls-files", "--others", "--exclude-standard"); err != nil {
+		return nil, err
+	}
+
+	changed := make([]string, 0, len(changedSet))
+	for f := range changedSet {
+		changed = append(changed, f)
+	}
+	sort.Strings(changed)
+
+	var hits []string
+	for _, f := range changed {
+		for _, p := range prot {
+			rel, err := filepath.Rel(p, f)
+			if err != nil {
+				continue
+			}
+			if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)) {
+				hits = append(hits, f)
+				break
+			}
+		}
+	}
+	return hits, nil
+}
+
+// DiffForVerify mirrors the diff collection in peer.sh cmd_verify --review:
+//   - baseRef != "": diff --stat <baseRef>..HEAD and diff <baseRef>..HEAD
+//   - baseRef == "": diff --stat HEAD and diff HEAD
+// diffBody is truncated to 24000 bytes. Trailing newlines are trimmed like bash $(...).
+func DiffForVerify(cwd, baseRef string) (status, stat, diffBody string) {
+	if _, err := gitRun(cwd, "rev-parse", "--git-dir"); err != nil {
+		return "", "", ""
+	}
+	if out, err := gitRun(cwd, "status", "--short"); err == nil {
+		status = strings.TrimRight(out, "\n")
+	}
+	var spec string
+	if baseRef != "" {
+		spec = baseRef + "..HEAD"
+	} else {
+		spec = "HEAD"
+	}
+	if out, err := gitRun(cwd, "diff", "--stat", spec); err == nil {
+		stat = strings.TrimRight(out, "\n")
+	}
+	if out, err := gitRun(cwd, "diff", spec); err == nil {
+		diffBody = out
+	}
+	if len(diffBody) > 24000 {
+		diffBody = diffBody[:24000]
+	}
+	diffBody = strings.TrimRight(diffBody, "\n")
+	return status, stat, diffBody
+}
