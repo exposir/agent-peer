@@ -108,4 +108,136 @@ echo '{"sessionId":"ds-1","type":"final","text":"hello dst"}'
 	if err != nil || res.ExitCode != 0 || res.Session != "ds-1" || res.Answer != "hello dst" {
 		t.Fatalf("dst failed: res=%+v err=%v", res, err)
 	}
+
+	// 无用量字段的旧输出必须保持 Usage=nil（向后兼容）
+	if res.Usage != nil {
+		t.Fatalf("dst without usage fields should keep Usage=nil, got %+v", res.Usage)
+	}
+}
+
+func TestClaudeCodexUsageParsing(t *testing.T) {
+	binDir := t.TempDir()
+	workDir := t.TempDir()
+	homeDir := t.TempDir()
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("PEER_HOME", homeDir)
+
+	writeFakeBin(t, binDir, "claude", `
+echo '{"type":"result","session_id":"cl-u1","result":"ok","total_cost_usd":0.0123,"duration_ms":1234,"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":20,"cache_creation_input_tokens":10},"modelUsage":{"claude-sonnet-4-5":{"inputTokens":100}}}'
+`)
+	writeFakeBin(t, binDir, "codex", `
+args="$*"
+if [[ "$args" == *"primary-m"* ]]; then
+  echo '{"type":"thread.started","thread_id":"cx-u1"}'
+  echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5,"cached_input_tokens":2,"cache_write_input_tokens":1}}'
+  echo '{"type":"error","message":"HTTP 429 rate limit exceeded"}'
+  exit 1
+fi
+echo '{"type":"thread.started","thread_id":"cx-u1"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"hello fallback"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":7,"cached_input_tokens":4,"cache_write_input_tokens":2}}'
+`)
+
+	cfg := store.LoadConfig()
+	cfg.FallbackAbort = 1
+
+	res, err := Run(RunOpts{Agent: "claude", Model: "fallback-m#high", CWD: workDir, Prompt: "hi", RawLog: filepath.Join(workDir, "claude.log"), Cfg: cfg})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("claude run failed: res=%+v err=%v", res, err)
+	}
+	u := res.Usage
+	if u == nil {
+		t.Fatal("claude usage missing")
+	}
+	if u.Model != "claude-sonnet-4-5" {
+		t.Fatalf("claude Model = %q, want modelUsage first key", u.Model)
+	}
+	if u.InputTokens != 100 || u.OutputTokens != 50 || u.CacheReadTokens != 20 || u.CacheWriteTokens != 10 {
+		t.Fatalf("claude token fields = %+v", u)
+	}
+	if u.CostUSD != 0.0123 || u.DurationMS != 1234 {
+		t.Fatalf("claude cost/duration = %+v", u)
+	}
+
+	// graceful：无 modelUsage 时回退 opts.Model（去掉 #effort）
+	writeFakeBin(t, binDir, "claude", `
+echo '{"type":"result","session_id":"cl-u2","result":"ok","usage":{"input_tokens":7,"output_tokens":3}}'
+`)
+	res, err = Run(RunOpts{Agent: "claude", Model: "fallback-m#high", CWD: workDir, Prompt: "hi", RawLog: filepath.Join(workDir, "claude2.log"), Cfg: cfg})
+	if err != nil || res.Usage == nil || res.Usage.Model != "fallback-m" {
+		t.Fatalf("claude model fallback failed: res=%+v err=%v", res, err)
+	}
+
+	// codex 兜底链：两次尝试用量累加
+	t.Setenv("PEER_CODEX_FALLBACK_MODEL", "fallback-m")
+	var stderr bytes.Buffer
+	res, err = Run(RunOpts{Agent: "codex", Model: "primary-m#high", CWD: workDir, Prompt: "hi", RawLog: filepath.Join(workDir, "codex.log"), Cfg: cfg, Stderr: &stderr})
+	if err != nil || res.ExitCode != 0 || res.Answer != "hello fallback" {
+		t.Fatalf("codex fallback failed: res=%+v err=%v stderr=%s", res, err, stderr.String())
+	}
+	cu := res.Usage
+	if cu == nil {
+		t.Fatal("codex usage missing after fallback")
+	}
+	if cu.InputTokens != 30 || cu.OutputTokens != 12 || cu.CacheReadTokens != 6 || cu.CacheWriteTokens != 3 {
+		t.Fatalf("codex accumulated usage = %+v, want in=30 out=12 cacheRead=6 cacheWrite=3", cu)
+	}
+}
+
+func TestCompatUsageOpencodeDstPi(t *testing.T) {
+	binDir := t.TempDir()
+	workDir := t.TempDir()
+	homeDir := t.TempDir()
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("PEER_HOME", homeDir)
+	t.Setenv("PI_SESSION_DIR", filepath.Join(homeDir, "pi-sessions"))
+
+	writeFakeBin(t, binDir, "opencode", `
+if [[ "$1" == "session" ]]; then exit 0; fi
+echo '{"sessionID":"oc-u1","type":"text","part":{"messageID":"m1","text":"hello opencode"}}'
+echo '{"sessionID":"oc-u1","type":"usage","tokens":{"inputTokens":12,"outputTokens":6,"cacheRead":3},"total_cost_usd":0.002}'
+`)
+	writeFakeBin(t, binDir, "dsh", `
+echo '{"sessionId":"ds-u1","type":"final","text":"hello dst","usage":{"input_tokens":30,"output_tokens":10,"cost":0.03}}'
+`)
+	writeFakeBin(t, binDir, "pi", `
+echo '{"type":"session","id":"pi-u1"}'
+echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hello pi"}],"usage":{"input":40,"output":8}}}'
+`)
+
+	cfg := store.LoadConfig()
+
+	res, err := Run(RunOpts{Agent: "opencode", CWD: workDir, Prompt: "hi", RawLog: filepath.Join(workDir, "oc.log"), Cfg: cfg})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("opencode failed: %+v %v", res, err)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 12 || res.Usage.OutputTokens != 6 || res.Usage.CacheReadTokens != 3 || res.Usage.CostUSD != 0.002 {
+		t.Fatalf("opencode usage = %+v", res.Usage)
+	}
+
+	res, err = Run(RunOpts{Agent: "dst", CWD: workDir, Prompt: "hi", RawLog: filepath.Join(workDir, "dst.log"), Cfg: cfg})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("dst failed: %+v %v", res, err)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 30 || res.Usage.OutputTokens != 10 || res.Usage.CostUSD != 0.03 {
+		t.Fatalf("dst usage = %+v", res.Usage)
+	}
+
+	res, err = Run(RunOpts{Agent: "pi", CWD: workDir, Prompt: "hi", RawLog: filepath.Join(workDir, "pi.log"), Cfg: cfg})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("pi failed: %+v %v", res, err)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 40 || res.Usage.OutputTokens != 8 {
+		t.Fatalf("pi usage = %+v", res.Usage)
+	}
+
+	// opencode 无 tokens/usage 事件时保持 nil
+	writeFakeBin(t, binDir, "opencode", `
+if [[ "$1" == "session" ]]; then exit 0; fi
+echo '{"sessionID":"oc-u2","type":"text","part":{"messageID":"m1","text":"no usage"}}'
+`)
+	res, err = Run(RunOpts{Agent: "opencode", CWD: workDir, Prompt: "hi", RawLog: filepath.Join(workDir, "oc2.log"), Cfg: cfg})
+	if err != nil || res.Usage != nil {
+		t.Fatalf("opencode without usage should yield nil, got %+v err=%v", res.Usage, err)
+	}
 }

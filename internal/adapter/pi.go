@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/exposir/agent-peer/internal/store"
 )
 
 func piSessionExists(id string) bool {
@@ -66,17 +68,19 @@ func runPi(opts RunOpts, env []string, model string) (RunResult, error) {
 		return makeRunResult(opts, session, res.ExitCode, res.TimedOut), err
 	}
 	rc := res.ExitCode
-	got, parseErr := parsePiOutput(opts)
+	got, parseErr, usage := parsePiOutput(opts)
 	if parseErr && rc == 0 {
 		rc = 1
 	}
 	if opts.Session == "" {
 		session = got
 	}
-	return makeRunResult(opts, session, rc, res.TimedOut), nil
+	rr := makeRunResult(opts, session, rc, res.TimedOut)
+	rr.Usage = finalizeUsage(usage, model)
+	return rr, nil
 }
 
-func parsePiOutput(opts RunOpts) (string, bool) {
+func parsePiOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 	raw, _ := os.ReadFile(opts.RawLog)
 	sid := ""
 	var parts []string
@@ -129,5 +133,5 @@ func parsePiOutput(opts RunOpts) (string, bool) {
 	}
 
 	writeText(opts.RawLog+".answer", strings.Join(parts, ""))
-	return sid, errFlag
+	return sid, errFlag, scanCompatUsage(raw)
 }

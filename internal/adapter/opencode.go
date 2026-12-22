@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/exposir/agent-peer/internal/store"
 )
 
 func opencodeSessionExists(opts RunOpts, env []string, session string) bool {
@@ -45,7 +47,7 @@ func runOpencode(opts RunOpts, env []string, model string) (RunResult, error) {
 	rc := res.ExitCode
 	orc := rc
 
-	got, parseErr := parseOpencodeOutput(opts)
+	got, parseErr, usage := parseOpencodeOutput(opts)
 	if parseErr && rc == 0 {
 		rc = 1
 	}
@@ -56,10 +58,12 @@ func runOpencode(opts RunOpts, env []string, model string) (RunResult, error) {
 	if session == "" {
 		session = got
 	}
-	return makeRunResult(opts, session, rc, res.TimedOut), nil
+	rr := makeRunResult(opts, session, rc, res.TimedOut)
+	rr.Usage = finalizeUsage(usage, model)
+	return rr, nil
 }
 
-func parseOpencodeOutput(opts RunOpts) (string, bool) {
+func parseOpencodeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 	raw, _ := os.ReadFile(opts.RawLog)
 	sid := ""
 	texts := map[string][]string{}
@@ -105,5 +109,5 @@ func parseOpencodeOutput(opts RunOpts) (string, bool) {
 		sb.WriteByte('\n')
 	}
 	writeText(opts.RawLog+".err", sb.String())
-	return sid, errFlag
+	return sid, errFlag, scanCompatUsage(raw)
 }

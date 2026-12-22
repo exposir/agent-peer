@@ -566,6 +566,11 @@ func (a *App) runAsk(opts AskOpts) int {
 	if runErr != nil && res.ExitCode == 0 {
 		res.ExitCode = 1
 	}
+	if res.Usage != nil && res.Usage.HasMetrics() {
+		res.Usage.Turn = turn
+		res.Usage.Agent = agent
+		_, _ = store.AppendUsage(dir, *res.Usage)
+	}
 	ansPath := res.AnswerFile
 	if ansPath == "" {
 		ansPath = raw + ".answer"

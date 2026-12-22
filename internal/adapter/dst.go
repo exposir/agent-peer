@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/exposir/agent-peer/internal/store"
 )
 
 func runDst(opts RunOpts, env []string, model string) (RunResult, error) {
@@ -62,7 +64,7 @@ func runDst(opts RunOpts, env []string, model string) (RunResult, error) {
 	rc := res.ExitCode
 	drc := rc
 
-	got, parseErr := parseDstOutput(opts)
+	got, parseErr, usage := parseDstOutput(opts)
 	if parseErr && rc == 0 {
 		rc = 1
 	}
@@ -79,10 +81,12 @@ func runDst(opts RunOpts, env []string, model string) (RunResult, error) {
 	if session == "" {
 		session = got
 	}
-	return makeRunResult(opts, session, rc, res.TimedOut), nil
+	rr := makeRunResult(opts, session, rc, res.TimedOut)
+	rr.Usage = finalizeUsage(usage, model)
+	return rr, nil
 }
 
-func parseDstOutput(opts RunOpts) (string, bool) {
+func parseDstOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 	raw, _ := os.ReadFile(opts.RawLog)
 	sid, finalText := "", ""
 	var chunks, errs []string
@@ -147,5 +151,5 @@ func parseDstOutput(opts RunOpts) (string, bool) {
 		}
 		writeText(opts.RawLog+".err", sb.String())
 	}
-	return sid, errFlag
+	return sid, errFlag, scanCompatUsage(raw)
 }
