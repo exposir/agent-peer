@@ -13,7 +13,7 @@ import {
 import { EMPTY_FILTERS, type DashboardFilters } from "../lib/filters";
 
 export type ThemeMode = "dark" | "light";
-export type DashboardView = "board" | "tree";
+export type DashboardView = "board" | "flow" | "tree";
 
 const memoryValues = new Map<string, string>();
 const fallbackStorage: StateStorage = {

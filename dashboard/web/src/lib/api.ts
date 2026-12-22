@@ -2,6 +2,7 @@ import type {
   ClearDeadlockResult,
   ClearDeadlocksResult,
   OpsResult,
+  OrchestrationPayload,
   Overview,
   RawPayload,
   TopicDetail,
@@ -60,6 +61,13 @@ export function fetchTopic(name: string, signal?: AbortSignal) {
   return requestJson<TopicDetail>(`/api/topics/${encodeURIComponent(name)}`, {
     signal,
   });
+}
+
+export function fetchOrchestration(topic: string, signal?: AbortSignal) {
+  return requestJson<OrchestrationPayload>(
+    `/api/topics/${encodeURIComponent(topic)}/orchestration`,
+    { signal },
+  );
 }
 
 export function fetchLatestEvent(

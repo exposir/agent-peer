@@ -12,6 +12,7 @@ import {
   Sun,
   TriangleAlert,
   Waypoints,
+  Workflow,
   Wrench,
 } from "lucide-react";
 import type { RefObject } from "react";
@@ -116,6 +117,16 @@ export function TopBar({
             >
               <LayoutGrid className="h-3 w-3" />
               <span>Board</span>
+            </button>
+            <button
+              type="button"
+              className={cn("segmented-item", view === "flow" && "is-active")}
+              data-topbar-item="view-flow"
+              onClick={() => setView("flow")}
+              title="编排流视图"
+            >
+              <Workflow className="h-3 w-3" />
+              <span>Flow</span>
             </button>
             <button
               type="button"

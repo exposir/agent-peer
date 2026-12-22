@@ -15,6 +15,7 @@ import { getAgentOptions, getRepoOptions } from "../lib/filters";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import { GcDialog } from "./GcDialog";
 import { BoardView } from "./BoardView";
+import { FlowView } from "./FlowView";
 import { Inspector } from "./Inspector";
 import { ToastViewport } from "./ToastViewport";
 import { TopBar } from "./TopBar";
@@ -36,6 +37,7 @@ export function Dashboard() {
   const setSelectedTopic = useDashboardStore((state) => state.setSelectedTopic);
   const setInspectorOpen = useDashboardStore((state) => state.setInspectorOpen);
   const setFilter = useDashboardStore((state) => state.setFilter);
+  const setView = useDashboardStore((state) => state.setView);
 
   const selectTopic = useCallback(
     (name: string, expandInspector = true) => {
@@ -50,6 +52,14 @@ export function Dashboard() {
       }
     },
     [setSelectedTopic],
+  );
+
+  const openFlow = useCallback(
+    (name: string) => {
+      selectTopic(name);
+      setView("flow");
+    },
+    [selectTopic, setView],
   );
 
   const toggleInspector = useCallback(() => {
@@ -182,6 +192,15 @@ export function Dashboard() {
                 latestEvents={latestEvents}
                 onSelect={selectTopic}
                 onRefresh={() => void refresh()}
+                onOpenFlow={openFlow}
+              />
+            ) : view === "flow" ? (
+              <FlowView
+                topics={topics}
+                filters={filters}
+                selectedTopic={selectedTopic}
+                overviewGeneratedAt={overview?.generatedAt}
+                onSelect={selectTopic}
               />
             ) : (
               <TreeView topics={topics} onSelect={selectTopic} />
@@ -205,6 +224,7 @@ export function Dashboard() {
               onSelect={selectTopic}
               onRefresh={() => void refresh()}
               onCollapse={toggleInspector}
+              onOpenFlow={openFlow}
             />
           </Panel>
         </PanelGroup>

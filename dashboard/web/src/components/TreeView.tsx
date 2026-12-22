@@ -1,9 +1,7 @@
 import { useMemo, useState } from "react";
 import {
-  Bot,
   ChevronDown,
   ChevronRight,
-  FolderGit2,
   GitBranch,
   Network,
 } from "lucide-react";

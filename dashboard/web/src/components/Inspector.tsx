@@ -10,7 +10,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
-  Clock3,
+  Coins,
   Copy,
   Cpu,
   ExternalLink,
@@ -22,10 +22,10 @@ import {
   PinOff,
   Play,
   Radio,
-  RotateCcw,
   Square,
   Terminal,
   TriangleAlert,
+  Workflow,
   Wrench,
   X,
 } from "lucide-react";
@@ -54,6 +54,7 @@ import {
   turnExpansionKey,
 } from "../lib/inspector-fold";
 import { defaultInspectorTab } from "../lib/inspector";
+import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn, errorMessage } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import { useToastStore } from "../store/use-toast-store";
@@ -159,8 +160,26 @@ function BoardSection({
                   </span>
                 ) : null}
               </div>
+              {task.verifyCmd ? (
+                <div
+                  className="mt-0.5 flex min-w-0 items-center gap-1 font-mono text-[10px] text-[var(--subtle-foreground)]"
+                  data-board-task-verify
+                  title={
+                    task.verifyCwd
+                      ? `${task.verifyCmd}\n${task.verifyCwd}`
+                      : task.verifyCmd
+                  }
+                >
+                  <Terminal className="h-2.5 w-2.5 shrink-0" />
+                  <code className="truncate">{task.verifyCmd}</code>
+                </div>
+              ) : null}
               {task.result ? (
-                <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-[10px] text-[var(--muted-foreground)]">
+                <div
+                  className="mt-0.5 line-clamp-2 whitespace-pre-wrap break-words text-[10px] text-[var(--muted-foreground)]"
+                  data-board-task-result
+                  title={task.result}
+                >
                   {task.result}
                 </div>
               ) : null}
@@ -742,12 +761,14 @@ export function Inspector({
   onSelect,
   onRefresh,
   onCollapse,
+  onOpenFlow,
 }: {
   topics: TopicSummary[];
   selectedTopic: string | null;
   onSelect: (name: string) => void;
   onRefresh: () => void;
   onCollapse: () => void;
+  onOpenFlow?: (name: string) => void;
 }) {
   const [tab, setTab] = useState<InspectorTab>("live");
   const activeTopic = useRef<string | null>(null);
@@ -757,6 +778,8 @@ export function Inspector({
   const notify = useToastStore((state) => state.notify);
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
   const togglePinnedTopic = useDashboardStore((state) => state.togglePinnedTopic);
+  const setView = useDashboardStore((state) => state.setView);
+  const setSelectedTopic = useDashboardStore((state) => state.setSelectedTopic);
   const { detail, loading, error, reload } = useTopicDetail(selectedTopic);
   const closeActions = useTopicCloseActions(() => {
     reload();
@@ -882,6 +905,23 @@ export function Inspector({
             </div>
           </div>
           <div className="inspector-actions">
+            <Button
+              variant="ghost"
+              size="xs"
+              className="inspector-flow-action"
+              data-inspector-action="open-flow"
+              title="在编排流视图中查看"
+              onClick={() => {
+                if (onOpenFlow) onOpenFlow(topic.name);
+                else {
+                  setSelectedTopic(topic.name);
+                  setView("flow");
+                }
+              }}
+            >
+              <Workflow className="h-3 w-3" />
+              编排流
+            </Button>
             <IconButton
               label={isPinned ? "取消置顶" : "置顶关注"}
               active={isPinned}
@@ -932,6 +972,43 @@ export function Inspector({
           <span><MicroLabel>updated</MicroLabel>{formatRelativeTime(topic.updatedAt)}</span>
           <span className="inspector-meta-wide"><MicroLabel>cwd</MicroLabel>{displayValue(topic.cwd, "—")}</span>
         </div>
+
+        {topic.usage &&
+        (topic.usage.totalTokens > 0 ||
+          topic.usage.costUsd > 0 ||
+          topic.usage.turns > 0) ? (
+          <div
+            className="inspector-usage"
+            data-inspector-usage
+            title={`turns ${topic.usage.turns} · input ${topic.usage.inputTokens} · output ${topic.usage.outputTokens} · cache read ${topic.usage.cacheReadTokens} · cache write ${topic.usage.cacheWriteTokens} · cost $${topic.usage.costUsd.toFixed(4)}`}
+          >
+            <span className="inspector-usage-label">
+              <MicroLabel>
+                <Coins className="mr-1 inline h-2.5 w-2.5" />
+                usage
+              </MicroLabel>
+            </span>
+            <span className="inspector-usage-item">
+              <strong className="font-mono tabular">
+                {formatTokens(topic.usage.totalTokens)}
+              </strong>{" "}
+              tok
+            </span>
+            <span className="inspector-usage-item">
+              <strong className="font-mono tabular">
+                {formatCostUsd(topic.usage.costUsd)}
+              </strong>{" "}
+              cost
+            </span>
+            <span className="inspector-usage-item">
+              cache{" "}
+              <strong className="font-mono tabular">
+                {formatTokens(topic.usage.cacheReadTokens)}↓ /{" "}
+                {formatTokens(topic.usage.cacheWriteTokens)}↑
+              </strong>
+            </span>
+          </div>
+        ) : null}
       </header>
 
       <nav
