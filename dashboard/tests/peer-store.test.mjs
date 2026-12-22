@@ -9,11 +9,13 @@ import {
   detectAgent,
   parseLogText,
 } from "../src/log-parser.mjs";
+import { parseUsageEntries } from "../src/board-reader.mjs";
 import {
   PeerStore,
   STALLED_THRESHOLD_SEC,
   isPeerScriptCommand,
   parsePlanMarkdown,
+  parseTimestampMs,
   parseTranscript,
   parseUsageJsonl,
 } from "../src/peer-store.mjs";
@@ -34,6 +36,74 @@ async function write(filePath, content = "") {
 async function setMtime(filePath, milliseconds) {
   const date = new Date(milliseconds);
   await fs.utimes(filePath, date, date);
+}
+
+async function writeBoardDb(filePath, { posts = [], tasks = [] } = {}) {
+  const { DatabaseSync } = await import("node:sqlite");
+  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  const db = new DatabaseSync(filePath);
+  try {
+    db.exec(`
+      CREATE TABLE posts (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        time TEXT NOT NULL,
+        author TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'post',
+        reply_to INTEGER,
+        task_id INTEGER,
+        body TEXT NOT NULL
+      );
+      CREATE TABLE tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        parent_id INTEGER,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        owner TEXT NOT NULL DEFAULT '',
+        result TEXT NOT NULL DEFAULT '',
+        verify_cmd TEXT NOT NULL DEFAULT '',
+        verify_cwd TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    const insertPost = db.prepare(
+      "INSERT INTO posts (seq, time, author, topic, kind, reply_to, task_id, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (const post of posts) {
+      insertPost.run(
+        post.seq ?? null,
+        post.time,
+        post.author,
+        post.topic,
+        post.kind ?? "post",
+        post.reply_to ?? null,
+        post.task_id ?? null,
+        post.body,
+      );
+    }
+    const insertTask = db.prepare(
+      "INSERT INTO tasks (id, parent_id, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    for (const task of tasks) {
+      insertTask.run(
+        task.id ?? null,
+        task.parent_id ?? null,
+        task.title,
+        task.body ?? "",
+        task.status ?? "open",
+        task.owner ?? "",
+        task.result ?? "",
+        task.verify_cmd ?? "",
+        task.verify_cwd ?? "",
+        task.created_at ?? "t1",
+        task.updated_at ?? "t2",
+      );
+    }
+  } finally {
+    db.close();
+  }
 }
 
 function inspectorFor({ processes = {}, children = {} } = {}) {
@@ -1024,4 +1094,910 @@ test("isPeerScriptCommand recognizes both legacy peer.sh and Go peer-bin", () =>
   assert.equal(isPeerScriptCommand("bash /path/to/scripts/peer.sh ask t1"), true);
   assert.equal(isPeerScriptCommand("node /tmp/peer-bin.js"), false);
   assert.equal(isPeerScriptCommand("python3 script.py"), false);
+});
+
+test("parseUsageEntries maps usage.jsonl records with timeline timestamps", () => {
+  const text = [
+    JSON.stringify({
+      turn: 1,
+      time: "2026-12-22T10:00:05+08:00",
+      agent: "claude",
+      model: "opus",
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_tokens: 30,
+      cache_write_tokens: 4,
+      cost_usd: 0.0123456,
+      duration_ms: 5000,
+    }),
+    "{broken",
+    "",
+    JSON.stringify({ time: "not-a-time", input_tokens: 5 }),
+    JSON.stringify({
+      turn: 2,
+      time: "2026-12-22T02:01:00Z",
+      agent: "codex",
+      input_tokens: 10,
+      output_tokens: 2,
+      duration_ms: 300,
+    }),
+  ].join("\n");
+
+  const entries = parseUsageEntries(text);
+  assert.equal(entries.length, 3);
+  assert.deepEqual(entries[0], {
+    turn: 1,
+    time: "2026-12-22T10:00:05+08:00",
+    timeMs: Date.parse("2026-12-22T10:00:05+08:00"),
+    agent: "claude",
+    model: "opus",
+    inputTokens: 100,
+    outputTokens: 20,
+    cacheReadTokens: 30,
+    cacheWriteTokens: 4,
+    totalTokens: 120,
+    costUsd: 0.012346,
+    durationMs: 5000,
+  });
+  assert.equal(entries[1].turn, 2);
+  assert.equal(entries[1].timeMs, null);
+  assert.equal(entries[1].agent, null);
+  assert.equal(entries[1].model, null);
+  assert.equal(entries[1].inputTokens, 5);
+  assert.equal(entries[1].outputTokens, 0);
+  assert.equal(entries[2].turn, 2);
+  assert.equal(entries[2].model, null);
+  assert.equal(entries[2].totalTokens, 12);
+  assert.equal(entries[2].timeMs, Date.parse("2026-12-22T02:01:00Z"));
+  assert.deepEqual(parseUsageEntries(""), []);
+  assert.deepEqual(parseUsageEntries(null), []);
+});
+
+test("parseTimestampMs treats Go CST timestamps as +08:00", () => {
+  assert.equal(
+    parseTimestampMs("2026-11-25 10:00:00 CST"),
+    Date.UTC(2026, 10, 25, 2, 0, 0),
+  );
+  assert.equal(
+    parseTimestampMs("2026-11-25T02:00:00Z"),
+    Date.UTC(2026, 10, 25, 2, 0, 0),
+  );
+  assert.equal(
+    parseTimestampMs("2026-11-25T10:00:00+08:00"),
+    Date.UTC(2026, 10, 25, 2, 0, 0),
+  );
+  assert.equal(parseTimestampMs("not a time"), null);
+  assert.equal(parseTimestampMs(""), null);
+});
+
+test("getTopic reads full posts and task tree from SQLite board.db", async (t) => {
+  const { peerHome } = await fixture(t);
+  const rootDir = path.join(peerHome, "topics", "sqlite-root");
+  const branchDir = path.join(peerHome, "topics", "sqlite-root.b1-long");
+  const longText = `line1\n${"x".repeat(1500)}\n\nQED_END_MARKER`;
+  await write(path.join(rootDir, "meta"), "agent=claude\n");
+  // Stale JSONL mirror must lose to board.db.
+  await write(
+    path.join(rootDir, "board.jsonl"),
+    `${JSON.stringify({ seq: 1, time: "t-old", from: "agy", topic: "sqlite-root", kind: "post", text: "stale mirror" })}\n`,
+  );
+  await writeBoardDb(path.join(rootDir, "board.db"), {
+    posts: [
+      {
+        seq: 1,
+        time: "2026-12-22T10:00:00+08:00",
+        author: "agy",
+        topic: "sqlite-root",
+        kind: "fork",
+        body: "fork task",
+      },
+      {
+        seq: 2,
+        time: "2026-12-22T10:01:00+08:00",
+        author: "sqlite-root.b1-long",
+        topic: "sqlite-root.b1-long",
+        kind: "proof",
+        reply_to: 1,
+        task_id: 7,
+        body: longText,
+      },
+    ],
+    tasks: [
+      {
+        id: 5,
+        parent_id: null,
+        title: "root task",
+        body: "root body",
+        status: "split",
+        owner: "sqlite-root",
+        result: "",
+        verify_cmd: "",
+        verify_cwd: "",
+        created_at: "c1",
+        updated_at: "u1",
+      },
+      {
+        id: 7,
+        parent_id: 5,
+        title: "prove cap",
+        body: "full proof body",
+        status: "proved",
+        owner: "sqlite-root.b1-long",
+        result: "verified",
+        verify_cmd: "npm run test:node",
+        verify_cwd: "/work/repo",
+        created_at: "c2",
+        updated_at: "u2",
+      },
+    ],
+  });
+  await write(path.join(branchDir, "meta"), "agent=claude\n");
+  await write(path.join(branchDir, "parent"), "sqlite-root\n");
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const detail = await store.getTopic("sqlite-root.b1-long");
+
+  assert.equal(detail.boardEntries.length, 2);
+  assert.equal(detail.boardEntries[0].text, "fork task");
+  assert.equal(detail.boardEntries[1].text, longText);
+  assert.match(detail.boardEntries[1].text, /QED_END_MARKER/);
+  assert.equal(detail.boardEntries[1].fullLen, longText.length);
+  assert.equal(detail.boardEntries[1].replyTo, 1);
+  assert.equal(detail.boardEntries[1].taskId, 7);
+  assert.equal(detail.boardEntries[1].from, "sqlite-root.b1-long");
+  assert.equal(detail.boardTasks.length, 2);
+  assert.deepEqual(detail.boardTasks[0], {
+    id: 5,
+    parentId: null,
+    title: "root task",
+    body: "root body",
+    status: "split",
+    owner: "sqlite-root",
+    result: "",
+    verifyCmd: "",
+    verifyCwd: "",
+    createdAt: "c1",
+    updatedAt: "u1",
+  });
+  assert.equal(detail.boardTasks[1].parentId, 5);
+  assert.equal(detail.boardTasks[1].status, "proved");
+  assert.equal(detail.boardTasks[1].verifyCmd, "npm run test:node");
+  assert.equal(detail.boardTasks[1].verifyCwd, "/work/repo");
+});
+
+test("getTopic falls back to board.jsonl and tasks.json when board.db is corrupt", async (t) => {
+  const { peerHome } = await fixture(t);
+  const dir = path.join(peerHome, "topics", "mirror-root");
+  await write(path.join(dir, "meta"), "agent=claude\n");
+  await write(path.join(dir, "board.db"), "not a sqlite database\n");
+  await write(
+    path.join(dir, "board.jsonl"),
+    `${JSON.stringify({
+      seq: 4,
+      time: "2026-12-22T10:00:00+08:00",
+      from: "claude",
+      topic: "mirror-root",
+      kind: "post",
+      reply_to: 2,
+      task_id: 9,
+      full_len: 900,
+      text: "mirror body",
+    })}\n`,
+  );
+  await write(
+    path.join(dir, "tasks.json"),
+    JSON.stringify({
+      topic: "mirror-root",
+      tasks: [
+        {
+          id: 9,
+          parent_id: 2,
+          title: "mirror task",
+          body: "b",
+          status: "proved",
+          owner: "mirror-root",
+          result: "ok",
+          verify_cmd: "pytest -q",
+          verify_cwd: "/tmp/proj",
+          created_at: "c",
+          updated_at: "u",
+        },
+      ],
+    }),
+  );
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const detail = await store.getTopic("mirror-root");
+
+  assert.deepEqual(detail.boardEntries, [
+    {
+      seq: 4,
+      time: "2026-12-22T10:00:00+08:00",
+      from: "claude",
+      topic: "mirror-root",
+      kind: "post",
+      replyTo: 2,
+      taskId: 9,
+      fullLen: 900,
+      text: "mirror body",
+    },
+  ]);
+  assert.equal(detail.boardTasks.length, 1);
+  assert.equal(detail.boardTasks[0].parentId, 2);
+  assert.equal(detail.boardTasks[0].verifyCmd, "pytest -q");
+  assert.equal(detail.boardTasks[0].verifyCwd, "/tmp/proj");
+});
+
+test("overview adds closedAt/mergedAt/hasBoard/boardSummary and keeps stats.usage shape", async (t) => {
+  const { peerHome } = await fixture(t);
+  const rootDir = path.join(peerHome, "topics", "discuss-20261222-100000");
+  const branchDir = path.join(peerHome, "topics", "discuss-20261222-100000.b1-one");
+  await write(path.join(rootDir, "meta"), "agent=claude\n");
+  const boardLines = [
+    JSON.stringify({
+      seq: 1,
+      time: "2026-12-22T10:00:00+08:00",
+      from: "claude",
+      topic: "discuss-20261222-100000",
+      kind: "post",
+      text: "first",
+    }),
+    JSON.stringify({
+      seq: 2,
+      time: "2026-12-22T10:01:00+08:00",
+      from: "claude",
+      topic: "discuss-20261222-100000",
+      kind: "converge",
+      text: "done",
+    }),
+  ];
+  await write(path.join(rootDir, "board.jsonl"), boardLines.join("\n"));
+  await write(
+    path.join(rootDir, "tasks.json"),
+    JSON.stringify({
+      tasks: [
+        { id: 1, status: "proved" },
+        { id: 2, status: "open" },
+      ],
+    }),
+  );
+  await write(path.join(branchDir, "meta"), "agent=claude\n");
+  await write(path.join(branchDir, "parent"), "discuss-20261222-100000\n");
+  await write(path.join(branchDir, "closed"), "2026-12-22 10:30:00 CST\n");
+  await write(
+    path.join(branchDir, "state.json"),
+    JSON.stringify({ merged_at: "2026-12-22 10:20:00 CST" }),
+  );
+  const closedMs = Date.UTC(2030, 0, 1);
+  await setMtime(path.join(branchDir, "closed"), closedMs);
+
+  const dbOnlyDir = path.join(peerHome, "topics", "db-only");
+  await write(path.join(dbOnlyDir, "meta"), "agent=claude\n");
+  await write(
+    path.join(dbOnlyDir, "board.db"),
+    "corrupt but overview must never open SQLite\n",
+  );
+
+  const plainDir = path.join(peerHome, "topics", "plain-topic");
+  await write(path.join(plainDir, "meta"), "agent=codex\n");
+  const usageMs = Date.UTC(2030, 0, 2);
+  await write(
+    path.join(plainDir, "usage.jsonl"),
+    JSON.stringify({
+      turn: 1,
+      time: "2026-12-22T10:00:00+08:00",
+      input_tokens: 10,
+      output_tokens: 5,
+      duration_ms: 20,
+    }),
+  );
+  await setMtime(path.join(plainDir, "usage.jsonl"), usageMs);
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const overview = await store.getOverview();
+  const byName = Object.fromEntries(overview.topics.map((topic) => [topic.name, topic]));
+
+  assert.equal(byName["discuss-20261222-100000"].hasBoard, true);
+  assert.deepEqual(byName["discuss-20261222-100000"].boardSummary, {
+    posts: 2,
+    tasksTotal: 2,
+    tasksDone: 1,
+    converged: true,
+  });
+  assert.equal(byName["discuss-20261222-100000"].closedAt, null);
+  assert.equal(byName["discuss-20261222-100000"].mergedAt, null);
+  assert.equal(byName["discuss-20261222-100000.b1-one"].hasBoard, false);
+  assert.equal(byName["discuss-20261222-100000.b1-one"].boardSummary, null);
+  assert.equal(
+    byName["discuss-20261222-100000.b1-one"].closedAt,
+    "2026-12-22 10:30:00 CST",
+  );
+  assert.equal(
+    byName["discuss-20261222-100000.b1-one"].mergedAt,
+    "2026-12-22 10:20:00 CST",
+  );
+  assert.equal(
+    byName["discuss-20261222-100000.b1-one"].updatedAt,
+    new Date(closedMs).toISOString(),
+  );
+  assert.equal(byName["db-only"].hasBoard, true);
+  assert.deepEqual(byName["db-only"].boardSummary, {
+    posts: 0,
+    tasksTotal: 0,
+    tasksDone: 0,
+    converged: false,
+  });
+  assert.equal(byName["plain-topic"].hasBoard, false);
+  assert.equal(byName["plain-topic"].boardSummary, null);
+  assert.equal(byName["plain-topic"].updatedAt, new Date(usageMs).toISOString());
+  assert.deepEqual(Object.keys(overview.stats.usage), [
+    "turns",
+    "inputTokens",
+    "outputTokens",
+    "cacheReadTokens",
+    "cacheWriteTokens",
+    "totalTokens",
+    "costUsd",
+    "durationMs",
+  ]);
+
+  // boardSummary cache must invalidate when the mirror grows.
+  await write(
+    path.join(rootDir, "board.jsonl"),
+    [
+      ...boardLines,
+      JSON.stringify({
+        seq: 3,
+        time: "2026-12-22T10:02:00+08:00",
+        from: "claude",
+        topic: "discuss-20261222-100000",
+        kind: "post",
+        text: "third",
+      }),
+    ].join("\n"),
+  );
+  const refreshed = await store.getOverview();
+  const refreshedRoot = refreshed.topics.find(
+    (topic) => topic.name === "discuss-20261222-100000",
+  );
+  assert.equal(refreshedRoot.boardSummary.posts, 3);
+});
+
+test("getOrchestration merges the branch family with timeline, edges, stages, board and artifacts", async (t) => {
+  const { peerHome } = await fixture(t);
+  const rootName = "discuss-20261222-200000";
+  const rootDir = path.join(peerHome, "topics", rootName);
+  const alphaName = `${rootName}.b1-alpha`;
+  const betaName = `${rootName}.b2-beta`;
+  const gammaName = `${rootName}.b3-gamma`;
+  const alphaDir = path.join(peerHome, "topics", alphaName);
+  const betaDir = path.join(peerHome, "topics", betaName);
+  const gammaDir = path.join(peerHome, "topics", gammaName);
+
+  await write(path.join(rootDir, "meta"), "agent=claude\n");
+  await write(
+    path.join(rootDir, "state.json"),
+    JSON.stringify({
+      goal: "ship orchestration board",
+      summary: "all branches converged",
+      status: "waiting",
+    }),
+  );
+  await write(
+    path.join(rootDir, "branches"),
+    `${[alphaName, betaName, gammaName].join("\n")}\n`,
+  );
+  await write(
+    path.join(rootDir, "plan.md"),
+    [
+      "# plan",
+      "",
+      "| 节点 | 做什么 | agent | 依赖 | 读写 | 状态 |",
+      "|---|---|---|---|---|---|",
+      "| n1 | inspect | claude | - | r | 完成 |",
+      "| n2 | build | codex | n1 | w | 进行中 |",
+      "",
+    ].join("\n"),
+  );
+  const reportText = "# discuss report\nconverged\n";
+  await write(path.join(rootDir, "discuss-20261222-200500.md"), reportText);
+  await write(path.join(rootDir, "spawn-20261222-195900.md"), "spawn report\n");
+
+  const longProof = `proof start\n${"y".repeat(600)}\nPROOF_END_MARKER`;
+  await writeBoardDb(path.join(rootDir, "board.db"), {
+    posts: [
+      {
+        seq: 1,
+        time: "2026-12-22T10:00:00+08:00",
+        author: "agy",
+        topic: rootName,
+        kind: "fork",
+        body: "split work",
+      },
+      {
+        seq: 2,
+        time: "2026-12-22T10:01:00+08:00",
+        author: alphaName,
+        topic: alphaName,
+        kind: "post",
+        body: "alpha progress",
+      },
+      {
+        seq: 3,
+        time: "2026-12-22T10:02:00+08:00",
+        author: betaName,
+        topic: betaName,
+        kind: "reply",
+        reply_to: 2,
+        body: "beta replies to alpha",
+      },
+      {
+        seq: 4,
+        time: "2026-12-22T10:03:00+08:00",
+        author: alphaName,
+        topic: alphaName,
+        kind: "proof",
+        task_id: 2,
+        body: longProof,
+      },
+      {
+        seq: 5,
+        time: "2026-12-22T10:05:00+08:00",
+        author: rootName,
+        topic: rootName,
+        kind: "converge",
+        body: "converged",
+      },
+    ],
+    tasks: [
+      {
+        id: 1,
+        parent_id: null,
+        title: "root task",
+        body: "split root",
+        status: "split",
+        owner: rootName,
+        result: "",
+        verify_cmd: "",
+        verify_cwd: "",
+        created_at: "c1",
+        updated_at: "u1",
+      },
+      {
+        id: 2,
+        parent_id: 1,
+        title: "alpha proof",
+        body: "prove alpha",
+        status: "proved",
+        owner: alphaName,
+        result: "verified",
+        verify_cmd: "npm run test:node",
+        verify_cwd: "/repo",
+        created_at: "c2",
+        updated_at: "u2",
+      },
+      {
+        id: 3,
+        parent_id: 1,
+        title: "beta proof",
+        body: "prove beta",
+        status: "claimed",
+        owner: betaName,
+        result: "",
+        verify_cmd: "go test ./...",
+        verify_cwd: "/repo",
+        created_at: "c3",
+        updated_at: "u3",
+      },
+      {
+        id: 4,
+        parent_id: null,
+        title: "unowned task",
+        body: "",
+        status: "open",
+        owner: "",
+        result: "",
+        verify_cmd: "",
+        verify_cwd: "",
+        created_at: "c4",
+        updated_at: "u4",
+      },
+    ],
+  });
+
+  // b1-alpha: two usage.jsonl rounds, merged; round 2 hit a quota fallback.
+  await write(path.join(alphaDir, "meta"), "agent=claude\n");
+  await write(path.join(alphaDir, "parent"), `${rootName}\n`);
+  await write(path.join(alphaDir, "merged"), "2026-12-22 10:02:00 CST\n");
+  await write(path.join(alphaDir, "task"), "prove alpha\n");
+  await write(
+    path.join(alphaDir, "usage.jsonl"),
+    [
+      JSON.stringify({
+        turn: 1,
+        time: "2026-12-20T10:00:10+08:00",
+        agent: "claude",
+        model: "opus",
+        input_tokens: 100,
+        output_tokens: 20,
+        cache_read_tokens: 40,
+        cost_usd: 0.01,
+        duration_ms: 5000,
+      }),
+      JSON.stringify({
+        turn: 2,
+        time: "2026-12-20T10:01:10+08:00",
+        agent: "claude",
+        model: "sonnet",
+        input_tokens: 50,
+        output_tokens: 10,
+        cost_usd: 0.02,
+        duration_ms: 4000,
+      }),
+    ].join("\n"),
+  );
+  await write(path.join(alphaDir, "raw", "001-claude.log"), "round one\n");
+  await write(path.join(alphaDir, "raw", "001-claude.log.answer"), "done\n");
+  await write(path.join(alphaDir, "raw", "002-claude.log"), "round two\n");
+  await write(path.join(alphaDir, "raw", "002-claude.log.answer"), "done\n");
+  await write(path.join(alphaDir, "raw", "002-claude.log.quota"), "{}\n");
+
+  // b2-beta: live running round with no usage.jsonl -> raw fallback + active span.
+  await write(path.join(betaDir, "meta"), "agent=codex\n");
+  await write(path.join(betaDir, "parent"), `${rootName}\n`);
+  await write(path.join(betaDir, "task"), "prove beta\n");
+  await write(path.join(betaDir, "lock", "pid"), "9500\n");
+  await write(path.join(betaDir, "lock", "info"), "agent=codex\ncwd=/work/beta\n");
+  await write(path.join(betaDir, "lock", "round"), "sid=9501\ntoken=beta-token\n");
+  await write(path.join(betaDir, "raw", "001-codex.log"), '{"type":"turn.started"}\n');
+
+  // b3-gamma: transcript-only timestamps (CST) fallback; overlaps alpha round 2.
+  await write(path.join(gammaDir, "meta"), "agent=claude\n");
+  await write(path.join(gammaDir, "parent"), `${rootName}\n`);
+  await write(
+    path.join(gammaDir, "transcript.md"),
+    [
+      "",
+      "## 2026-12-20 10:01:08 CST · user → claude",
+      "",
+      "> alpha is proving the cap",
+      "",
+      "## 2026-12-20 10:01:20 CST · claude",
+      "",
+      "> done",
+      "",
+    ].join("\n"),
+  );
+
+  const fixedNow = Date.now();
+  const store = new PeerStore({
+    peerHome,
+    now: () => new Date(fixedNow),
+    procInspector: inspectorFor({
+      processes: {
+        9500: runningProcess("bash /tmp/peer.sh ask beta"),
+      },
+    }),
+  });
+  await setMtime(path.join(betaDir, "raw", "001-codex.log"), fixedNow - 5_000);
+
+  const fromRoot = await store.getOrchestration(rootName);
+  const fromBranch = await store.getOrchestration(alphaName);
+
+  assert.equal(fromBranch.requestedTopic, alphaName);
+  assert.equal(fromBranch.rootTopic, rootName);
+  assert.equal(fromRoot.requestedTopic, rootName);
+  assert.equal(fromRoot.rootTopic, rootName);
+  assert.equal(fromRoot.mode, "discuss_async");
+  assert.equal(fromRoot.goal, "ship orchestration board");
+  assert.equal(fromRoot.summaryText, "all branches converged");
+  assert.deepEqual(
+    fromRoot.nodes.map((node) => [node.name, node.role, node.label]),
+    [
+      [rootName, "root", rootName],
+      [alphaName, "branch", "b1-alpha"],
+      [betaName, "branch", "b2-beta"],
+      [gammaName, "branch", "b3-gamma"],
+    ],
+  );
+  assert.deepEqual(
+    fromBranch.nodes.map((node) => node.name),
+    fromRoot.nodes.map((node) => node.name),
+  );
+  assert.deepEqual(fromBranch.metrics, fromRoot.metrics);
+
+  const nodes = Object.fromEntries(fromRoot.nodes.map((node) => [node.name, node]));
+  assert.equal(nodes[alphaName].status, "merged");
+  assert.equal(nodes[alphaName].model, "sonnet");
+  assert.equal(nodes[alphaName].task, "prove alpha");
+  assert.deepEqual(nodes[alphaName].taskIds, [2]);
+  assert.equal(nodes[alphaName].postCount, 2);
+  assert.equal(nodes[alphaName].mergedAt, "2026-12-22 10:02:00 CST");
+  assert.equal(nodes[alphaName].isRunning, false);
+  assert.equal(nodes[alphaName].durationMs, 65_000);
+  assert.equal(
+    nodes[alphaName].startAt,
+    new Date(Date.parse("2026-12-20T10:00:05+08:00")).toISOString(),
+  );
+  assert.equal(
+    nodes[alphaName].endAt,
+    new Date(Date.parse("2026-12-20T10:01:10+08:00")).toISOString(),
+  );
+  assert.equal(nodes[alphaName].hasError, false);
+
+  assert.equal(nodes[betaName].status, "running");
+  assert.equal(nodes[betaName].isRunning, true);
+  assert.equal(nodes[betaName].runningElapsedSec, 120);
+  assert.equal(nodes[betaName].durationMs, 120_000);
+  assert.deepEqual(nodes[betaName].taskIds, [3]);
+
+  assert.equal(nodes[gammaName].durationMs, 13_000);
+  assert.deepEqual(nodes[gammaName].taskIds, []);
+  assert.equal(nodes[gammaName].closedAt, null);
+
+  assert.deepEqual(
+    fromRoot.stages.map((stage) => stage.key),
+    ["dispatch", "execute", "board", "converge"],
+  );
+  assert.deepEqual(
+    fromRoot.stages.map((stage) => stage.status),
+    ["done", "active", "done", "done"],
+  );
+  assert.ok(fromRoot.stages.every((stage) => stage.label && stage.detail));
+
+  assert.equal(fromRoot.metrics.nodeCount, 4);
+  assert.equal(fromRoot.metrics.branchCount, 3);
+  assert.equal(fromRoot.metrics.runningCount, 1);
+  assert.equal(fromRoot.metrics.failedCount, 0);
+  assert.equal(fromRoot.metrics.mergedCount, 1);
+  assert.equal(fromRoot.metrics.peakConcurrency, 2);
+  assert.equal(fromRoot.metrics.wallDurationMs, fromRoot.timeWindow.durationMs);
+  assert.equal(fromRoot.metrics.medianBranchDurationMs, 65_000);
+  assert.equal(fromRoot.metrics.postsCount, 5);
+  assert.equal(fromRoot.metrics.tasksTotal, 4);
+  assert.equal(fromRoot.metrics.tasksDone, 1);
+  assert.equal(fromRoot.metrics.converged, true);
+  assert.deepEqual(fromRoot.metrics.usage, {
+    turns: 2,
+    inputTokens: 150,
+    outputTokens: 30,
+    cacheReadTokens: 40,
+    cacheWriteTokens: 0,
+    totalTokens: 180,
+    costUsd: 0.03,
+    durationMs: 9000,
+  });
+
+  const points = [];
+  for (const item of fromRoot.timeline) points.push(item.startMs, item.endMs);
+  for (const tick of fromRoot.boardTicks) {
+    if (Number.isFinite(tick.timeMs)) points.push(tick.timeMs);
+  }
+  assert.equal(fromRoot.timeWindow.startMs, Math.min(...points));
+  assert.equal(fromRoot.timeWindow.endMs, Math.max(...points));
+  assert.equal(
+    fromRoot.timeWindow.durationMs,
+    fromRoot.timeWindow.endMs - fromRoot.timeWindow.startMs,
+  );
+
+  const alphaSpans = fromRoot.timeline.filter((item) => item.topic === alphaName);
+  assert.equal(alphaSpans.length, 2);
+  assert.deepEqual(
+    alphaSpans.map((item) => [
+      item.round,
+      item.status,
+      item.tokens,
+      item.costUsd,
+      item.estimated,
+      item.model,
+      item.logFile,
+    ]),
+    [
+      [1, "done", 120, 0.01, false, "opus", "001-claude.log"],
+      [2, "fallback", 60, 0.02, false, "sonnet", "002-claude.log"],
+    ],
+  );
+  assert.equal(alphaSpans[0].startMs, Date.parse("2026-12-20T10:00:05+08:00"));
+  assert.equal(alphaSpans[0].endMs, Date.parse("2026-12-20T10:00:10+08:00"));
+  assert.equal(alphaSpans[0].durationMs, 5000);
+
+  const betaActive = fromRoot.timeline.find(
+    (item) => item.id === `${betaName}:active`,
+  );
+  assert.ok(betaActive);
+  assert.equal(betaActive.status, "running");
+  assert.equal(betaActive.startMs, fixedNow - 120_000);
+  assert.equal(betaActive.endMs, fixedNow);
+  assert.equal(betaActive.estimated, false);
+  const betaRaw = fromRoot.timeline.find(
+    (item) => item.topic === betaName && item.id !== `${betaName}:active`,
+  );
+  assert.equal(betaRaw.estimated, true);
+  assert.equal(betaRaw.status, "running");
+  assert.ok(betaRaw.durationMs >= 1000);
+
+  const gammaSpans = fromRoot.timeline.filter((item) => item.topic === gammaName);
+  assert.equal(gammaSpans.length, 2);
+  assert.equal(gammaSpans[0].startMs, Date.parse("2026-12-20T10:01:08+08:00"));
+  assert.equal(gammaSpans[0].endMs, Date.parse("2026-12-20T10:01:20+08:00"));
+  assert.equal(gammaSpans[0].durationMs, 12_000);
+  assert.equal(gammaSpans[1].durationMs, 1_000);
+  assert.ok(gammaSpans.every((item) => item.estimated === true));
+
+  const rootSpans = fromRoot.timeline.filter((item) => item.topic === rootName);
+  assert.equal(rootSpans.length, 1);
+  assert.equal(rootSpans[0].estimated, true);
+  assert.ok(rootSpans[0].durationMs >= 1000);
+
+  const hasEdge = (kind, from, to, active) =>
+    fromRoot.edges.some(
+      (edge) =>
+        edge.kind === kind &&
+        edge.from === from &&
+        edge.to === to &&
+        (active === undefined || edge.active === active),
+    );
+  assert.equal(hasEdge("dispatch", rootName, alphaName, false), true);
+  assert.equal(hasEdge("dispatch", rootName, betaName, true), true);
+  assert.equal(hasEdge("dispatch", rootName, gammaName, false), true);
+  assert.equal(hasEdge("board_task", rootName, alphaName), true);
+  assert.equal(hasEdge("board_task", rootName, betaName, true), true);
+  assert.equal(hasEdge("board_post", alphaName, betaName), true);
+  assert.equal(hasEdge("merge", alphaName, rootName), true);
+  assert.equal(hasEdge("converge", alphaName, rootName), true);
+  assert.equal(hasEdge("converge", gammaName, rootName), true);
+  assert.equal(hasEdge("plan_dep", "n1", "n2"), true);
+  assert.ok(
+    fromRoot.edges.every(
+      (edge) => edge.id && edge.kind && typeof edge.label === "string",
+    ),
+  );
+
+  assert.equal(fromRoot.board.source, "sqlite");
+  assert.equal(fromRoot.board.head, 5);
+  assert.deepEqual(fromRoot.board.counts, {
+    open: 1,
+    claimed: 1,
+    proved: 1,
+    refuted: 0,
+    split: 1,
+    done: 0,
+  });
+  assert.equal(fromRoot.board.posts.length, 5);
+  assert.equal(fromRoot.board.posts[3].text, longProof);
+  assert.equal(fromRoot.board.posts[3].fullLen, longProof.length);
+  assert.equal(fromRoot.board.posts[2].replyTo, 2);
+  assert.equal(fromRoot.board.tasks[1].verifyCmd, "npm run test:node");
+  assert.equal(fromRoot.board.tasks[1].verifyCwd, "/repo");
+  assert.equal(fromRoot.board.tasks[1].parentId, 1);
+
+  assert.equal(fromRoot.boardTicks.length, 5);
+  assert.equal(fromRoot.boardTicks[2].seq, 3);
+  assert.equal(fromRoot.boardTicks[2].replyTo, 2);
+  assert.equal(fromRoot.boardTicks[2].author, betaName);
+  assert.equal(
+    fromRoot.boardTicks[2].timeMs,
+    Date.parse("2026-12-22T10:02:00+08:00"),
+  );
+  assert.ok(fromRoot.boardTicks[3].preview.endsWith("…"));
+  assert.ok(fromRoot.boardTicks[3].preview.length <= 120);
+
+  assert.deepEqual(
+    fromRoot.plan.nodes.map((node) => node.node),
+    ["n1", "n2"],
+  );
+  const report = fromRoot.artifacts.find(
+    (item) => item.name === "discuss-20261222-200500.md",
+  );
+  assert.ok(report);
+  assert.equal(report.bytes, Buffer.byteLength(reportText));
+  assert.ok(
+    fromRoot.artifacts.some((item) => item.name === "spawn-20261222-195900.md"),
+  );
+  assert.ok(!fromRoot.artifacts.some((item) => item.name === "plan.md"));
+  assert.match(report.mtime, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+test("getOrchestration detects solo, fork, plan, spawn, discuss and async modes", async (t) => {
+  const { peerHome } = await fixture(t);
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+
+  const soloDir = path.join(peerHome, "topics", "solo-topic");
+  await write(path.join(soloDir, "meta"), "agent=codex\n");
+
+  const forkRoot = path.join(peerHome, "topics", "fork-root");
+  await write(path.join(forkRoot, "meta"), "agent=codex\n");
+  await write(path.join(forkRoot, "branches"), "fork-root.b1-x\n");
+  await write(
+    path.join(peerHome, "topics", "fork-root.b1-x", "meta"),
+    "agent=qoder\n",
+  );
+  await write(
+    path.join(peerHome, "topics", "fork-root.b1-x", "parent"),
+    "fork-root\n",
+  );
+
+  const planDir = path.join(peerHome, "topics", "plan-topic");
+  await write(path.join(planDir, "meta"), "agent=codex\n");
+  await write(
+    path.join(planDir, "plan.md"),
+    [
+      "| 节点 | 任务 | agent | 依赖 | 读写 | 状态 |",
+      "|---|---|---|---|---|---|",
+      "| a | one | codex | - | r | 待办 |",
+      "| b | two | qoder | a | w | 待办 |",
+      "",
+    ].join("\n"),
+  );
+
+  await write(
+    path.join(peerHome, "topics", "spawn-20260101-000000", "meta"),
+    "agent=codex\n",
+  );
+  await write(
+    path.join(peerHome, "topics", "discuss-20260101-000000", "meta"),
+    "agent=codex\n",
+  );
+  const markerDir = path.join(peerHome, "topics", "marker-topic");
+  await write(path.join(markerDir, "meta"), "agent=codex\n");
+  await write(
+    path.join(markerDir, "state.json"),
+    JSON.stringify({ goal: "run with --async workers" }),
+  );
+
+  const solo = await store.getOrchestration("solo-topic");
+  assert.equal(solo.mode, "solo");
+  assert.equal(solo.rootTopic, "solo-topic");
+  assert.equal(solo.board.source, "none");
+  assert.equal(solo.board.head, 0);
+  assert.deepEqual(solo.board.counts, {
+    open: 0,
+    claimed: 0,
+    proved: 0,
+    refuted: 0,
+    split: 0,
+    done: 0,
+  });
+  assert.equal(solo.nodes.length, 1);
+  assert.equal(solo.nodes[0].role, "root");
+  assert.equal(solo.timeline.length, 1);
+  assert.equal(solo.timeline[0].estimated, true);
+  assert.ok(solo.timeline[0].durationMs >= 1000);
+  assert.deepEqual(
+    solo.stages.map((stage) => stage.status),
+    ["idle", "idle", "idle", "idle"],
+  );
+  assert.deepEqual(solo.edges, []);
+
+  const fork = await store.getOrchestration("fork-root.b1-x");
+  assert.equal(fork.mode, "fork");
+  assert.equal(fork.rootTopic, "fork-root");
+  assert.equal(fork.requestedTopic, "fork-root.b1-x");
+  assert.equal(fork.metrics.branchCount, 1);
+  assert.equal(
+    fork.edges.some(
+      (edge) => edge.kind === "dispatch" && edge.to === "fork-root.b1-x",
+    ),
+    true,
+  );
+
+  const plan = await store.getOrchestration("plan-topic");
+  assert.equal(plan.mode, "plan");
+  assert.equal(
+    plan.edges.filter((edge) => edge.kind === "plan_dep").length,
+    1,
+  );
+
+  assert.equal(
+    (await store.getOrchestration("spawn-20260101-000000")).mode,
+    "spawn",
+  );
+  assert.equal(
+    (await store.getOrchestration("discuss-20260101-000000")).mode,
+    "discuss",
+  );
+  assert.equal(
+    (await store.getOrchestration("marker-topic")).mode,
+    "discuss_async",
+  );
 });

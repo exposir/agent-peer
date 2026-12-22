@@ -805,3 +805,96 @@ test("topic SSE keeps a half line buffered until its newline arrives", async (t)
   assert.equal(append.data.events[0].detail, "完整行");
   assert.equal(append.data.fromOffset, snapshot.data.offset);
 });
+
+test("orchestration endpoint merges branch family and returns 404 for missing topics", async (t) => {
+  const context = await startServer(t, {
+    now: () => new Date(Date.parse("2026-12-22T12:00:00Z")),
+  });
+  await createSimpleTopic(context.peerHome, "orch-root");
+  const rootDir = path.join(context.peerHome, "topics", "orch-root");
+  const branchName = "orch-root.b1-helper";
+  const branchDir = path.join(context.peerHome, "topics", branchName);
+  await write(path.join(rootDir, "branches"), `${branchName}\n`);
+  await write(
+    path.join(rootDir, "board.jsonl"),
+    `${JSON.stringify({
+      seq: 1,
+      time: "2026-12-22T10:00:00+08:00",
+      from: "agy",
+      topic: branchName,
+      kind: "fork",
+      text: "go help",
+    })}\n`,
+  );
+  await write(path.join(rootDir, "tasks.json"), JSON.stringify({
+    topic: "orch-root",
+    tasks: [
+      {
+        id: 1,
+        parent_id: null,
+        title: "helper task",
+        body: "do it",
+        status: "claimed",
+        owner: branchName,
+        result: "",
+        verify_cmd: "true",
+        verify_cwd: "/tmp",
+        created_at: "c1",
+        updated_at: "u1",
+      },
+    ],
+  }));
+  await write(path.join(branchDir, "meta"), "agent=claude\n");
+  await write(path.join(branchDir, "parent"), "orch-root\n");
+
+  const response = await fetch(
+    `${context.baseUrl}/api/topics/${branchName}/orchestration`,
+  );
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.requestedTopic, branchName);
+  assert.equal(payload.rootTopic, "orch-root");
+  assert.equal(payload.mode, "discuss_async");
+  assert.deepEqual(
+    payload.stages.map((stage) => stage.key),
+    ["dispatch", "execute", "board", "converge"],
+  );
+  assert.deepEqual(
+    payload.nodes.map((node) => node.name),
+    ["orch-root", branchName],
+  );
+  assert.equal(payload.board.source, "mirror");
+  assert.equal(payload.board.head, 1);
+  assert.equal(payload.board.tasks[0].verifyCmd, "true");
+  assert.equal(payload.boardTicks.length, 1);
+  assert.equal(payload.boardTicks[0].author, "agy");
+  assert.ok(payload.timeline.length >= 2);
+  assert.equal(
+    payload.edges.some(
+      (edge) => edge.kind === "dispatch" && edge.to === branchName,
+    ),
+    true,
+  );
+  assert.equal(
+    payload.edges.some(
+      (edge) =>
+        edge.kind === "board_task" &&
+        edge.from === "orch-root" &&
+        edge.to === branchName &&
+        edge.active === true,
+    ),
+    true,
+  );
+
+  const missing = await fetch(
+    `${context.baseUrl}/api/topics/no-such-topic/orchestration`,
+  );
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).code, "TOPIC_NOT_FOUND");
+
+  const postResponse = await fetch(
+    `${context.baseUrl}/api/topics/orch-root/orchestration`,
+    { method: "POST" },
+  );
+  assert.equal(postResponse.status, 405);
+});
