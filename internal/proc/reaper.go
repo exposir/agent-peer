@@ -408,6 +408,9 @@ func ExecWithTimeout(ctx context.Context, name string, args []string, opts ExecO
 		env = os.Environ()
 	}
 	env = setEnv(env, TokenEnv, tok)
+	if opts.Dir != "" {
+		env = setEnv(env, "PWD", opts.Dir)
+	}
 
 	cmd := exec.Command(name, args...)
 	if opts.Dir != "" {

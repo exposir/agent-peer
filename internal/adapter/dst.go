@@ -18,28 +18,28 @@ func runDst(opts RunOpts, env []string, model string) (RunResult, error) {
 	var patchPath string
 	if model != "" {
 		m, eff := splitModelEffort(model)
-		cfg := map[string]any{}
+		var fields []string
+		addField := func(k, v string) {
+			kb, _ := json.Marshal(k)
+			vb, _ := json.Marshal(v)
+			fields = append(fields, string(kb)+": "+string(vb))
+		}
 		if prov, mod, ok := strings.Cut(m, ":"); ok {
-			cfg["provider"] = prov
-			cfg["model"] = mod
+			addField("provider", prov)
+			addField("model", mod)
 		} else {
-			cfg["model"] = m
+			addField("model", m)
 		}
 		if eff != "" {
-			cfg["reasoningEffort"] = eff
+			addField("reasoningEffort", eff)
 		}
-		payload, err := json.Marshal([]map[string]any{
-			{"id": "agent-default-model", "config": cfg},
-		})
-		if err != nil {
-			return makeRunResult(opts, opts.Session, 1, false), err
-		}
+		payload := []byte(`[{"id": "agent-default-model", "config": {` + strings.Join(fields, ", ") + `}}]` + "\n")
 		tf, err := os.CreateTemp("", "peer-dst-patch-*.json")
 		if err != nil {
 			return makeRunResult(opts, opts.Session, 1, false), err
 		}
 		patchPath = tf.Name()
-		_, _ = tf.Write(append(payload, '\n'))
+		_, _ = tf.Write(payload)
 		_ = tf.Close()
 		defer os.Remove(patchPath)
 		args = append(args, "--patch", patchPath)

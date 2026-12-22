@@ -132,9 +132,13 @@ func AppendTranscript(dir, who, body string) error {
 	sb.WriteString("\n\n")
 	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
 	for _, ln := range lines {
-		sb.WriteString("> ")
-		sb.WriteString(ln)
-		sb.WriteByte('\n')
+		if ln == "" {
+			sb.WriteString(">\n")
+		} else {
+			sb.WriteString("> ")
+			sb.WriteString(ln)
+			sb.WriteByte('\n')
+		}
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "transcript.md"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {

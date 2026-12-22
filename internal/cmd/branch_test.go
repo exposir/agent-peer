@@ -94,7 +94,15 @@ func btSetCurrent(t *testing.T, home, scope, agent, topic string) {
 func btFakeClaude(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
-	script := "#!/bin/sh\necho '{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"sid-fake\",\"result\":\"fake ok\"}'\n"
+	script := `#!/bin/sh
+sid="sid-fake"
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--resume" ]; then sid="$a"; fi
+  prev="$a"
+done
+printf '{"type":"result","subtype":"success","session_id":"%s","result":"fake ok"}\n' "$sid"
+`
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

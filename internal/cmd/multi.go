@@ -57,7 +57,7 @@ func mvCheckTopic(topic string) error {
 }
 
 func mvNeedVal(a *App, args []string, i *int, flag string) (string, bool) {
-	if *i+1 >= len(args) {
+	if *i+1 >= len(args) || strings.HasPrefix(args[*i+1], "--") {
 		a.errf("peer: %s 需要参数", flag)
 		return "", false
 	}

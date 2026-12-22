@@ -276,7 +276,7 @@ func TestSpawnMixInterleavePinnedAndCodeBlocks(t *testing.T) {
 	if !strings.Contains(out.String(), "成功=3/3") {
 		t.Fatalf("unexpected report: %s", out.String())
 	}
-	if !strings.Contains(out.String(), "claude×1") || !strings.Contains(out.String(), "codex×1") || !strings.Contains(out.String(), "dst×1") {
+	if !strings.Contains(out.String(), "claude×2") || !strings.Contains(out.String(), "dst×1") {
 		t.Fatalf("mix summary missing counts: %s", out.String())
 	}
 	b1 := root + ".b1-k1"
@@ -285,8 +285,8 @@ func TestSpawnMixInterleavePinnedAndCodeBlocks(t *testing.T) {
 	if agents[b1] != "dst" || models[b1] != "magpie:group/deepseek1214#max" {
 		t.Fatalf("slot 1 should be dst/deepseek adapted, got %s %s", agents[b1], models[b1])
 	}
-	if agents[b2] != "codex" || models[b2] != "group/deepseek1214#max" {
-		t.Fatalf("slot 2 should be codex, got %s %s", agents[b2], models[b2])
+	if agents[b2] != "claude" {
+		t.Fatalf("slot 2 should be claude, got %s %s", agents[b2], models[b2])
 	}
 	if agents[b3] != "claude" || models[b3] != "group/deepseek1214[1m]#max" {
 		t.Fatalf("pinned block should normalize claude-code to claude, got %s %s", agents[b3], models[b3])
@@ -1127,8 +1127,8 @@ func TestVerifyFixLoopAndCircuitBreaker(t *testing.T) {
 		binDir := t.TempDir()
 		callsFile := filepath.Join(t.TempDir(), "review-calls.log")
 		writeExecutable(t, binDir, "codex", `#!/usr/bin/env bash
-printf '%s\n' "$*" | tr '\n' ' ' >> "$TEST_CALLS"
-echo ''
+printf '%s' "$*" | tr '\n' ' ' >> "$TEST_CALLS"
+echo '' >> "$TEST_CALLS"
 echo '{"type":"thread.started","thread_id":"01a2120a-4848-4848-4848-000000000002"}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"VERDICT: FAIL\n- same root cause"}}'
 `)

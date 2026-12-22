@@ -520,7 +520,7 @@ func TestAskValidationAndErrors(t *testing.T) {
 	}
 }
 
-func TestAskLockQuotaTimeout(t *testing.T) {
+func TestAskLockLimitsAndTimeout(t *testing.T) {
 	e := newCoreTestEnv(t)
 
 	// 锁冲突：退出 3，不调用 agent、不落轮次
