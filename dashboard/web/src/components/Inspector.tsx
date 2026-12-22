@@ -791,6 +791,7 @@ export function Inspector({
   const [tab, setTab] = useState<InspectorTab>("live");
   const activeTopic = useRef<string | null>(null);
   const manualTab = useRef(false);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const [pending, setPending] = useState<PendingOperation | null>(null);
   const [busy, setBusy] = useState(false);
   const notify = useToastStore((state) => state.notify);
@@ -826,6 +827,8 @@ export function Inspector({
     return parts.length > 0 ? parts.join("|") : (overviewGeneratedAt ?? null);
   }, [overviewGeneratedAt, topic, topics]);
 
+  const topicBranchCount = topic?.branches?.length ?? 0;
+
   useEffect(() => {
     if (!topic) {
       activeTopic.current = null;
@@ -841,7 +844,22 @@ export function Inspector({
     if (!manualTab.current) {
       setTab(defaultInspectorTab(topic, detail, { role: paneRole }));
     }
-  }, [detail, paneRole, topic?.hasPlan, topic?.name, topic?.status]);
+  }, [
+    detail,
+    paneRole,
+    topic?.hasBoard,
+    topic?.hasPlan,
+    topic?.name,
+    topic?.parent,
+    topic?.status,
+    topicBranchCount,
+  ]);
+
+  useEffect(() => {
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [tab, topic?.name]);
 
   async function executeOperation() {
     if (!pending || !topic || busy) return;
@@ -1074,17 +1092,7 @@ export function Inspector({
         ))}
       </nav>
 
-      <div className="inspector-body scroll-stable">
-        {tab !== "flow" &&
-        paneRole !== "drilled" &&
-        (detail?.boardEntries?.length || detail?.boardTasks?.length) ? (
-          <div className="mb-3">
-            <BoardSection
-              entries={detail.boardEntries ?? []}
-              tasks={detail.boardTasks ?? []}
-            />
-          </div>
-        ) : null}
+      <div ref={bodyRef} className="inspector-body scroll-stable">
         {tab === "flow" ? (
           <Suspense
             fallback={
@@ -1115,16 +1123,26 @@ export function Inspector({
           </div>
         ) : tab === "live" ? (
           <LiveTab
+            key={topic.name}
             topic={topic}
             rounds={detail?.rounds || []}
             onRequestKill={(pid, command) => setPending({ type: "kill", pid, command })}
           />
         ) : tab === "transcript" ? (
-          detail?.turns.length ? (
-            <TranscriptTab key={topic.name} turns={detail.turns} />
-          ) : (
-            <EmptyState title="暂无 transcript" description="查询 transcript.md 后仍未发现轮次。" />
-          )
+          <div className="space-y-3">
+            {detail?.turns.length ? (
+              <TranscriptTab key={topic.name} turns={detail.turns} />
+            ) : (
+              <EmptyState title="暂无 transcript" description="查询 transcript.md 后仍未发现轮次。" />
+            )}
+            {paneRole !== "drilled" &&
+            (detail?.boardEntries?.length || detail?.boardTasks?.length) ? (
+              <BoardSection
+                entries={detail.boardEntries ?? []}
+                tasks={detail.boardTasks ?? []}
+              />
+            ) : null}
+          </div>
         ) : tab === "plan" ? (
           detail?.plan?.nodes.length || detail?.plan?.raw ? (
             <PlanTab key={topic.name} plan={detail.plan} />

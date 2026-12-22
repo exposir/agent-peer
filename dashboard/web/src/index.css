@@ -1069,15 +1069,22 @@ html[data-electron="true"] .topbar-primary label {
   flex: 0 0 auto;
   align-items: stretch;
   gap: 1px;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--border);
   padding: 0 7px;
 }
 
+.inspector-tabs::-webkit-scrollbar {
+  display: none;
+}
+
 .inspector-tab {
   display: inline-flex;
-  min-width: 0;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
   border-bottom: 2px solid transparent;
   padding: 0 7px;
   color: var(--subtle-foreground);

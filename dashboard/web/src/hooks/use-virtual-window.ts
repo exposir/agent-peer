@@ -82,6 +82,20 @@ export function useVirtualWindow({
     };
   }, [active, syncMetrics]);
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (!active) {
+      if (scrollTop !== 0) setScrollTop(0);
+      return;
+    }
+    const maxOffset = Math.max(0, count * Math.max(24, estimateHeight) - (el.clientHeight || viewportHeight));
+    if (el.scrollTop > maxOffset) {
+      el.scrollTop = maxOffset;
+      setScrollTop(maxOffset);
+    }
+  }, [active, count, estimateHeight, scrollTop, viewportHeight]);
+
   if (!active) {
     return {
       containerRef,

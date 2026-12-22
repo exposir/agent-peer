@@ -134,65 +134,48 @@ export function InspectorDock({
       ) : null}
 
       <div className={cn("inspector-stack", isSplit && "is-split")}>
+        <div
+          className={cn("inspector-pane", isSplit ? "is-parent" : "is-single")}
+          data-inspector-pane={isSplit ? "parent" : "single"}
+          data-pane-depth={isSplit ? parentIndex : 0}
+        >
+          <Inspector
+            topics={topics}
+            selectedTopic={isSplit ? topicStack[parentIndex] : (topicStack[0] ?? null)}
+            highlightedTopic={isSplit ? topicStack[activeIndex] : null}
+            paneRole="primary"
+            overviewGeneratedAt={overviewGeneratedAt}
+            wide={wide}
+            onToggleWide={onToggleWide}
+            onSelect={
+              isSplit
+                ? (name) => onPushTopic(name, parentIndex)
+                : onSelectRoot
+            }
+            onDrill={(name) => onPushTopic(name, isSplit ? parentIndex : 0)}
+            onRefresh={onRefresh}
+            onCollapse={onCollapse}
+          />
+        </div>
         {isSplit ? (
-          <>
-            <div
-              className="inspector-pane is-parent"
-              data-inspector-pane="parent"
-              data-pane-depth={parentIndex}
-            >
-              <Inspector
-                topics={topics}
-                selectedTopic={topicStack[parentIndex]}
-                highlightedTopic={topicStack[activeIndex]}
-                paneRole="primary"
-                overviewGeneratedAt={overviewGeneratedAt}
-                wide={wide}
-                onToggleWide={onToggleWide}
-                onSelect={(name) => onPushTopic(name, parentIndex)}
-                onDrill={(name) => onPushTopic(name, parentIndex)}
-                onRefresh={onRefresh}
-                onCollapse={onCollapse}
-              />
-            </div>
-            <div
-              className="inspector-pane is-drilled"
-              data-inspector-pane="child"
-              data-pane-depth={activeIndex}
-            >
-              <Inspector
-                topics={topics}
-                selectedTopic={topicStack[activeIndex]}
-                paneRole="drilled"
-                overviewGeneratedAt={overviewGeneratedAt}
-                onSelect={(name) => onPushTopic(name, activeIndex)}
-                onDrill={(name) => onPushTopic(name, activeIndex)}
-                onRefresh={onRefresh}
-                onCollapse={onPopTopic}
-                closeLabel="关闭子面板"
-              />
-            </div>
-          </>
-        ) : (
           <div
-            className="inspector-pane is-single"
-            data-inspector-pane="single"
-            data-pane-depth={0}
+            className="inspector-pane is-drilled"
+            data-inspector-pane="child"
+            data-pane-depth={activeIndex}
           >
             <Inspector
               topics={topics}
-              selectedTopic={topicStack[0] ?? null}
-              paneRole="primary"
+              selectedTopic={topicStack[activeIndex]}
+              paneRole="drilled"
               overviewGeneratedAt={overviewGeneratedAt}
-              wide={wide}
-              onToggleWide={onToggleWide}
-              onSelect={onSelectRoot}
-              onDrill={(name) => onPushTopic(name, 0)}
+              onSelect={(name) => onPushTopic(name, activeIndex)}
+              onDrill={(name) => onPushTopic(name, activeIndex)}
               onRefresh={onRefresh}
-              onCollapse={onCollapse}
+              onCollapse={onPopTopic}
+              closeLabel="关闭子面板"
             />
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

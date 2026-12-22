@@ -602,4 +602,61 @@ describe("@partition inspector interactions", () => {
       screen.queryByRole("region", { name: "共享看板（board）" }),
     ).not.toBeInTheDocument();
   });
+
+  it("keeps Live, Plan and Branches clean without hijacking their top with BoardSection", async () => {
+    const user = userEvent.setup();
+    mocks.detail = makeDetail(idleTopic, [], {
+      turns: [
+        {
+          index: 1,
+          timestamp: "2026-12-22 17:00:00 CST",
+          who: "agy → claude",
+          body: "第一轮真实对话正文",
+        },
+      ],
+      boardEntries: [
+        {
+          seq: 1,
+          time: "2026-12-22 17:00:00 CST",
+          from: "claude",
+          topic: "idle-topic",
+          kind: "note",
+          text: "黑板附注内容",
+        },
+      ],
+    });
+
+    render(
+      <Inspector
+        topics={topics}
+        selectedTopic="idle-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    // Transcript tab shows actual turn first, with board below
+    expect(screen.getByText("第一轮真实对话正文")).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "共享看板（board）" }),
+    ).toBeVisible();
+
+    // Switching to Live / Plan / Branches must NOT show BoardSection
+    await user.click(screen.getByRole("tab", { name: /Live/ }));
+    expect(
+      screen.queryByRole("region", { name: "共享看板（board）" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Plan/ }));
+    expect(
+      screen.queryByRole("region", { name: "共享看板（board）" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Branches/ }));
+    expect(
+      screen.queryByRole("region", { name: "共享看板（board）" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("lineage")).toBeVisible();
+  });
 });
