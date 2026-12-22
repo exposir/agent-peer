@@ -656,9 +656,10 @@ func (a *App) cmdStatus(args []string) int {
 		if fi, err := os.Stat(filepath.Join(d, "transcript.md")); err == nil {
 			updated = fi.ModTime().Format("2006-01-02 15:04")
 		}
-		a.outf("agent=%s 会话=%s 轮次=%d 目录=%s 创建=%s 更新=%s",
+		a.outf("agent=%s 会话=%s 轮次=%d 目录=%s 创建=%s 更新=%s%s",
 			opsMetaGet(d, "agent"), opsMetaGet(d, "session"), opsTurnsCount(d),
-			opsMetaGet(d, "cwd"), opsMetaGet(d, "created"), updated)
+			opsMetaGet(d, "cwd"), opsMetaGet(d, "created"), updated,
+			opsUsageSuffix(opsTopicUsage(d)))
 		if opsIsFile(filepath.Join(d, "worktree")) && opsWtGet(d, "cleaned") == "" {
 			a.outf("worktree：%s（分支 %s）", opsWtGet(d, "path"), opsWtGet(d, "branch"))
 		}
@@ -676,27 +677,29 @@ func (a *App) cmdStatus(args []string) int {
 }
 
 type opsStatusTopic struct {
-	Topic     string `json:"topic"`
-	Agent     string `json:"agent"`
-	Session   string `json:"session"`
-	Cwd       string `json:"cwd"`
-	Parent    string `json:"parent"`
-	Status    string `json:"status"`
-	PID       *int   `json:"pid"`
-	LastRC    any    `json:"last_rc"`
-	Turns     int    `json:"turns"`
-	Worktree  string `json:"worktree"`
-	Branch    string `json:"branch"`
-	Ahead     int    `json:"ahead"`
-	Dirty     int    `json:"dirty"`
-	Goal      string `json:"goal"`
-	Summary   string `json:"summary"`
-	UpdatedAt string `json:"updated_at"`
+	Topic     string              `json:"topic"`
+	Agent     string              `json:"agent"`
+	Session   string              `json:"session"`
+	Cwd       string              `json:"cwd"`
+	Parent    string              `json:"parent"`
+	Status    string              `json:"status"`
+	PID       *int                `json:"pid"`
+	LastRC    any                 `json:"last_rc"`
+	Turns     int                 `json:"turns"`
+	Worktree  string              `json:"worktree"`
+	Branch    string              `json:"branch"`
+	Ahead     int                 `json:"ahead"`
+	Dirty     int                 `json:"dirty"`
+	Goal      string              `json:"goal"`
+	Summary   string              `json:"summary"`
+	UpdatedAt string              `json:"updated_at"`
+	Usage     *store.UsageSummary `json:"usage,omitempty"`
 }
 
 type opsStatusProjectPayload struct {
-	Project string           `json:"project"`
-	Topics  []opsStatusTopic `json:"topics"`
+	Project string              `json:"project"`
+	Topics  []opsStatusTopic    `json:"topics"`
+	Usage   *store.UsageSummary `json:"usage,omitempty"`
 }
 
 type opsStatusItem struct {
@@ -717,6 +720,46 @@ type opsStatusItem struct {
 	summary   string
 	updatedAt string
 	mtime     int64
+	usage     *store.UsageSummary
+}
+
+// opsTopicUsage reads the topic's cumulative usage summary (usage.jsonl, with
+// state.json embedded usage as fallback).
+func opsTopicUsage(dir string) *store.UsageSummary {
+	if u := store.ReadUsageSummary(dir); u != nil {
+		return u
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		return nil
+	}
+	var tmp struct {
+		Usage *store.UsageSummary `json:"usage"`
+	}
+	if json.Unmarshal(b, &tmp) != nil || tmp.Usage == nil || tmp.Usage.Turns == 0 {
+		return nil
+	}
+	return tmp.Usage
+}
+
+func opsUsageSuffix(u *store.UsageSummary) string {
+	if s := store.FormatUsageCompact(u); s != "" {
+		return " 用量=" + s
+	}
+	return ""
+}
+
+func opsAddUsageSummary(dst, src *store.UsageSummary) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.Turns += src.Turns
+	dst.InputTokens += src.InputTokens
+	dst.OutputTokens += src.OutputTokens
+	dst.CacheReadTokens += src.CacheReadTokens
+	dst.CacheWriteTokens += src.CacheWriteTokens
+	dst.CostUSD += src.CostUSD
+	dst.DurationMS += src.DurationMS
 }
 
 func opsPyTruthy(v any) bool {
@@ -992,6 +1035,7 @@ func (a *App) opsStatusProject(projRoot string, asJSON, verbose bool) int {
 			summary:   opsPyStrVal(st["summary"]),
 			updatedAt: opsPyStrVal(st["updated_at"]),
 			mtime:     mtime,
+			usage:     opsTopicUsage(tdir),
 		})
 	}
 
@@ -1013,14 +1057,19 @@ func (a *App) opsStatusProject(projRoot string, asJSON, verbose bool) int {
 
 	if asJSON {
 		payload := opsStatusProjectPayload{Project: projReal, Topics: make([]opsStatusTopic, 0, len(items))}
+		var total store.UsageSummary
 		for _, it := range items {
 			payload.Topics = append(payload.Topics, opsStatusTopic{
 				Topic: it.topic, Agent: it.agent, Session: it.session, Cwd: it.cwd,
 				Parent: it.parent, Status: it.status, PID: it.pid, LastRC: it.lastRC,
 				Turns: it.turns, Worktree: it.worktree, Branch: it.branch,
 				Ahead: it.ahead, Dirty: it.dirty, Goal: it.goal,
-				Summary: it.summary, UpdatedAt: it.updatedAt,
+				Summary: it.summary, UpdatedAt: it.updatedAt, Usage: it.usage,
 			})
+			opsAddUsageSummary(&total, it.usage)
+		}
+		if total.Turns > 0 {
+			payload.Usage = &total
 		}
 		enc := json.NewEncoder(a.Stdout)
 		enc.SetEscapeHTML(false)
@@ -1079,7 +1128,7 @@ func (a *App) opsStatusProject(projRoot string, asJSON, verbose bool) int {
 			if opsPyTruthy(it.lastRC) {
 				rcInfo = " rc=" + opsPyStrVal(it.lastRC)
 			}
-			a.outf("- %s [%s] agent=%s 轮次=%d%s%s%s%s", it.topic, it.status, it.agent, it.turns, pidInfo, rcInfo, parentInfo, wtInfo)
+			a.outf("- %s [%s] agent=%s 轮次=%d%s%s%s%s%s", it.topic, it.status, it.agent, it.turns, pidInfo, rcInfo, parentInfo, wtInfo, opsUsageSuffix(it.usage))
 			if it.goal != "" {
 				a.outf("  目标：%s", opsTruncateRunes(it.goal, 140))
 			}

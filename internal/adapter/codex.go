@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/exposir/agent-peer/internal/proc"
+	"github.com/exposir/agent-peer/internal/store"
 )
 
 func runCodex(opts RunOpts, env []string, model string) (RunResult, error) {
@@ -39,6 +40,8 @@ func runCodex(opts RunOpts, env []string, model string) (RunResult, error) {
 	lastIdx := len(cands) - 1
 	var lastRes RunResult
 	var lastErr error
+	var accUsage store.UsageRecord
+	accUsageSet := false
 
 	for idx, cur := range cands {
 		abortSec := 0
@@ -46,6 +49,10 @@ func runCodex(opts RunOpts, env []string, model string) (RunResult, error) {
 			abortSec = fallbackAbortSec(opts)
 		}
 		lastRes, curSid, lastErr = codexRunOnce(opts, env, curSid, curMsg, cur, abortSec)
+		if lastRes.Usage != nil {
+			addUsageRecord(&accUsage, lastRes.Usage)
+			accUsageSet = true
+		}
 		if idx >= lastIdx {
 			break
 		}
@@ -80,6 +87,10 @@ func runCodex(opts RunOpts, env []string, model string) (RunResult, error) {
 			continue
 		}
 		break
+	}
+	if accUsageSet {
+		merged := accUsage
+		lastRes.Usage = finalizeUsage(&merged, "")
 	}
 	return lastRes, lastErr
 }
@@ -150,7 +161,7 @@ func codexRunOnce(opts RunOpts, env []string, session, msg, spec string, abortSe
 	}
 	rc := res.ExitCode
 
-	got, parseErr := parseCodexOutput(opts)
+	got, parseErr, usage := parseCodexOutput(opts)
 	if parseErr && rc == 0 {
 		rc = 1
 	}
@@ -164,14 +175,18 @@ func codexRunOnce(opts RunOpts, env []string, session, msg, spec string, abortSe
 	if outSid == "" && got != "" {
 		outSid = got
 	}
-	return makeRunResult(opts, outSid, rc, res.TimedOut), outSid, nil
+	rr := makeRunResult(opts, outSid, rc, res.TimedOut)
+	rr.Usage = finalizeUsage(usage, spec)
+	return rr, outSid, nil
 }
 
-func parseCodexOutput(opts RunOpts) (string, bool) {
+func parseCodexOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 	raw, _ := os.ReadFile(opts.RawLog)
 	sid, last := "", ""
 	var errs []string
 	errFlag, sawJSON := false, false
+	var usage store.UsageRecord
+	usageSet := false
 
 	for _, line := range strings.Split(string(raw), "\n") {
 		s := strings.TrimSpace(line)
@@ -204,6 +219,19 @@ func parseCodexOutput(opts RunOpts) (string, bool) {
 		case "turn.completed":
 			errFlag = false
 			errs = errs[:0]
+			if u := fieldMap(d, "usage"); u != nil {
+				rec := store.UsageRecord{
+					InputTokens:      jsonFieldNum(u, "input_tokens"),
+					OutputTokens:     jsonFieldNum(u, "output_tokens"),
+					CacheReadTokens:  jsonFieldNum(u, "cached_input_tokens", "cache_read_input_tokens"),
+					CacheWriteTokens: jsonFieldNum(u, "cache_write_input_tokens", "cache_creation_input_tokens"),
+					CostUSD:          jsonFieldFloat(u, "cost", "total_cost_usd"),
+				}
+				if rec.HasMetrics() {
+					addUsageRecord(&usage, &rec)
+					usageSet = true
+				}
+			}
 		}
 		if t == "item.completed" {
 			item := fieldMap(d, "item")
@@ -224,5 +252,8 @@ func parseCodexOutput(opts RunOpts) (string, bool) {
 		}
 		writeText(opts.RawLog+".err", sb.String())
 	}
-	return sid, errFlag
+	if !usageSet {
+		return sid, errFlag, nil
+	}
+	return sid, errFlag, finalizeUsage(&usage, "")
 }
