@@ -548,6 +548,7 @@ func (a *App) runAsk(opts AskOpts) int {
 	rootTopic := a.Cfg.RootTopicOf(topic)
 
 	res, runErr := adapter.Run(adapter.RunOpts{
+		Ctx:       opts.Ctx,
 		Cfg:       cfg,
 		Agent:     agent,
 		Session:   session,

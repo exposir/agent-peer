@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1211,5 +1212,118 @@ func TestVerifyValidationErrors(t *testing.T) {
 		if rc != 1 || !strings.Contains(errb.String(), tc.want) {
 			t.Fatalf("args %v: rc=%d stderr=%q want %q", tc.args, rc, errb.String(), tc.want)
 		}
+	}
+}
+
+func TestDiscussAsyncDynamicTaskSplitNoEarlyExit(t *testing.T) {
+	makeFakeBins(t, "claude", "codex", "qodercli", "dsh", "opencode", "pi")
+	t.Setenv("PEER_DISCUSS_STAGGER", "0")
+	app, out, errb, _ := newTestApp(t, "动态拆任务测试\n")
+	work := t.TempDir()
+	pdir := makeTopic(t, app.Cfg, "root-split", "qoder", "sid-rs", work)
+
+	// Only 1 initial task for 3 workers: the other 2 workers must stay alive
+	// while worker 1 splits T#1 into 2 subtasks instead of exiting on ErrConflict.
+	t1, err := board.TaskAdd(pdir, "总任务", "先拆分再并行攻关", nil, "", "", "user", "root-split", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	seenWorkers := map[string]int{}
+	var splitOnce sync.Once
+	hookRunAsk(t, func(a *App, opts AskOpts) int {
+		mu.Lock()
+		seenWorkers[opts.Topic]++
+		mu.Unlock()
+		didSplit := false
+		splitOnce.Do(func() {
+			didSplit = true
+			// Sleep long enough for the 2 idle workers to hit ErrConflict >= 3 times.
+			time.Sleep(180 * time.Millisecond)
+			if _, serr := board.TaskSplit(pdir, t1, []board.SplitItem{
+				{Title: "子任务A", Body: "前半"},
+				{Title: "子任务B", Body: "后半"},
+			}, opts.Topic, "root-split"); serr != nil {
+				t.Errorf("TaskSplit failed: %v", serr)
+			}
+			fmt.Fprintln(opts.Out, "已拆分 T#1")
+		})
+		if didSplit {
+			return 0
+		}
+		time.Sleep(80 * time.Millisecond)
+		fmt.Fprintf(opts.Out, "done by %s\n", opts.Topic)
+		return 0
+	})
+
+	rc := app.cmdDiscuss([]string{"qoder", "-n", "3", "--async", "--rounds", "4", "--parallel", "3", "--from", "root-split", "--scope", "Ssplit"})
+	if rc != 0 {
+		t.Fatalf("rc=%d out=%s err=%s", rc, out.String(), errb.String())
+	}
+	counts, _, err := board.TaskList(pdir, "", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["split"] != 1 || counts["proved"] != 2 || counts["open"] != 0 || counts["claimed"] != 0 {
+		t.Fatalf("unexpected task counts after dynamic split: %v", counts)
+	}
+	if len(seenWorkers) < 2 {
+		t.Fatalf("idle workers exited prematurely; only %d worker(s) ran: %v", len(seenWorkers), seenWorkers)
+	}
+}
+
+func TestDiscussAsyncContextCancelGraceful(t *testing.T) {
+	makeFakeBins(t, "claude", "codex", "qodercli", "dsh", "opencode", "pi")
+	t.Setenv("PEER_DISCUSS_STAGGER", "0")
+	app, _, _, _ := newTestApp(t, "")
+	work := t.TempDir()
+	pdir := makeTopic(t, app.Cfg, "root-cancel", "qoder", "sid-rc", work)
+	for i := 1; i <= 3; i++ {
+		if _, err := board.TaskAdd(pdir, fmt.Sprintf("任务%d", i), "长任务", nil, "", "", "user", "root-cancel", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var started int32
+	hookRunAsk(t, func(a *App, opts AskOpts) int {
+		if opts.Ctx == nil {
+			t.Errorf("expected non-nil Ctx passed into runAsk")
+		}
+		if atomic.AddInt32(&started, 1) == 1 {
+			go func() {
+				time.Sleep(40 * time.Millisecond)
+				cancel()
+			}()
+		}
+		select {
+		case <-opts.Ctx.Done():
+			return 143
+		case <-time.After(3 * time.Second):
+			return 0
+		}
+	})
+
+	dctx := &mvDiscussCtx{
+		a:           app,
+		sigCtx:      ctx,
+		from:        "root-cancel",
+		pdir:        pdir,
+		cwd:         work,
+		scope:       "Scancel",
+		k:           2,
+		optRounds:   3,
+		optTimeout:  30,
+		effParallel: 2,
+		branches: []mvDiscBranch{
+			{name: "root-cancel.b1-p01", dir: app.topicDir("root-cancel.b1-p01"), cwd: work, tag: "p01", agent: "qoder"},
+			{name: "root-cancel.b2-p02", dir: app.topicDir("root-cancel.b2-p02"), cwd: work, tag: "p02", agent: "qoder"},
+		},
+	}
+	t0 := time.Now()
+	_ = dctx.runAsync()
+	if dt := time.Since(t0); dt > 1500*time.Millisecond {
+		t.Fatalf("runAsync did not stop promptly on ctx cancel: %v", dt)
 	}
 }

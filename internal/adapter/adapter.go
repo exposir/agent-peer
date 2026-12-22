@@ -169,7 +169,11 @@ func runCommand(opts RunOpts, env []string, name string, args []string, watcher 
 	if opts.Cfg != nil {
 		roundsDir = opts.Cfg.RoundsDir()
 	}
-	res, err := proc.ExecWithTimeout(context.Background(), bin, args, proc.ExecOpts{
+	ctx := opts.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := proc.ExecWithTimeout(ctx, bin, args, proc.ExecOpts{
 		Dir:       opts.CWD,
 		Env:       env,
 		Stdout:    f,

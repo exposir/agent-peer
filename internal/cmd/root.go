@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -58,6 +59,7 @@ type App struct {
 
 // AskOpts is the structured internal invocation contract for running one topic turn.
 type AskOpts struct {
+	Ctx         context.Context
 	Topic       string
 	Agent       string
 	Scope       string

@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"io"
 
 	"github.com/exposir/agent-peer/internal/store"
@@ -8,6 +9,7 @@ import (
 
 // RunOpts configures a single agent invocation.
 type RunOpts struct {
+	Ctx       context.Context
 	Cfg       *store.Config
 	Agent     string
 	Session   string

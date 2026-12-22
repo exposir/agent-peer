@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -342,34 +343,47 @@ func mvWorkerApp(a *App, maxParallel int, out, err io.Writer) *App {
 	}
 }
 
-// mvInstallSignalTrap mirrors peer.sh's `trap ... TERM INT HUP; exit 143`:
-// kill in-flight round children, release our topic locks, and exit 143.
-func mvInstallSignalTrap(a *App, dirsFn func() []string) func() {
-	ch := make(chan os.Signal, 1)
+// mvSignalContext creates a cancellable context that triggers on SIGTERM/SIGINT/SIGHUP.
+// Workers receive ctx cancellation so each ExecWithTimeout can cleanly reap its child
+// session, write state.json=interrupted, and release locks; a 5s watchdog forces cleanup
+// and exit 143 only if graceful teardown stalls.
+func mvSignalContext(a *App, dirsFn func() []string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan os.Signal, 2)
 	signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	done := make(chan struct{})
 	var once sync.Once
 	go func() {
 		select {
 		case <-ch:
-			myPID := strconv.Itoa(os.Getpid())
-			for _, d := range dirsFn() {
-				lockDir := filepath.Join(d, "lock")
-				if mvDirExists(lockDir) {
-					proc.ReapStale(lockDir, a.Cfg.RoundsDir(), io.Discard)
+			cancel()
+			select {
+			case <-done:
+				return
+			case <-time.After(5 * time.Second):
+				myPID := strconv.Itoa(os.Getpid())
+				for _, d := range dirsFn() {
+					lockDir := filepath.Join(d, "lock")
+					if mvDirExists(lockDir) {
+						proc.ReapStale(lockDir, a.Cfg.RoundsDir(), io.Discard)
+					}
+					if store.ReadTrim(filepath.Join(lockDir, "pid")) == myPID {
+						_ = os.RemoveAll(lockDir)
+					}
 				}
-				if store.ReadTrim(filepath.Join(lockDir, "pid")) == myPID {
-					_ = os.RemoveAll(lockDir)
-				}
+				a.LM.ReleaseAll()
+				os.Exit(143)
 			}
-			a.LM.ReleaseAll()
-			os.Exit(143)
 		case <-done:
 			signal.Stop(ch)
 		}
 	}()
-	return func() {
-		once.Do(func() { close(done) })
+	return ctx, func() {
+		once.Do(func() {
+			signal.Stop(ch)
+			close(done)
+			cancel()
+		})
 	}
 }
 
@@ -869,7 +883,7 @@ func (a *App) cmdSpawn(args []string) int {
 	}
 
 	a.errf("[peer] spawn 启动：主话题=%s 共 %d 路（%s），并发上限=%d，单路超时=%ss", from, k, mixSummary, parallelN, optTimeout)
-	stopTrap := mvInstallSignalTrap(a, func() []string { return branchDirs })
+	sigCtx, stopTrap := mvSignalContext(a, func() []string { return branchDirs })
 	defer stopTrap()
 
 	outs := make([]string, k)
@@ -880,15 +894,24 @@ func (a *App) cmdSpawn(args []string) int {
 	stagger := mvStaggerSeconds("PEER_SPAWN_STAGGER", 0.15)
 	workerOffline := offline || os.Getenv("PEER_OFFLINE") != ""
 	for i := 0; i < k; i++ {
+		if sigCtx.Err() != nil {
+			break
+		}
 		i := i
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-sigCtx.Done():
+				wrcs[i] = 143
+				return
+			}
 			defer func() { <-sem }()
 			var ob, eb bytes.Buffer
 			wa := mvWorkerApp(a, parallelN, &ob, &eb)
 			rc := multiRunAsk(wa, AskOpts{
+				Ctx:        sigCtx,
 				Topic:      branchNames[i],
 				Agent:      taskAgents[i],
 				Scope:      scope,
@@ -910,7 +933,11 @@ func (a *App) cmdSpawn(args []string) int {
 		}
 	}
 	wg.Wait()
+	interrupted := sigCtx.Err() != nil
 	stopTrap()
+	if interrupted {
+		return 143
+	}
 
 	okCnt, failCnt := 0, 0
 	firstErrRC := 2
@@ -974,6 +1001,7 @@ type mvRoleSpec struct {
 
 type mvDiscussCtx struct {
 	a           *App
+	sigCtx      context.Context
 	from        string
 	pdir        string
 	cwd         string
@@ -1486,11 +1514,12 @@ func (a *App) cmdDiscuss(args []string) int {
 	for i := range branches {
 		branchDirs[i] = branches[i].dir
 	}
-	stopTrap := mvInstallSignalTrap(a, func() []string { return branchDirs })
+	sigCtx, stopTrap := mvSignalContext(a, func() []string { return branchDirs })
 	defer stopTrap()
 
 	ctx := &mvDiscussCtx{
 		a:           a,
+		sigCtx:      sigCtx,
 		from:        from,
 		pdir:        pdir,
 		cwd:         cwd,
@@ -1512,7 +1541,11 @@ func (a *App) cmdDiscuss(args []string) int {
 	} else {
 		run = ctx.runSync(contractSeq, round1Prompts)
 	}
+	interrupted := sigCtx.Err() != nil
 	stopTrap()
+	if interrupted {
+		return 143
+	}
 	return ctx.finish(run)
 }
 
@@ -1569,6 +1602,9 @@ func (c *mvDiscussCtx) runSync(contractSeq int, round1Prompts []string) mvDiscus
 		var wg sync.WaitGroup
 		stagger := mvStaggerSeconds("PEER_DISCUSS_STAGGER", 0.08)
 		for i := 0; i < c.k; i++ {
+			if c.sigCtx != nil && c.sigCtx.Err() != nil {
+				break
+			}
 			i := i
 			br := c.branches[i]
 			agentArg := ""
@@ -1578,11 +1614,21 @@ func (c *mvDiscussCtx) runSync(contractSeq int, round1Prompts []string) mvDiscus
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				sem <- struct{}{}
+				if c.sigCtx != nil {
+					select {
+					case sem <- struct{}{}:
+					case <-c.sigCtx.Done():
+						wrcs[i] = 143
+						return
+					}
+				} else {
+					sem <- struct{}{}
+				}
 				defer func() { <-sem }()
 				var ob, eb bytes.Buffer
 				wa := mvWorkerApp(a, c.effParallel, &ob, &eb)
 				wrcs[i] = multiRunAsk(wa, AskOpts{
+					Ctx:        c.sigCtx,
 					Topic:      br.name,
 					Agent:      agentArg,
 					Scope:      c.scope,
@@ -1601,6 +1647,9 @@ func (c *mvDiscussCtx) runSync(contractSeq int, round1Prompts []string) mvDiscus
 			}
 		}
 		wg.Wait()
+		if c.sigCtx != nil && c.sigCtx.Err() != nil {
+			break
+		}
 
 		okCnt, failCnt := 0, 0
 		for i := 0; i < c.k; i++ {
@@ -1650,14 +1699,23 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 	if st, err := board.GetStats(c.pdir, 0); err == nil {
 		initialHead = st.Head
 	}
+	sigCtx := c.sigCtx
+	if sigCtx == nil {
+		sigCtx = context.Background()
+	}
 	start := time.Now()
 	deadline := start.Add(time.Duration(c.optTimeout) * time.Second)
 	var mu sync.Mutex
+	var claimMu sync.Mutex
+	activeWorkers := 0
 	var waveLines []string
 	sem := make(chan struct{}, c.effParallel)
 	var wg sync.WaitGroup
 	stagger := mvStaggerSeconds("PEER_DISCUSS_STAGGER", 0.08)
 	for i := range c.branches {
+		if sigCtx.Err() != nil {
+			break
+		}
 		i := i
 		br := c.branches[i]
 		wg.Add(1)
@@ -1667,19 +1725,36 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 			var wa *App
 			iter := 0
 			for iter < c.optRounds {
-				if time.Now().After(deadline) {
+				if sigCtx.Err() != nil || time.Now().After(deadline) {
 					break
 				}
-				sem <- struct{}{}
-				if time.Now().After(deadline) {
+				select {
+				case sem <- struct{}{}:
+				case <-sigCtx.Done():
+					return
+				}
+				if sigCtx.Err() != nil || time.Now().After(deadline) {
 					<-sem
 					break
 				}
+				// Serialize claim + activeWorkers bookkeeping so idle workers never exit
+				// prematurely while active peers may still `task split` new subtasks.
+				claimMu.Lock()
 				task, claimErr := board.TaskClaim(c.pdir, br.name, c.from, nil)
-				if claimErr != nil {
+				if claimErr == nil {
+					activeWorkers++
+					claimMu.Unlock()
+				} else {
+					busy := activeWorkers
+					claimMu.Unlock()
 					<-sem
-					if errors.Is(claimErr, board.ErrConflict) {
-						break
+					if errors.Is(claimErr, board.ErrConflict) && busy > 0 {
+						select {
+						case <-sigCtx.Done():
+							return
+						case <-time.After(50 * time.Millisecond):
+						}
+						continue
 					}
 					break
 				}
@@ -1711,6 +1786,7 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 				wa.Stdout = &askOb
 				wa.Stderr = &askEb
 				rc := multiRunAsk(wa, AskOpts{
+					Ctx:        sigCtx,
 					Topic:      br.name,
 					Agent:      agentArg,
 					Scope:      c.scope,
@@ -1753,6 +1829,9 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 				mu.Lock()
 				waveLines = append(waveLines, fmt.Sprintf("- Async %s 第 %d/%d 轮 T#%d: rc=%d, 耗时=%ds\n", br.name, iter, c.optRounds, task.ID, rc, elapsed))
 				mu.Unlock()
+				claimMu.Lock()
+				activeWorkers--
+				claimMu.Unlock()
 				<-sem
 			}
 		}()
