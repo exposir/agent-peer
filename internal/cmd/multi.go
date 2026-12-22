@@ -1000,9 +1000,11 @@ type mvRoleSpec struct {
 }
 
 type mvDiscussCtx struct {
-	a           *App
-	sigCtx      context.Context
-	from        string
+	a              *App
+	sigCtx         context.Context
+	asyncDeadline  time.Time     // optional override for tests; defaults to start + optTimeout*optRounds
+	minAsyncRemain time.Duration // minimum remaining wall time to start a new async turn
+	from           string
 	pdir        string
 	cwd         string
 	scope       string
@@ -1704,7 +1706,21 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 		sigCtx = context.Background()
 	}
 	start := time.Now()
-	deadline := start.Add(time.Duration(c.optTimeout) * time.Second)
+	deadline := c.asyncDeadline
+	if deadline.IsZero() {
+		totalRounds := c.optRounds
+		if totalRounds < 1 {
+			totalRounds = 1
+		}
+		deadline = start.Add(time.Duration(c.optTimeout) * time.Duration(totalRounds) * time.Second)
+	}
+	minRemain := c.minAsyncRemain
+	if minRemain <= 0 {
+		minRemain = 15 * time.Second
+		if half := time.Duration(c.optTimeout/2) * time.Second; half > 0 && half < minRemain {
+			minRemain = half
+		}
+	}
 	var mu sync.Mutex
 	var claimMu sync.Mutex
 	activeWorkers := 0
@@ -1725,7 +1741,7 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 			var wa *App
 			iter := 0
 			for iter < c.optRounds {
-				if sigCtx.Err() != nil || time.Now().After(deadline) {
+				if sigCtx.Err() != nil || time.Until(deadline) < minRemain {
 					break
 				}
 				select {
@@ -1733,7 +1749,7 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 				case <-sigCtx.Done():
 					return
 				}
-				if sigCtx.Err() != nil || time.Now().After(deadline) {
+				if sigCtx.Err() != nil || time.Until(deadline) < minRemain {
 					<-sem
 					break
 				}
@@ -1748,7 +1764,7 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 					busy := activeWorkers
 					claimMu.Unlock()
 					<-sem
-					if errors.Is(claimErr, board.ErrConflict) && busy > 0 {
+					if errors.Is(claimErr, board.ErrConflict) && busy > 0 && time.Until(deadline) >= minRemain {
 						select {
 						case <-sigCtx.Done():
 							return
@@ -1766,12 +1782,12 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 				prevHead := lastHead
 				lastHead = curHead
 				taskSnap := mvTaskListText(c.pdir)
-				remaining := int(time.Until(deadline).Seconds())
+				remaining := c.optTimeout
+				if rem := int(time.Until(deadline).Seconds()); rem < remaining {
+					remaining = rem
+				}
 				if remaining < 1 {
 					remaining = 1
-				}
-				if remaining > c.optTimeout {
-					remaining = c.optTimeout
 				}
 				prompt := mvDiscussAsyncPromptText(iter+1, c.optRounds, c.from, br.name, br.tag, br.role, c.preamble, c.k, task, prevHead, curHead, delta, taskSnap, br.wtNote, remaining, c.verifyCmd)
 				agentArg := ""

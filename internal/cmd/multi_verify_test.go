@@ -1327,3 +1327,79 @@ func TestDiscussAsyncContextCancelGraceful(t *testing.T) {
 		t.Fatalf("runAsync did not stop promptly on ctx cancel: %v", dt)
 	}
 }
+
+func TestDiscussAsyncSkipsDoomedShortTailTurnAndCapsPerTurnTimeout(t *testing.T) {
+	makeFakeBins(t, "claude", "codex", "qodercli", "dsh", "opencode", "pi")
+	t.Setenv("PEER_DISCUSS_STAGGER", "0")
+
+	t.Run("skip-tail-under-15s", func(t *testing.T) {
+		app, _, _, _ := newTestApp(t, "")
+		work := t.TempDir()
+		pdir := makeTopic(t, app.Cfg, "root-tail", "qoder", "sid-rt", work)
+		if _, err := board.TaskAdd(pdir, "剩余任务", "不应以 1 秒超时空转", nil, "", "", "user", "root-tail", false); err != nil {
+			t.Fatal(err)
+		}
+		var calls int32
+		hookRunAsk(t, func(a *App, opts AskOpts) int {
+			atomic.AddInt32(&calls, 1)
+			return 0
+		})
+		dctx := &mvDiscussCtx{
+			a:             app,
+			asyncDeadline: time.Now().Add(5 * time.Second), // < default 15s minAsyncRemain
+			from:          "root-tail",
+			pdir:          pdir,
+			cwd:           work,
+			scope:         "Stail",
+			k:             2,
+			optRounds:     3,
+			optTimeout:    60,
+			effParallel:   2,
+			branches: []mvDiscBranch{
+				{name: "root-tail.b1-p01", dir: app.topicDir("root-tail.b1-p01"), cwd: work, tag: "p01", agent: "qoder"},
+				{name: "root-tail.b2-p02", dir: app.topicDir("root-tail.b2-p02"), cwd: work, tag: "p02", agent: "qoder"},
+			},
+		}
+		_ = dctx.runAsync()
+		if got := atomic.LoadInt32(&calls); got != 0 {
+			t.Fatalf("expected 0 doomed turns when <15s remain, got %d", got)
+		}
+		counts, _, err := board.TaskList(pdir, "", nil, "")
+		if err != nil || counts["open"] != 1 {
+			t.Fatalf("task should remain cleanly open, counts=%v err=%v", counts, err)
+		}
+	})
+
+	t.Run("per-turn-timeout-semantics", func(t *testing.T) {
+		app, _, _, _ := newTestApp(t, "")
+		work := t.TempDir()
+		pdir := makeTopic(t, app.Cfg, "root-pt", "qoder", "sid-rpt", work)
+		if _, err := board.TaskAdd(pdir, "单任务", "验证单轮超时", nil, "", "", "user", "root-pt", false); err != nil {
+			t.Fatal(err)
+		}
+		var gotTimeout int32
+		hookRunAsk(t, func(a *App, opts AskOpts) int {
+			atomic.StoreInt32(&gotTimeout, int32(opts.TimeoutSec))
+			fmt.Fprintln(opts.Out, "ok")
+			return 0
+		})
+		dctx := &mvDiscussCtx{
+			a:           app,
+			from:        "root-pt",
+			pdir:        pdir,
+			cwd:         work,
+			scope:       "Spt",
+			k:           1,
+			optRounds:   3,
+			optTimeout:  45, // per-turn=45s, total pool=135s
+			effParallel: 1,
+			branches: []mvDiscBranch{
+				{name: "root-pt.b1-p01", dir: app.topicDir("root-pt.b1-p01"), cwd: work, tag: "p01", agent: "qoder"},
+			},
+		}
+		_ = dctx.runAsync()
+		if got := atomic.LoadInt32(&gotTimeout); got != 45 {
+			t.Fatalf("expected per-turn TimeoutSec=45 (not 135), got %d", got)
+		}
+	})
+}
