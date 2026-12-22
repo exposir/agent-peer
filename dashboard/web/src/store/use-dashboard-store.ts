@@ -139,10 +139,16 @@ export interface DashboardPreferences {
   inspectorOpen: boolean;
 }
 
+export interface NavTransition {
+  seq: number;
+  kind: "push" | "restore" | "reset";
+}
+
 export interface DashboardNavigationState {
   topicStack: string[];
   navHistory: string[][];
   navIndex: number;
+  navTransition: NavTransition;
 }
 
 interface DashboardActions {
@@ -164,6 +170,7 @@ interface DashboardActions {
   jumpToStackDepth: (depth: number) => void;
   goBack: () => string[] | null;
   goForward: () => string[] | null;
+  jumpToHistoryIndex: (index: number) => string[] | null;
   restoreStackFromBrowser: (stack: string[]) => void;
   pruneMissingTopics: (validNames: Set<string>) => void;
   setInspectorOpen: (open: boolean) => void;
@@ -197,6 +204,7 @@ const initialNavigation: DashboardNavigationState = {
   topicStack: [],
   navHistory: [],
   navIndex: -1,
+  navTransition: { seq: 0, kind: "reset" },
 };
 
 export const useDashboardStore = create<DashboardStore>()(
@@ -212,17 +220,19 @@ export const useDashboardStore = create<DashboardStore>()(
         set({ filters: { ...get().filters, ...patch } }),
       resetFilters: () => set({ filters: { ...EMPTY_FILTERS } }),
       setSelectedTopic: (name, options) =>
-        set((state) =>
-          commitStack(
+        set((state) => ({
+          ...commitStack(
             state,
             name ? [name] : [],
             Boolean(options?.replaceHistory),
           ),
-        ),
+          navTransition: { seq: state.navTransition.seq + 1, kind: "reset" },
+        })),
       setTopicStack: (stack, options) =>
-        set((state) =>
-          commitStack(state, stack, Boolean(options?.replaceHistory)),
-        ),
+        set((state) => ({
+          ...commitStack(state, stack, Boolean(options?.replaceHistory)),
+          navTransition: { seq: state.navTransition.seq + 1, kind: "reset" },
+        })),
       pushTopic: (name, fromDepth) =>
         set((state) => {
           const trimmed = String(name || "").trim();
@@ -234,17 +244,26 @@ export const useDashboardStore = create<DashboardStore>()(
               ? state.topicStack.slice(0, fromDepth + 1)
               : state.topicStack;
           const nextStack = [...base, trimmed];
-          return commitStack(state, nextStack, false);
+          return {
+            ...commitStack(state, nextStack, false),
+            navTransition: { seq: state.navTransition.seq + 1, kind: "push" },
+          };
         }),
       popTopic: () =>
         set((state) => {
           if (state.topicStack.length <= 1) return state;
-          return commitStack(state, state.topicStack.slice(0, -1), false);
+          return {
+            ...commitStack(state, state.topicStack.slice(0, -1), false),
+            navTransition: { seq: state.navTransition.seq + 1, kind: "restore" },
+          };
         }),
       jumpToStackDepth: (depth) =>
         set((state) => {
           if (depth < 0 || depth >= state.topicStack.length) return state;
-          return commitStack(state, state.topicStack.slice(0, depth + 1), false);
+          return {
+            ...commitStack(state, state.topicStack.slice(0, depth + 1), false),
+            navTransition: { seq: state.navTransition.seq + 1, kind: "restore" },
+          };
         }),
       goBack: () => {
         const state = get();
@@ -256,6 +275,7 @@ export const useDashboardStore = create<DashboardStore>()(
           navIndex: nextIndex,
           topicStack: target,
           selectedTopic: target[target.length - 1] ?? null,
+          navTransition: { seq: state.navTransition.seq + 1, kind: "restore" },
         });
         return target;
       },
@@ -271,6 +291,20 @@ export const useDashboardStore = create<DashboardStore>()(
           navIndex: nextIndex,
           topicStack: target,
           selectedTopic: target[target.length - 1] ?? null,
+          navTransition: { seq: state.navTransition.seq + 1, kind: "restore" },
+        });
+        return target;
+      },
+      jumpToHistoryIndex: (index) => {
+        const state = get();
+        if (index < 0 || index >= state.navHistory.length) return null;
+        const target = state.navHistory[index];
+        if (!target) return null;
+        set({
+          navIndex: index,
+          topicStack: target,
+          selectedTopic: target[target.length - 1] ?? null,
+          navTransition: { seq: state.navTransition.seq + 1, kind: "restore" },
         });
         return target;
       },
@@ -286,6 +320,7 @@ export const useDashboardStore = create<DashboardStore>()(
             topicStack: next,
             selectedTopic,
             navIndex: matchIndex >= 0 ? matchIndex : state.navIndex,
+            navTransition: { seq: state.navTransition.seq + 1, kind: "restore" },
           };
         }),
       pruneMissingTopics: (validNames) =>

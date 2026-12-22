@@ -89,15 +89,23 @@ describe("@partition dashboard interactions", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("opens Inspector on card click, keeps panel sizes at 70+30 and persists collapse", async () => {
+  it("opens Inspector on card click, keeps drawer layout at 52+48, supports floating prev/next stepper and persists collapse", async () => {
     const user = userEvent.setup();
     const { container } = render(<Dashboard />);
     const sizes = [...container.querySelectorAll("[data-default-size]")].map(
       (node) => node.getAttribute("data-default-size"),
     );
-    expect(sizes).toEqual(["70", "30"]);
+    expect(sizes).toEqual(["52", "48"]);
 
     await user.click(screen.getByLabelText("打开话题 idle-b"));
+    expect(screen.getByTestId("inspector-mock")).toHaveTextContent("idle-b");
+
+    // Floating ▲ / ▼ stepper switches adjacent visible topics directly
+    const prevBtn = screen.getByRole("button", { name: "上一话题" });
+    await user.click(prevBtn);
+    expect(screen.getByTestId("inspector-mock")).toHaveTextContent("running-a");
+    const nextBtn = screen.getByRole("button", { name: "下一话题" });
+    await user.click(nextBtn);
     expect(screen.getByTestId("inspector-mock")).toHaveTextContent("idle-b");
 
     await user.click(screen.getByRole("button", { name: "收起检视器" }));

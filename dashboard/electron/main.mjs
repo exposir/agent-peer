@@ -691,6 +691,57 @@ async function runSmokeCheck() {
           'Inspector embedded flow view renders',
         );
 
+        // Verify Feishu-style single-drawer infinite routing: drill -> depth pill/menu -> back -> forward
+        let drawerRouteTested = false;
+        const firstFlowNode = document.querySelector('[data-flow-node]');
+        if (firstFlowNode) {
+          const initialDepth = Number(
+            document.querySelector('[data-inspector-dock]')?.getAttribute('data-stack-depth') || '1',
+          );
+          firstFlowNode.click();
+          await waitFor(
+            () =>
+              Number(
+                document.querySelector('[data-inspector-dock]')?.getAttribute('data-stack-depth') || '0',
+              ) === initialDepth + 1 &&
+              Boolean(document.querySelector('[data-nav-action="back"]')),
+            'single drawer pushes depth and shows < back button',
+          );
+          document.querySelector('[data-nav-action="back"]')?.dispatchEvent(
+            new MouseEvent('mouseover', { bubbles: true }),
+          );
+          await waitFor(
+            () => Boolean(document.querySelector('[data-route-stack-menu="back"]')),
+            'hovering < opens route stack dropdown',
+          );
+          document.querySelector('[data-nav-action="back"]')?.click();
+          await waitFor(
+            () =>
+              Number(
+                document.querySelector('[data-inspector-dock]')?.getAttribute('data-stack-depth') || '0',
+              ) === initialDepth &&
+              Boolean(document.querySelector('[data-nav-action="forward"]')),
+            'back button pops one layer and reveals forward button',
+          );
+          document.querySelector('[data-nav-action="forward"]')?.click();
+          await waitFor(
+            () =>
+              Number(
+                document.querySelector('[data-inspector-dock]')?.getAttribute('data-stack-depth') || '0',
+              ) === initialDepth + 1,
+            'forward button restores drilled layer',
+          );
+          document.querySelector('[data-nav-action="back"]')?.click();
+          await waitFor(
+            () =>
+              Number(
+                document.querySelector('[data-inspector-dock]')?.getAttribute('data-stack-depth') || '0',
+              ) === initialDepth,
+            'back button returns to base depth',
+          );
+          drawerRouteTested = true;
+        }
+
         const deadlockCard = [...document.querySelectorAll('[data-topic-card]')]
           .find((card) =>
             Boolean(card.querySelector('[aria-label^="解除死锁 "]'))

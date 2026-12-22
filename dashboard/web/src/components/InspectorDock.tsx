@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, ChevronRight, Layers } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
+import { statusTone } from "../lib/format";
 import { cn } from "../lib/utils";
+import type { NavTransition } from "../store/use-dashboard-store";
 import type { TopicSummary } from "../types";
 import { Inspector } from "./Inspector";
-import { IconButton } from "./ui/primitives";
 
-function shortCrumbLabel(name: string, parentName?: string | null) {
+function shortTopicLabel(name: string, parentName?: string | null) {
   if (parentName) {
     const prefix = `${parentName}.`;
     if (name.startsWith(prefix) && name.length > prefix.length) {
@@ -20,9 +21,29 @@ function shortCrumbLabel(name: string, parentName?: string | null) {
   return name;
 }
 
+function stacksEqual(left: string[] | undefined, right: string[]) {
+  if (!left || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+interface StackMenuItem {
+  key: string;
+  topicName: string;
+  label: string;
+  badge: string;
+  tone: ReturnType<typeof statusTone>;
+  onSelect: () => void;
+}
+
 export interface InspectorDockProps {
   topics: TopicSummary[];
   topicStack: string[];
+  navHistory: string[][];
+  navIndex: number;
+  navTransition: NavTransition;
   overviewGeneratedAt?: string | null;
   wide: boolean;
   canGoBack: boolean;
@@ -34,6 +55,7 @@ export interface InspectorDockProps {
   onJumpDepth: (depth: number) => void;
   onGoBack: () => void;
   onGoForward: () => void;
+  onJumpHistory: (index: number) => void;
   onRefresh: () => void;
   onCollapse: () => void;
 }
@@ -41,162 +63,308 @@ export interface InspectorDockProps {
 export function InspectorDock({
   topics,
   topicStack,
+  navHistory,
+  navIndex,
+  navTransition,
   overviewGeneratedAt,
   wide,
   canGoBack,
   canGoForward,
   onToggleWide,
-  onSelectRoot,
   onPushTopic,
   onPopTopic,
   onJumpDepth,
   onGoBack,
   onGoForward,
+  onJumpHistory,
   onRefresh,
   onCollapse,
 }: InspectorDockProps) {
   const depth = topicStack.length;
-  const showNavBar = depth > 1 || canGoBack || canGoForward;
-  const isSplit = depth >= 2;
-  const parentIndex = depth - 2;
-  const activeIndex = depth - 1;
-  const breadcrumbsRef = useRef<HTMLElement | null>(null);
-  const [drillNonce, setDrillNonce] = useState(0);
+  const activeIndex = Math.max(0, depth - 1);
+  const activeTopic = depth > 0 ? topicStack[activeIndex] : null;
+  const parentPaneTopic = depth >= 2 ? topicStack[depth - 2] : null;
+  const canStepBack = depth > 1 || canGoBack;
+  const showRouteNav = canStepBack || canGoForward;
 
-  function pushAndFocus(name: string, fromDepth: number) {
-    setDrillNonce((value) => value + 1);
-    onPushTopic(name, fromDepth);
-  }
+  const [openMenu, setOpenMenu] = useState<"back" | "forward" | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const el = breadcrumbsRef.current;
-    if (el) {
-      el.scrollLeft = el.scrollWidth;
+    setOpenMenu(null);
+  }, [navTransition.seq, activeTopic]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const topicMap = useMemo(
+    () => new Map(topics.map((topic) => [topic.name, topic])),
+    [topics],
+  );
+
+  function openHoverMenu(menu: "back" | "forward") {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
     }
-  }, [topicStack]);
+    setOpenMenu(menu);
+  }
 
-  return (
-    <div
-      className={cn("inspector-dock", isSplit && "is-split")}
-      data-inspector-dock
-      data-stack-depth={depth}
-    >
-      {showNavBar ? (
-        <div className="inspector-nav-bar" data-inspector-nav>
-          <div className="inspector-nav-buttons">
-            <IconButton
-              label="后退 (⌘[)"
-              size="xs"
-              variant="ghost"
-              disabled={!canGoBack}
-              data-nav-action="back"
-              onClick={onGoBack}
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-            </IconButton>
-            <IconButton
-              label="前进 (⌘])"
-              size="xs"
-              variant="ghost"
-              disabled={!canGoForward}
-              data-nav-action="forward"
-              onClick={onGoForward}
-            >
-              <ArrowRight className="h-3.5 w-3.5" />
-            </IconButton>
-          </div>
+  function scheduleCloseMenu() {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpenMenu(null);
+    }, 130);
+  }
 
-          <nav
-            ref={breadcrumbsRef}
-            className="inspector-breadcrumbs scroll-stable"
-            aria-label="话题路由面包屑"
-            data-inspector-breadcrumbs
+  function handleStepBack() {
+    setOpenMenu(null);
+    if (depth > 1) {
+      const prevEntry = navIndex > 0 ? navHistory[navIndex - 1] : undefined;
+      if (stacksEqual(prevEntry, topicStack.slice(0, -1))) {
+        onGoBack();
+        return;
+      }
+      onPopTopic();
+      return;
+    }
+    if (canGoBack) {
+      onGoBack();
+    }
+  }
+
+  const backMenuItems = useMemo<StackMenuItem[]>(() => {
+    if (depth > 1) {
+      const items: StackMenuItem[] = [];
+      for (let i = depth - 2; i >= 0; i -= 1) {
+        const name = topicStack[i];
+        const prev = i > 0 ? topicStack[i - 1] : null;
+        const summary = topicMap.get(name);
+        items.push({
+          key: `depth:${i}:${name}`,
+          topicName: name,
+          label: shortTopicLabel(name, prev),
+          badge: `L${i + 1}`,
+          tone: statusTone(summary?.status || "idle"),
+          onSelect: () => {
+            setOpenMenu(null);
+            onJumpDepth(i);
+          },
+        });
+      }
+      return items;
+    }
+    if (!canGoBack || navIndex <= 0) return [];
+    const items: StackMenuItem[] = [];
+    const start = Math.max(0, navIndex - 10);
+    for (let i = navIndex - 1; i >= start; i -= 1) {
+      const stack = navHistory[i];
+      if (!stack?.length) continue;
+      const name = stack[stack.length - 1];
+      const prev = stack.length > 1 ? stack[stack.length - 2] : null;
+      const summary = topicMap.get(name);
+      items.push({
+        key: `hist-back:${i}:${name}`,
+        topicName: name,
+        label: shortTopicLabel(name, prev),
+        badge: stack.length > 1 ? `${stack.length} 层` : "历史",
+        tone: statusTone(summary?.status || "idle"),
+        onSelect: () => {
+          setOpenMenu(null);
+          onJumpHistory(i);
+        },
+      });
+    }
+    return items;
+  }, [canGoBack, depth, navHistory, navIndex, onJumpDepth, onJumpHistory, topicMap, topicStack]);
+
+  const forwardMenuItems = useMemo<StackMenuItem[]>(() => {
+    if (!canGoForward || navIndex < 0) return [];
+    const items: StackMenuItem[] = [];
+    const end = Math.min(navHistory.length, navIndex + 11);
+    for (let i = navIndex + 1; i < end; i += 1) {
+      const stack = navHistory[i];
+      if (!stack?.length) continue;
+      const name = stack[stack.length - 1];
+      const prev = stack.length > 1 ? stack[stack.length - 2] : null;
+      const summary = topicMap.get(name);
+      items.push({
+        key: `hist-fwd:${i}:${name}`,
+        topicName: name,
+        label: shortTopicLabel(name, prev),
+        badge: stack.length > 1 ? `L${stack.length}` : "前进",
+        tone: statusTone(summary?.status || "idle"),
+        onSelect: () => {
+          setOpenMenu(null);
+          onJumpHistory(i);
+        },
+      });
+    }
+    return items;
+  }, [canGoForward, navHistory, navIndex, onJumpHistory, topicMap]);
+
+  const routeNav = showRouteNav ? (
+    <div className="drawer-route-nav" data-drawer-route-nav>
+      {canStepBack ? (
+        <div
+          className="drawer-nav-anchor"
+          onMouseEnter={() => {
+            if (backMenuItems.length > 0) openHoverMenu("back");
+          }}
+          onMouseLeave={scheduleCloseMenu}
+        >
+          <button
+            type="button"
+            className={cn(
+              "drawer-nav-btn",
+              openMenu === "back" && "is-active",
+            )}
+            aria-label={depth > 1 ? "返回上一层 (⌘[)" : "后退 (⌘[)"}
+            aria-expanded={openMenu === "back"}
+            title={
+              depth > 1
+                ? `返回 ${shortTopicLabel(topicStack[depth - 2])}（第 ${depth} 层 · 悬停展开路由栈 · ⌘[）`
+                : "后退（悬停查看历史 · ⌘[）"
+            }
+            data-nav-action="back"
+            onClick={handleStepBack}
           >
-            {topicStack.map((name, index) => {
-              const isLast = index === topicStack.length - 1;
-              const prev = index > 0 ? topicStack[index - 1] : null;
-              const label = shortCrumbLabel(name, prev);
-              return (
-                <span key={`${index}:${name}`} className="inspector-crumb-item">
-                  {index > 0 ? (
-                    <ChevronRight className="h-3 w-3 shrink-0 text-[var(--subtle-foreground)]" />
-                  ) : null}
-                  <button
-                    type="button"
-                    className={cn("inspector-crumb font-mono", isLast && "is-current")}
-                    title={name}
-                    aria-current={isLast ? "page" : undefined}
-                    data-breadcrumb-index={index}
-                    data-breadcrumb-topic={name}
-                    onClick={() => onJumpDepth(index)}
-                  >
-                    {label}
-                  </button>
-                </span>
-              );
-            })}
-          </nav>
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
 
-          {depth > 1 ? (
-            <span
-              className="inspector-depth-pill font-mono tabular"
-              title={`当前路由栈共 ${depth} 层`}
+          {openMenu === "back" && backMenuItems.length > 0 ? (
+            <div
+              className="drawer-stack-dropdown"
+              role="menu"
+              aria-label="路由栈历史"
+              data-route-stack-menu="back"
+              onMouseEnter={() => openHoverMenu("back")}
+              onMouseLeave={scheduleCloseMenu}
             >
-              <Layers className="h-3 w-3" />
-              {depth} 层
-            </span>
+              <div className="drawer-stack-dropdown-head">
+                {depth > 1 ? "路由栈（点击直达）" : "最近浏览"}
+              </div>
+              {backMenuItems.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="menuitem"
+                  className="drawer-stack-item"
+                  title={item.topicName}
+                  data-route-stack-item={item.topicName}
+                  onClick={item.onSelect}
+                >
+                  <span className={cn("drawer-stack-dot", `tone-${item.tone}`)} />
+                  <span className="drawer-stack-label font-mono">
+                    {item.label}
+                  </span>
+                  <span className="drawer-stack-badge font-mono tabular">
+                    {item.badge}
+                  </span>
+                </button>
+              ))}
+            </div>
           ) : null}
         </div>
       ) : null}
 
-      <div className={cn("inspector-stack", isSplit && "is-split")}>
+      {canGoForward ? (
         <div
-          className={cn("inspector-pane", isSplit ? "is-parent" : "is-single")}
-          data-inspector-pane={isSplit ? "parent" : "single"}
-          data-pane-depth={isSplit ? parentIndex : 0}
+          className="drawer-nav-anchor"
+          onMouseEnter={() => {
+            if (forwardMenuItems.length > 0) openHoverMenu("forward");
+          }}
+          onMouseLeave={scheduleCloseMenu}
         >
-          <Inspector
-            topics={topics}
-            selectedTopic={isSplit ? topicStack[parentIndex] : (topicStack[0] ?? null)}
-            highlightedTopic={isSplit ? topicStack[activeIndex] : null}
-            paneDepth={isSplit ? parentIndex : 0}
-            paneRole="primary"
-            overviewGeneratedAt={overviewGeneratedAt}
-            wide={wide}
-            onToggleWide={onToggleWide}
-            onSelect={
-              isSplit
-                ? (name) => pushAndFocus(name, parentIndex)
-                : onSelectRoot
-            }
-            onDrill={(name) => pushAndFocus(name, isSplit ? parentIndex : 0)}
-            onRefresh={onRefresh}
-            onCollapse={onCollapse}
-          />
-        </div>
-        {isSplit ? (
-          <div
-            className="inspector-pane is-drilled"
-            data-inspector-pane="child"
-            data-pane-depth={activeIndex}
-            data-drill-nonce={drillNonce}
+          <button
+            type="button"
+            className={cn(
+              "drawer-nav-btn",
+              openMenu === "forward" && "is-active",
+            )}
+            aria-label="前进 (⌘])"
+            title="前进（悬停查看前进栈 · ⌘]）"
+            data-nav-action="forward"
+            onClick={() => {
+              setOpenMenu(null);
+              onGoForward();
+            }}
           >
-            <Inspector
-              topics={topics}
-              selectedTopic={topicStack[activeIndex]}
-              parentPaneTopic={topicStack[parentIndex]}
-              paneDepth={activeIndex}
-              drillNonce={drillNonce}
-              paneRole="drilled"
-              overviewGeneratedAt={overviewGeneratedAt}
-              onSelect={(name) => pushAndFocus(name, activeIndex)}
-              onDrill={(name) => pushAndFocus(name, activeIndex)}
-              onRefresh={onRefresh}
-              onCollapse={onPopTopic}
-              closeLabel="关闭子面板"
-            />
-          </div>
-        ) : null}
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+
+          {openMenu === "forward" && forwardMenuItems.length > 0 ? (
+            <div
+              className="drawer-stack-dropdown"
+              role="menu"
+              aria-label="前进历史"
+              data-route-stack-menu="forward"
+              onMouseEnter={() => openHoverMenu("forward")}
+              onMouseLeave={scheduleCloseMenu}
+            >
+              <div className="drawer-stack-dropdown-head">前进历史</div>
+              {forwardMenuItems.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  role="menuitem"
+                  className="drawer-stack-item"
+                  title={item.topicName}
+                  data-route-stack-item={item.topicName}
+                  onClick={item.onSelect}
+                >
+                  <span className={cn("drawer-stack-dot", `tone-${item.tone}`)} />
+                  <span className="drawer-stack-label font-mono">
+                    {item.label}
+                  </span>
+                  <span className="drawer-stack-badge font-mono tabular">
+                    {item.badge}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  ) : null;
+
+  return (
+    <div
+      className="inspector-dock"
+      data-inspector-dock
+      data-stack-depth={depth}
+    >
+      <div
+        className="inspector-pane is-single"
+        data-inspector-pane="drawer"
+        data-pane-depth={activeIndex}
+      >
+        <Inspector
+          topics={topics}
+          selectedTopic={activeTopic}
+          parentPaneTopic={parentPaneTopic}
+          paneDepth={activeIndex}
+          navTransition={navTransition}
+          routeNav={routeNav}
+          paneRole={depth >= 2 ? "drilled" : "primary"}
+          overviewGeneratedAt={overviewGeneratedAt}
+          wide={wide}
+          onToggleWide={onToggleWide}
+          onSelect={(name) => onPushTopic(name, activeIndex)}
+          onDrill={(name) => onPushTopic(name, activeIndex)}
+          onRefresh={onRefresh}
+          onCollapse={onCollapse}
+          closeLabel="收起检视器"
+        />
       </div>
     </div>
   );

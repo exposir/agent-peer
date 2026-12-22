@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -57,7 +57,7 @@ import {
 import { defaultInspectorTab } from "../lib/inspector";
 import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn, errorMessage } from "../lib/utils";
-import { useDashboardStore } from "../store/use-dashboard-store";
+import { useDashboardStore, type NavTransition } from "../store/use-dashboard-store";
 import { useToastStore } from "../store/use-toast-store";
 import type {
   BoardEntry,
@@ -767,6 +767,8 @@ export function Inspector({
   parentPaneTopic,
   paneDepth = 0,
   drillNonce = 0,
+  navTransition,
+  routeNav,
   paneRole = "primary",
   overviewGeneratedAt,
   wide = false,
@@ -783,6 +785,8 @@ export function Inspector({
   parentPaneTopic?: string | null;
   paneDepth?: number;
   drillNonce?: number;
+  navTransition?: NavTransition;
+  routeNav?: ReactNode;
   paneRole?: "primary" | "drilled";
   overviewGeneratedAt?: string | null;
   wide?: boolean;
@@ -798,6 +802,11 @@ export function Inspector({
   const activeTopic = useRef<string | null>(null);
   const manualTab = useRef(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const layerMemoryRef = useRef<
+    Map<string, { tab: InspectorTab; scrollTop: number }>
+  >(new Map());
+  const currentLayerKeyRef = useRef<string | null>(null);
+  const pendingRestoreScrollRef = useRef<number | null>(null);
   const [pending, setPending] = useState<PendingOperation | null>(null);
   const [busy, setBusy] = useState(false);
   const notify = useToastStore((state) => state.notify);
@@ -844,27 +853,51 @@ export function Inspector({
         parentSummary?.parent === topic.name ||
         (topic.parent && topic.parent === parentSummary?.parent)),
   );
+  const transitionSeq = navTransition?.seq ?? drillNonce;
+  const transitionKind = navTransition?.kind ?? "push";
+  const layerKey = topic ? `${paneDepth}:${topic.name}` : null;
   const slotKey = topic
-    ? paneRole === "drilled"
-      ? `${topic.name}@${paneDepth}:${drillNonce}`
+    ? paneRole === "drilled" || navTransition
+      ? `${topic.name}@${paneDepth}:${transitionSeq}`
       : topic.name
     : null;
 
   useEffect(() => {
-    if (!topic || !slotKey) {
+    if (!topic || !slotKey || !layerKey) {
       activeTopic.current = null;
+      currentLayerKeyRef.current = null;
       manualTab.current = false;
       return;
     }
     if (activeTopic.current !== slotKey) {
+      // Snapshot outgoing layer scroll before switching
+      if (currentLayerKeyRef.current && bodyRef.current) {
+        const existing = layerMemoryRef.current.get(currentLayerKeyRef.current);
+        if (existing) {
+          existing.scrollTop = bodyRef.current.scrollTop;
+        }
+      }
       activeTopic.current = slotKey;
-      manualTab.current = false;
-      setTab(
-        defaultInspectorTab(topic, detail, {
-          role: paneRole,
-          sameFamilyAsParent,
-        }),
-      );
+      currentLayerKeyRef.current = layerKey;
+
+      const remembered =
+        transitionKind === "restore"
+          ? layerMemoryRef.current.get(layerKey)
+          : undefined;
+      if (remembered) {
+        manualTab.current = true;
+        pendingRestoreScrollRef.current = remembered.scrollTop;
+        setTab(remembered.tab);
+      } else {
+        manualTab.current = false;
+        pendingRestoreScrollRef.current = 0;
+        setTab(
+          defaultInspectorTab(topic, detail, {
+            role: paneRole,
+            sameFamilyAsParent,
+          }),
+        );
+      }
       return;
     }
     if (!manualTab.current) {
@@ -877,6 +910,7 @@ export function Inspector({
     }
   }, [
     detail,
+    layerKey,
     paneRole,
     sameFamilyAsParent,
     slotKey,
@@ -886,12 +920,37 @@ export function Inspector({
     topic?.parent,
     topic?.status,
     topicBranchCount,
+    transitionKind,
   ]);
 
+  // Persist current layer's active tab in memory (bounded to 64 layers)
   useEffect(() => {
-    if (bodyRef.current) {
-      bodyRef.current.scrollTop = 0;
+    if (!layerKey) return;
+    const map = layerMemoryRef.current;
+    const prev = map.get(layerKey);
+    map.delete(layerKey);
+    map.set(layerKey, {
+      tab,
+      scrollTop: bodyRef.current?.scrollTop ?? prev?.scrollTop ?? 0,
+    });
+    if (map.size > 64) {
+      const oldest = map.keys().next().value;
+      if (oldest) map.delete(oldest);
     }
+  }, [layerKey, tab]);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const targetScroll = pendingRestoreScrollRef.current ?? 0;
+    pendingRestoreScrollRef.current = null;
+    if (targetScroll > 0 && typeof window.requestAnimationFrame === "function") {
+      const frame = window.requestAnimationFrame(() => {
+        if (bodyRef.current) bodyRef.current.scrollTop = targetScroll;
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+    el.scrollTop = targetScroll;
   }, [tab, slotKey]);
 
   async function executeOperation() {
@@ -946,11 +1005,13 @@ export function Inspector({
           <span className="truncate">{topic.name}</span>
         </div>
         <div className="inspector-title-row">
-          <div className="min-w-0">
-            <h1 className="inspector-title" title={topic.name}>
-              {topic.name}
-            </h1>
-            <div className="inspector-badges">
+          <div className="inspector-title-lead">
+            {routeNav}
+            <div className="min-w-0 flex-1">
+              <h1 className="inspector-title" title={topic.name}>
+                {topic.name}
+              </h1>
+              <div className="inspector-badges">
               <Badge tone={statusTone(topic.status)} mono>
                 {statusLabel(topic.status)}
               </Badge>
@@ -982,6 +1043,7 @@ export function Inspector({
                   worktree {topic.worktreeBranch}
                 </Badge>
               )}
+              </div>
             </div>
           </div>
           <div className="inspector-actions">
@@ -1125,7 +1187,17 @@ export function Inspector({
         ))}
       </nav>
 
-      <div ref={bodyRef} className="inspector-body scroll-stable">
+      <div
+        ref={bodyRef}
+        className="inspector-body scroll-stable"
+        onScroll={(event) => {
+          if (!currentLayerKeyRef.current) return;
+          const entry = layerMemoryRef.current.get(currentLayerKeyRef.current);
+          if (entry) {
+            entry.scrollTop = event.currentTarget.scrollTop;
+          }
+        }}
+      >
         {tab === "flow" ? (
           <Suspense
             fallback={

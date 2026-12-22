@@ -1,4 +1,12 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Panel,
   PanelGroup,
@@ -6,12 +14,14 @@ import {
   type ImperativePanelHandle,
 } from "react-resizable-panels";
 import { motion } from "motion/react";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
 
 import { useLatestEvents } from "../hooks/use-latest-events";
 import { useOverviewStream } from "../hooks/use-overview-stream";
+import { buildBoardColumns } from "../lib/board";
 import { buildStackUrl, getDeepLinkedStack } from "../lib/deep-link";
 import { getAgentOptions, getRepoOptions } from "../lib/filters";
+import { buildTopicTree, filterTopicTree, type TopicTreeNode } from "../lib/tree";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import { BoardView } from "./BoardView";
 import { InspectorDock } from "./InspectorDock";
@@ -33,10 +43,17 @@ function syncBrowserUrl(stack: string[], mode: "push" | "replace") {
   }
 }
 
+function flattenTreeNames(nodes: TopicTreeNode[], out: string[] = []): string[] {
+  for (const node of nodes) {
+    out.push(node.name);
+    if (node.children.length > 0) flattenTreeNames(node.children, out);
+  }
+  return out;
+}
+
 export function Dashboard() {
   const [gcOpen, setGcOpen] = useState(false);
   const [inspectorWide, setInspectorWide] = useState(false);
-  const autoWidenedRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const inspectorRef = useRef<ImperativePanelHandle>(null);
   const initialInspectorStateApplied = useRef(false);
@@ -47,9 +64,14 @@ export function Dashboard() {
   const view = useDashboardStore((state) => state.view);
   const theme = useDashboardStore((state) => state.theme);
   const filters = useDashboardStore((state) => state.filters);
+  const columnOrder = useDashboardStore((state) => state.columnOrder);
+  const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
+  const manualOrders = useDashboardStore((state) => state.manualOrders);
+  const inspectorOpen = useDashboardStore((state) => state.inspectorOpen);
   const topicStack = useDashboardStore((state) => state.topicStack);
+  const navHistory = useDashboardStore((state) => state.navHistory);
   const navIndex = useDashboardStore((state) => state.navIndex);
-  const navHistoryLength = useDashboardStore((state) => state.navHistory.length);
+  const navTransition = useDashboardStore((state) => state.navTransition);
   const setSelectedTopic = useDashboardStore((state) => state.setSelectedTopic);
   const setTopicStack = useDashboardStore((state) => state.setTopicStack);
   const pushTopic = useDashboardStore((state) => state.pushTopic);
@@ -57,6 +79,9 @@ export function Dashboard() {
   const jumpToStackDepth = useDashboardStore((state) => state.jumpToStackDepth);
   const goBack = useDashboardStore((state) => state.goBack);
   const goForward = useDashboardStore((state) => state.goForward);
+  const jumpToHistoryIndex = useDashboardStore(
+    (state) => state.jumpToHistoryIndex,
+  );
   const restoreStackFromBrowser = useDashboardStore(
     (state) => state.restoreStackFromBrowser,
   );
@@ -67,7 +92,41 @@ export function Dashboard() {
   const setFilter = useDashboardStore((state) => state.setFilter);
 
   const canGoBack = navIndex > 0;
-  const canGoForward = navIndex >= 0 && navIndex < navHistoryLength - 1;
+  const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
+
+  // Compute the current visible topic sequence so the floating ▲ / ▼ pill
+  // steps smoothly through adjacent cards just like Feishu Project's detailPageUpDown.
+  const visibleTopicNames = useMemo(() => {
+    if (view === "tree") {
+      return flattenTreeNames(filterTopicTree(buildTopicTree(topics), filters));
+    }
+    const cols = buildBoardColumns(topics, filters, {
+      pinnedTopicNames,
+      manualOrders,
+      columnOrder,
+    });
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const col of cols) {
+      for (const topic of col.topics) {
+        if (seen.has(topic.name)) continue;
+        seen.add(topic.name);
+        out.push(topic.name);
+      }
+    }
+    return out;
+  }, [columnOrder, filters, manualOrders, pinnedTopicNames, topics, view]);
+
+  const currentRootTopic = topicStack[0] ?? null;
+  const currentListIndex = currentRootTopic
+    ? visibleTopicNames.indexOf(currentRootTopic)
+    : -1;
+  const prevListTopic =
+    currentListIndex > 0 ? visibleTopicNames[currentListIndex - 1] : null;
+  const nextListTopic =
+    currentListIndex >= 0 && currentListIndex < visibleTopicNames.length - 1
+      ? visibleTopicNames[currentListIndex + 1]
+      : null;
 
   const selectTopic = useCallback(
     (name: string, expandInspector = true, replaceHistory = false) => {
@@ -120,6 +179,16 @@ export function Dashboard() {
     inspectorRef.current?.expand();
   }, [goForward]);
 
+  const handleJumpHistory = useCallback(
+    (index: number) => {
+      const target = jumpToHistoryIndex(index);
+      if (!target) return;
+      syncBrowserUrl(target, "replace");
+      inspectorRef.current?.expand();
+    },
+    [jumpToHistoryIndex],
+  );
+
   const toggleInspector = useCallback(() => {
     if (useDashboardStore.getState().inspectorOpen) {
       inspectorRef.current?.collapse();
@@ -129,28 +198,13 @@ export function Dashboard() {
   }, []);
 
   const toggleInspectorWide = useCallback(() => {
-    autoWidenedRef.current = false;
     setInspectorWide((current) => {
       const next = !current;
       inspectorRef.current?.expand();
-      inspectorRef.current?.resize(next ? 64 : 30);
+      inspectorRef.current?.resize(next ? 74 : 48);
       return next;
     });
   }, []);
-
-  // Auto-widen Inspector dock when stacking 2 panes side-by-side; restore when back to 1 pane
-  useEffect(() => {
-    if (topicStack.length >= 2) {
-      if (!inspectorWide) {
-        autoWidenedRef.current = true;
-        inspectorRef.current?.expand();
-        inspectorRef.current?.resize(68);
-      }
-    } else if (autoWidenedRef.current && !inspectorWide) {
-      autoWidenedRef.current = false;
-      inspectorRef.current?.resize(30);
-    }
-  }, [inspectorWide, topicStack.length]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -240,7 +294,12 @@ export function Dashboard() {
       ) {
         if (!editing) {
           event.preventDefault();
-          handleGoBack();
+          const st = useDashboardStore.getState();
+          if (st.navIndex > 0) {
+            handleGoBack();
+          } else if (st.topicStack.length > 1) {
+            handlePopTopic();
+          }
           return;
         }
       }
@@ -265,7 +324,19 @@ export function Dashboard() {
         } else if (gcOpen) {
           setGcOpen(false);
         } else if (useDashboardStore.getState().topicStack.length > 1) {
-          handlePopTopic();
+          const st = useDashboardStore.getState();
+          const prevEntry =
+            st.navIndex > 0 ? st.navHistory[st.navIndex - 1] : null;
+          const popped = st.topicStack.slice(0, -1);
+          if (
+            prevEntry &&
+            prevEntry.length === popped.length &&
+            prevEntry.every((item, idx) => item === popped[idx])
+          ) {
+            handleGoBack();
+          } else {
+            handlePopTopic();
+          }
         }
       }
     };
@@ -312,9 +383,9 @@ export function Dashboard() {
       >
         <PanelGroup
           direction="horizontal"
-          autoSaveId="peer-dashboard:inspector-layout"
+          autoSaveId="peer-dashboard:drawer-router-layout"
         >
-          <Panel minSize={24} defaultSize={70} className="main-panel">
+          <Panel minSize={24} defaultSize={52} className="main-panel">
             {view === "board" ? (
               <BoardView
                 topics={topics}
@@ -325,15 +396,48 @@ export function Dashboard() {
             ) : (
               <TreeView topics={topics} onSelect={selectTopic} />
             )}
+
+            {inspectorOpen && visibleTopicNames.length > 1 ? (
+              <div
+                className="drawer-page-updown"
+                role="group"
+                aria-label="切换相邻话题"
+                data-drawer-page-updown
+              >
+                <button
+                  type="button"
+                  className="drawer-page-step"
+                  disabled={!prevListTopic}
+                  aria-label="上一话题"
+                  title={prevListTopic ? `上一话题：${prevListTopic}` : "已是第一个话题"}
+                  data-drawer-stepper="prev"
+                  onClick={() => prevListTopic && selectTopic(prevListTopic)}
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+                <span className="drawer-page-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="drawer-page-step"
+                  disabled={!nextListTopic}
+                  aria-label="下一话题"
+                  title={nextListTopic ? `下一话题：${nextListTopic}` : "已是最后一个话题"}
+                  data-drawer-stepper="next"
+                  onClick={() => nextListTopic && selectTopic(nextListTopic)}
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
           </Panel>
           <PanelResizeHandle className="resize-handle" />
           <Panel
             ref={inspectorRef}
             collapsible
             collapsedSize={0}
-            minSize={24}
-            maxSize={76}
-            defaultSize={30}
+            minSize={28}
+            maxSize={78}
+            defaultSize={48}
             onCollapse={() => setInspectorOpen(false)}
             onExpand={() => setInspectorOpen(true)}
             className="inspector-panel"
@@ -341,6 +445,9 @@ export function Dashboard() {
             <InspectorDock
               topics={topics}
               topicStack={topicStack}
+              navHistory={navHistory}
+              navIndex={navIndex}
+              navTransition={navTransition}
               overviewGeneratedAt={overview?.generatedAt}
               wide={inspectorWide}
               canGoBack={canGoBack}
@@ -352,6 +459,7 @@ export function Dashboard() {
               onJumpDepth={handleJumpDepth}
               onGoBack={handleGoBack}
               onGoForward={handleGoForward}
+              onJumpHistory={handleJumpHistory}
               onRefresh={() => void refresh()}
               onCollapse={toggleInspector}
             />

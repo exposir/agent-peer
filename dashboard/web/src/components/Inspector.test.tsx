@@ -719,4 +719,98 @@ describe("@partition inspector interactions", () => {
       "true",
     );
   });
+
+  it("remembers each route layer's active tab and restores it when navigating back", async () => {
+    const user = userEvent.setup();
+    const rootTopic = makeTopic("root", "idle", { branches: ["root.b1"], hasBoard: true });
+    const branchTopic = makeTopic("root.b1", "idle", { parent: "root" });
+    const allTopics = [rootTopic, branchTopic];
+    mocks.detail = makeDetail(rootTopic, [], {
+      turns: [
+        {
+          index: 1,
+          who: "claude",
+          timestamp: "2026-12-22 17:00:00 CST",
+          body: "对话内容",
+        },
+      ],
+    });
+
+    const { rerender } = render(
+      <Inspector
+        topics={allTopics}
+        selectedTopic="root"
+        paneRole="primary"
+        paneDepth={0}
+        navTransition={{ seq: 1, kind: "reset" }}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    // Layer 0 starts on 编排, user manually switches to Branches
+    await user.click(screen.getByRole("tab", { name: /Branches/ }));
+    expect(screen.getByRole("tab", { name: /Branches/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Drill forward into Layer 1 (root.b1) -> opens Transcript
+    mocks.detail = makeDetail(branchTopic, [], {
+      turns: [
+        {
+          index: 1,
+          who: "claude",
+          timestamp: "2026-12-22 17:01:00 CST",
+          body: "分支内容",
+        },
+      ],
+    });
+    rerender(
+      <Inspector
+        topics={allTopics}
+        selectedTopic="root.b1"
+        parentPaneTopic="root"
+        paneRole="drilled"
+        paneDepth={1}
+        navTransition={{ seq: 2, kind: "push" }}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("tab", { name: /Transcript/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Navigate back to Layer 0 with kind: "restore" -> restores Branches automatically
+    mocks.detail = makeDetail(rootTopic, [], {
+      turns: [
+        {
+          index: 1,
+          who: "claude",
+          timestamp: "2026-12-22 17:00:00 CST",
+          body: "对话内容",
+        },
+      ],
+    });
+    rerender(
+      <Inspector
+        topics={allTopics}
+        selectedTopic="root"
+        paneRole="primary"
+        paneDepth={0}
+        navTransition={{ seq: 3, kind: "restore" }}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("tab", { name: /Branches/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
 });
