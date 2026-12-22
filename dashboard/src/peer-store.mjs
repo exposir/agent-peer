@@ -6,6 +6,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import {
+  isConvergePost,
+  parseUsageEntries,
+  readBoard,
+  readBoardSummaryFast,
+} from "./board-reader.mjs";
+import {
   IncrementalLogParser,
   detectAgent,
 } from "./log-parser.mjs";
@@ -108,38 +114,6 @@ function parseStateJson(text) {
   return parsed;
 }
 
-function parseBoardEntries(text) {
-  const entries = [];
-  for (const line of String(text ?? "").split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    let parsed;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-    const seq = Number(parsed.seq);
-    const entry = {
-      seq: Number.isFinite(seq) ? seq : 0,
-      time: trimOrNull(parsed.time),
-      from: trimOrNull(parsed.from),
-      topic: trimOrNull(parsed.topic),
-      kind: trimOrNull(parsed.kind),
-      text: typeof parsed.text === "string" ? parsed.text : "",
-    };
-    const replyTo = integerOrNull(parsed.reply_to);
-    const taskId = integerOrNull(parsed.task_id);
-    const fullLen = integerOrNull(parsed.full_len);
-    if (replyTo !== null) entry.replyTo = replyTo;
-    if (taskId !== null) entry.taskId = taskId;
-    if (fullLen !== null) entry.fullLen = fullLen;
-    entries.push(entry);
-  }
-  entries.sort((left, right) => left.seq - right.seq);
-  return entries;
-}
-
 function usageNumber(value) {
   const number = Number(value);
   return Number.isFinite(number) ? number : 0;
@@ -237,25 +211,6 @@ function aggregateUsage(topics) {
     sum.durationMs += usageNumber(usage.durationMs);
   }
   return found ? makeUsageSummary(sum) : null;
-}
-
-function parseBoardTasks(text) {
-  const parsed = parseStateJson(text);
-  if (!parsed || !Array.isArray(parsed.tasks)) return [];
-  return parsed.tasks
-    .filter((item) => item && typeof item === "object")
-    .map((item) => ({
-      id: integerOrNull(item.id) ?? 0,
-      parentId: integerOrNull(item.parent_id),
-      title: typeof item.title === "string" ? item.title : "",
-      body: typeof item.body === "string" ? item.body : "",
-      status: trimOrNull(item.status) ?? "open",
-      owner: trimOrNull(item.owner),
-      result: typeof item.result === "string" ? item.result : "",
-      createdAt: trimOrNull(item.created_at),
-      updatedAt: trimOrNull(item.updated_at),
-    }))
-    .filter((item) => item.id > 0);
 }
 
 async function readText(filePath) {
@@ -688,6 +643,125 @@ function sortLogNames(names) {
   });
 }
 
+const ORCH_MAX_DEPTH = 8;
+const ARTIFACT_RE = /^(?:discuss|spawn)-[A-Za-z0-9._-]+\.md$/;
+const TASK_DONE_STATUSES = new Set(["done", "proved"]);
+const BRANCH_DONE_PEER_STATES = new Set(["merged", "closed", "verified", "done"]);
+const STAGE_LABELS = {
+  dispatch: "调度分发",
+  execute: "并行执行",
+  board: "黑板协作",
+  converge: "收敛收口",
+};
+
+// Go writes timestamps as "2006-01-02 15:04:05 MST" (CST on this host); V8's
+// Date.parse reads bare "CST" as US Central (-06:00), so normalize explicitly.
+export function parseTimestampMs(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  const match = text.match(
+    /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*([A-Za-z]{2,5})?$/,
+  );
+  if (match) {
+    const [, year, month, day, hour, minute, second = "0", zoneRaw = ""] = match;
+    const zone = zoneRaw.toUpperCase();
+    const base = Date.UTC(
+      Number(year),
+      Number(month) - 1,
+      Number(day),
+      Number(hour),
+      Number(minute),
+      Number(second),
+    );
+    if (zone === "CST") return base - 8 * 3600 * 1000;
+    if (zone === "UTC" || zone === "GMT") return base;
+    if (!zone) {
+      return new Date(
+        Number(year),
+        Number(month) - 1,
+        Number(day),
+        Number(hour),
+        Number(minute),
+        Number(second),
+      ).getTime();
+    }
+  }
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function compactPreview(text, limit = 120) {
+  const oneLine = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (oneLine.length <= limit) return oneLine;
+  return `${oneLine.slice(0, Math.max(1, limit - 1))}…`;
+}
+
+function orchestrationLabel(name, rootTopic) {
+  if (name === rootTopic) return name;
+  const prefix = `${rootTopic}.`;
+  return name.startsWith(prefix) && name.length > prefix.length
+    ? name.slice(prefix.length)
+    : name;
+}
+
+function median(values) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[middle];
+  return Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+}
+
+// Max distinct topics active at the same instant; intervals of the same topic
+// are unioned so an active span plus a fallback span never inflates the count.
+function computePeakConcurrency(spans) {
+  const events = [];
+  for (const span of spans) {
+    if (!Number.isFinite(span.startMs) || !Number.isFinite(span.endMs)) continue;
+    const start = Math.min(span.startMs, span.endMs);
+    const end = Math.max(span.startMs, span.endMs);
+    events.push({ timeMs: start, topic: span.topic, delta: 1 });
+    events.push({ timeMs: end, topic: span.topic, delta: -1 });
+  }
+  events.sort((left, right) => left.timeMs - right.timeMs || left.delta - right.delta);
+  const activeByTopic = new Map();
+  let activeTopics = 0;
+  let peak = 0;
+  for (const event of events) {
+    const count = activeByTopic.get(event.topic) || 0;
+    const next = count + event.delta;
+    if (next <= 0) {
+      if (count > 0) activeTopics -= 1;
+      activeByTopic.delete(event.topic);
+    } else {
+      if (count === 0) activeTopics += 1;
+      activeByTopic.set(event.topic, next);
+    }
+    if (activeTopics > peak) peak = activeTopics;
+  }
+  return peak;
+}
+
+async function collectArtifacts(dir) {
+  const entries = await readdirOrEmpty(dir);
+  const names = entries
+    .filter((entry) => entry.isFile() && ARTIFACT_RE.test(entry.name))
+    .map((entry) => entry.name);
+  const artifacts = await Promise.all(
+    names.map(async (name) => {
+      const stat = await statOrNull(path.join(dir, name));
+      if (!stat?.isFile()) return null;
+      return { name, bytes: stat.size, mtime: isoOrNull(stat.mtimeMs) };
+    }),
+  );
+  return artifacts
+    .filter(Boolean)
+    .sort((left, right) => {
+      const byTime = new Date(right.mtime || 0) - new Date(left.mtime || 0);
+      return byTime || left.name.localeCompare(right.name);
+    });
+}
+
 export class PeerStore {
   constructor(options = {}) {
     this.peerHome = path.resolve(
@@ -805,6 +879,7 @@ export class PeerStore {
     );
     const latestLogName = logNames.at(-1) || null;
 
+    const hasRoot = (name) => rootNames.has(name);
     const [
       metaText,
       infoText,
@@ -813,20 +888,22 @@ export class PeerStore {
       parentText,
       branchesText,
       mergedText,
+      closedText,
       stateText,
       worktreeText,
       usageText,
     ] = await Promise.all([
-      readText(path.join(dir, "meta")),
-      readText(path.join(dir, "lock", "info")),
-      readText(path.join(dir, "lock", "pid")),
-      readText(path.join(dir, "lock", "round")),
-      readText(path.join(dir, "parent")),
-      readText(path.join(dir, "branches")),
-      readText(path.join(dir, "merged")),
-      readText(path.join(dir, "state.json")),
-      readText(path.join(dir, "worktree")),
-      readText(path.join(dir, "usage.jsonl")),
+      hasRoot("meta") ? readText(path.join(dir, "meta")) : "",
+      hasRoot("lock") ? readText(path.join(dir, "lock", "info")) : "",
+      hasRoot("lock") ? readText(path.join(dir, "lock", "pid")) : "",
+      hasRoot("lock") ? readText(path.join(dir, "lock", "round")) : "",
+      hasRoot("parent") ? readText(path.join(dir, "parent")) : "",
+      hasRoot("branches") ? readText(path.join(dir, "branches")) : "",
+      hasRoot("merged") ? readText(path.join(dir, "merged")) : "",
+      hasRoot("closed") ? readText(path.join(dir, "closed")) : "",
+      hasRoot("state.json") ? readText(path.join(dir, "state.json")) : "",
+      hasRoot("worktree") ? readText(path.join(dir, "worktree")) : "",
+      hasRoot("usage.jsonl") ? readText(path.join(dir, "usage.jsonl")) : "",
     ]);
 
     const meta = parseKeyValue(metaText);
@@ -862,6 +939,8 @@ export class PeerStore {
       : null;
     const parent = trimOrNull(parentText);
     const merged = trimOrNull(mergedText);
+    const mergedAt = merged || trimOrNull(topicState?.merged_at);
+    const closedAt = trimOrNull(closedText) || trimOrNull(topicState?.closed_at);
     const branches = nonEmptyLines(branchesText);
     const quotaNames = rawNames.filter((name) => name.endsWith(".quota"));
     const lockDir = path.join(dir, "lock");
@@ -966,17 +1045,24 @@ export class PeerStore {
       lockDirStat?.mtimeMs,
       latestLogStat?.mtimeMs,
     ];
-    for (const name of [
+    const touchedNames = [
       "meta",
       "parent",
       "branches",
       "merged",
+      "closed",
       "task",
       "plan.md",
       "transcript.md",
-    ]) {
-      if (!rootNames.has(name)) continue;
-      const stat = await statOrNull(path.join(dir, name));
+      "state.json",
+      "usage.jsonl",
+      "board.jsonl",
+      "tasks.json",
+    ].filter((name) => rootNames.has(name));
+    const touchedStats = await Promise.all(
+      touchedNames.map((name) => statOrNull(path.join(dir, name))),
+    );
+    for (const stat of touchedStats) {
       if (stat?.isFile()) timestampCandidates.push(stat.mtimeMs);
     }
     const updatedMs = Math.max(
@@ -996,7 +1082,11 @@ export class PeerStore {
       parent,
       branches,
       merged,
+      mergedAt,
+      closedAt,
       hasPlan: rootNames.has("plan.md"),
+      hasBoard: hasRoot("board.db") || hasRoot("board.jsonl"),
+      boardSummary: await readBoardSummaryFast(dir, rootNames),
       quotaFallbackCount: quotaNames.length,
       status,
       deadlock,
@@ -1120,20 +1210,827 @@ export class PeerStore {
       record.summary.parent && validTopicName(record.summary.parent)
         ? record.summary.parent
         : topic;
-    const boardEntries = parseBoardEntries(
-      await readText(path.join(this.topicDir(boardRoot), "board.jsonl")),
-    );
-    const boardTasks = parseBoardTasks(
-      await readText(path.join(this.topicDir(boardRoot), "tasks.json")),
-    );
+    const board = await readBoard(path.join(this.peerHome, "topics", boardRoot));
     return {
       topic: record.summary,
       task: record.task,
       plan: record.plan,
       turns: record.turns,
       rounds: record.rounds,
-      boardEntries,
-      boardTasks,
+      boardEntries: board.posts,
+      boardTasks: board.tasks,
+    };
+  }
+
+  async resolveRootTopic(topic) {
+    let current = topic;
+    const visited = new Set([topic]);
+    for (let depth = 0; depth < ORCH_MAX_DEPTH; depth += 1) {
+      const parent = trimOrNull(
+        await readText(path.join(this.topicDir(current), "parent")),
+      );
+      if (!parent || !validTopicName(parent) || visited.has(parent)) break;
+      const parentStat = await statOrNull(this.topicDir(parent));
+      if (!parentStat?.isDirectory()) break;
+      visited.add(parent);
+      current = parent;
+    }
+    return current;
+  }
+
+  async collectFamilyNames(rootTopic, rootSummary) {
+    const topicsRoot = path.join(this.peerHome, "topics");
+    const entries = await readdirOrEmpty(topicsRoot);
+    const names = entries
+      .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
+      .map((entry) => entry.name);
+    const nameSet = new Set(names);
+    const parentByName = new Map();
+    await Promise.all(
+      names.map(async (name) => {
+        if (name === rootTopic) {
+          parentByName.set(name, null);
+          return;
+        }
+        const parent = trimOrNull(
+          await readText(path.join(this.topicDir(name), "parent")),
+        );
+        parentByName.set(name, parent && validTopicName(parent) ? parent : null);
+      }),
+    );
+    const childrenByParent = new Map();
+    const addChild = (parent, child) => {
+      if (!parent || !child || parent === child) return;
+      if (!childrenByParent.has(parent)) childrenByParent.set(parent, new Set());
+      childrenByParent.get(parent).add(child);
+    };
+    for (const [name, parent] of parentByName) {
+      if (parent) addChild(parent, name);
+    }
+    for (const branch of rootSummary.branches || []) {
+      if (nameSet.has(branch)) addChild(rootTopic, branch);
+    }
+    const family = new Set([rootTopic]);
+    const queue = [rootTopic];
+    while (queue.length) {
+      const current = queue.shift();
+      for (const child of childrenByParent.get(current) || []) {
+        if (family.has(child)) continue;
+        family.add(child);
+        queue.push(child);
+      }
+    }
+    return [...family].sort((left, right) => {
+      if (left === rootTopic) return -1;
+      if (right === rootTopic) return 1;
+      return left.localeCompare(right);
+    });
+  }
+
+  async _collectOrchestrationNode(record, context) {
+    const { summary, dir, logNames, latestLogName } = record;
+    const { rootTopic, nowMs } = context;
+    const name = summary.name;
+    const label = orchestrationLabel(name, rootTopic);
+    const isRunning = summary.status === "running" || summary.status === "stalled";
+    const [usageText, taskText] = await Promise.all([
+      readText(path.join(dir, "usage.jsonl")),
+      readText(path.join(dir, "task")),
+    ]);
+    const usageEntries = parseUsageEntries(usageText);
+    const model =
+      [...usageEntries].reverse().find((entry) => entry.model)?.model || null;
+
+    const rawRounds = await Promise.all(
+      logNames.map(async (logFile, index) => {
+        const base = path.join(dir, "raw", logFile);
+        const [logStat, answerStat, errStat, quotaStat] = await Promise.all([
+          statOrNull(base),
+          statOrNull(`${base}.answer`),
+          statOrNull(`${base}.err`),
+          statOrNull(`${base}.quota`),
+        ]);
+        const mtimeMs = logStat?.mtimeMs ?? answerStat?.mtimeMs ?? null;
+        let startMs = null;
+        let endMs = null;
+        if (Number.isFinite(mtimeMs)) {
+          endMs = Math.round(mtimeMs);
+          const birth = Number.isFinite(logStat?.birthtimeMs)
+            ? Math.round(logStat.birthtimeMs)
+            : null;
+          startMs = birth !== null && birth > 0 && birth <= endMs ? birth : endMs - 1000;
+          if (endMs - startMs < 1000) startMs = endMs - 1000;
+        }
+        return {
+          round: Number.parseInt(logFile, 10) || index + 1,
+          logFile,
+          startMs,
+          endMs,
+          hasError: Boolean(errStat?.isFile() && errStat.size > 0),
+          hasAnswerFile: Boolean(answerStat?.isFile()),
+          hasAnswer: Boolean(answerStat?.isFile() && answerStat.size > 0),
+          hasQuota: Boolean(quotaStat?.isFile()),
+        };
+      }),
+    );
+    const rawByRound = new Map(rawRounds.map((round) => [round.round, round]));
+    const latestRound = rawRounds.at(-1)?.round ?? null;
+    const spans = [];
+    const validUsage = usageEntries.filter((entry) =>
+      Number.isFinite(entry.timeMs),
+    );
+
+    if (validUsage.length > 0) {
+      validUsage.forEach((entry, index) => {
+        const round = entry.turn > 0 ? entry.turn : index + 1;
+        const roundMeta = rawByRound.get(round);
+        let status = "done";
+        if (roundMeta?.hasError) status = "error";
+        else if (roundMeta?.hasQuota) status = "fallback";
+        const durationMs = Math.max(0, entry.durationMs);
+        const endMs = entry.timeMs;
+        spans.push({
+          round,
+          agent: entry.agent,
+          model: entry.model,
+          startMs: endMs - durationMs,
+          endMs,
+          status,
+          tokens: entry.totalTokens,
+          costUsd: entry.costUsd,
+          logFile: roundMeta?.logFile || latestLogName || null,
+          estimated: false,
+        });
+      });
+    } else if (
+      rawRounds.some(
+        (round) =>
+          Number.isFinite(round.startMs) && Number.isFinite(round.endMs),
+      )
+    ) {
+      for (const round of rawRounds) {
+        if (!Number.isFinite(round.startMs) || !Number.isFinite(round.endMs)) {
+          continue;
+        }
+        let status = "done";
+        if (round.hasError || (round.hasAnswerFile && !round.hasAnswer)) {
+          status = "error";
+        } else if (!round.hasAnswerFile) {
+          status = isRunning && round.round === latestRound ? "running" : "error";
+        } else if (round.hasQuota) {
+          status = "fallback";
+        }
+        spans.push({
+          round: round.round,
+          agent: summary.agent || null,
+          model,
+          startMs: round.startMs,
+          endMs: round.endMs,
+          status,
+          tokens: 0,
+          costUsd: 0,
+          logFile: round.logFile,
+          estimated: true,
+        });
+      }
+    } else {
+      const transcriptTurns = parseTranscript(
+        await readText(path.join(dir, "transcript.md")),
+      );
+      const timedTurns = transcriptTurns
+        .map((turn, index) => ({
+          index,
+          timeMs: parseTimestampMs(turn.timestamp),
+        }))
+        .filter((turn) => turn.timeMs !== null);
+      if (timedTurns.length > 0) {
+        for (let index = 0; index < timedTurns.length; index += 1) {
+          const current = timedTurns[index];
+          const next = timedTurns[index + 1];
+          const startMs = current.timeMs;
+          let endMs = next && next.timeMs > startMs ? next.timeMs : startMs + 1000;
+          if (endMs - startMs < 1000) endMs = startMs + 1000;
+          spans.push({
+            round: current.index + 1,
+            agent: summary.agent || null,
+            model,
+            startMs,
+            endMs,
+            status: "done",
+            tokens: 0,
+            costUsd: 0,
+            logFile: latestLogName || null,
+            estimated: true,
+          });
+        }
+      } else {
+        const updatedMs = parseTimestampMs(summary.updatedAt);
+        if (updatedMs !== null) {
+          spans.push({
+            round: Math.max(1, summary.turns || 1),
+            agent: summary.agent || null,
+            model,
+            startMs: updatedMs - 1000,
+            endMs: updatedMs,
+            status: "done",
+            tokens: 0,
+            costUsd: 0,
+            logFile: latestLogName || null,
+            estimated: true,
+          });
+        }
+      }
+    }
+
+    if (isRunning) {
+      const elapsedSec = Number.isFinite(summary.running?.elapsedSec)
+        ? Math.max(0, summary.running.elapsedSec)
+        : 0;
+      const endMs = nowMs;
+      const startMs = nowMs - Math.round(elapsedSec * 1000);
+      spans.push({
+        round: Math.max(1, summary.turns || 1),
+        agent: summary.agent || null,
+        model,
+        startMs,
+        endMs,
+        status: "running",
+        tokens: 0,
+        costUsd: 0,
+        logFile: latestLogName || null,
+        estimated: false,
+        active: true,
+      });
+    }
+
+    const timeline = spans.map((span, index) => ({
+      id: span.active ? `${name}:active` : `${name}:${span.round}:${index}`,
+      topic: name,
+      label: span.active ? `${label} · 运行中` : `${label} · R${span.round}`,
+      round: span.round,
+      agent: span.agent || summary.agent || null,
+      model: span.model || model || null,
+      startMs: span.startMs,
+      endMs: span.endMs,
+      durationMs: Math.max(0, span.endMs - span.startMs),
+      status: span.status,
+      tokens: span.tokens,
+      costUsd: span.costUsd,
+      logFile: span.logFile,
+      estimated: Boolean(span.estimated),
+    }));
+
+    let startMs = null;
+    let endMs = null;
+    for (const item of timeline) {
+      const start = Math.min(item.startMs, item.endMs);
+      const end = Math.max(item.startMs, item.endMs);
+      if (startMs === null || start < startMs) startMs = start;
+      if (endMs === null || end > endMs) endMs = end;
+    }
+    const hasError =
+      summary.status === "failed" ||
+      rawRounds.some((round) => round.hasError) ||
+      timeline.some((item) => item.status === "error");
+    const parent =
+      name === rootTopic
+        ? null
+        : summary.parent && validTopicName(summary.parent) && summary.parent !== name
+          ? summary.parent
+          : rootTopic;
+
+    const node = {
+      name,
+      label,
+      parent,
+      role: name === rootTopic ? "root" : "branch",
+      agent: summary.agent,
+      model,
+      status: summary.status,
+      peerState: summary.peerState,
+      goal: summary.goal,
+      task: trimOrNull(taskText),
+      summary: summary.summary,
+      turns: summary.turns,
+      durationMs:
+        startMs !== null && endMs !== null ? Math.max(0, endMs - startMs) : 0,
+      startAt: startMs !== null ? isoOrNull(startMs) : null,
+      endAt: endMs !== null ? isoOrNull(endMs) : null,
+      updatedAt: summary.updatedAt,
+      worktreeBranch: summary.worktreeBranch,
+      mergedAt: summary.mergedAt,
+      closedAt: summary.closedAt,
+      quotaFallbackCount: summary.quotaFallbackCount,
+      isRunning,
+      runningElapsedSec: isRunning ? (summary.running?.elapsedSec ?? null) : null,
+      usage: summary.usage,
+      taskIds: [],
+      postCount: 0,
+      hasError,
+    };
+    return { node, timeline };
+  }
+
+  async getOrchestration(topic) {
+    assertTopicName(topic);
+    const requestedRecord = await this._collectTopic(topic);
+    const rootTopic = await this.resolveRootTopic(topic);
+    const rootRecord =
+      rootTopic === topic ? requestedRecord : await this._collectTopic(rootTopic);
+    const rootSummary = rootRecord.summary;
+    const familyNames = await this.collectFamilyNames(rootTopic, rootSummary);
+    if (!familyNames.includes(topic)) familyNames.push(topic);
+
+    const records = await Promise.all(
+      familyNames.map(async (name) => {
+        if (name === topic) return requestedRecord;
+        if (name === rootTopic) return rootRecord;
+        try {
+          return await this._collectTopic(name);
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const validRecords = records.filter(Boolean);
+
+    const rootDir = rootRecord.dir;
+    const [planText, board, artifacts] = await Promise.all([
+      rootSummary.hasPlan ? readText(path.join(rootDir, "plan.md")) : null,
+      readBoard(rootDir),
+      collectArtifacts(rootDir),
+    ]);
+    const plan = parsePlanMarkdown(planText);
+
+    const nowMs = this.nowMs();
+    const details = await Promise.all(
+      validRecords.map((record) =>
+        this._collectOrchestrationNode(record, { rootTopic, nowMs }),
+      ),
+    );
+    const nodes = details.map((item) => item.node);
+    const nodeNames = new Set(nodes.map((node) => node.name));
+
+    for (const node of nodes) {
+      node.taskIds = board.tasks
+        .filter((task) => task.owner === node.name)
+        .map((task) => task.id);
+      node.postCount = board.posts.filter(
+        (post) => post.topic === node.name || post.from === node.name,
+      ).length;
+    }
+
+    const timeline = details
+      .flatMap((item) => item.timeline)
+      .sort(
+        (left, right) =>
+          left.startMs - right.startMs ||
+          left.endMs - right.endMs ||
+          left.topic.localeCompare(right.topic) ||
+          left.round - right.round ||
+          left.id.localeCompare(right.id),
+      );
+
+    const boardTicks = board.posts.map((post) => ({
+      seq: post.seq,
+      timeMs: parseTimestampMs(post.time),
+      time: post.time ?? null,
+      topic: post.topic ?? null,
+      author: post.from ?? null,
+      kind: post.kind ?? null,
+      taskId: post.taskId ?? null,
+      replyTo: post.replyTo ?? null,
+      preview: compactPreview(post.text, 120),
+    }));
+
+    const branchNodes = nodes.filter((node) => node.role === "branch");
+    const branchCount = branchNodes.length;
+    const runningCount = nodes.filter((node) => node.isRunning).length;
+    const deadlockCount = nodes.filter((node) => node.status === "deadlock").length;
+    const failedStatusCount = nodes.filter((node) => node.status === "failed").length;
+    const failedCount = nodes.filter(
+      (node) => node.status === "failed" || node.status === "deadlock",
+    ).length;
+    const mergedCount = branchNodes.filter(
+      (node) => Boolean(node.mergedAt) || node.status === "merged",
+    ).length;
+    const postsCount = board.posts.length;
+    const tasksTotal = board.tasks.length;
+    const tasksDone = board.tasks.filter((task) =>
+      TASK_DONE_STATUSES.has(task.status),
+    ).length;
+    const hasConvergePost = board.posts.some(isConvergePost);
+    const branchDone = (node) =>
+      Boolean(
+        node.mergedAt ||
+          node.closedAt ||
+          node.status === "merged" ||
+          BRANCH_DONE_PEER_STATES.has(node.peerState),
+      );
+    const converged =
+      hasConvergePost || (branchCount > 0 && branchNodes.every(branchDone));
+    const peakConcurrency = computePeakConcurrency(timeline);
+    const medianBranchDurationMs = median(
+      branchNodes.map((node) => node.durationMs),
+    );
+    const usage = aggregateUsage(nodes);
+    const goal = rootSummary.goal || requestedRecord.summary.goal || null;
+    const summaryText =
+      rootSummary.summary || requestedRecord.summary.summary || null;
+
+    let timeStartMs = null;
+    let timeEndMs = null;
+    const includeTime = (value) => {
+      if (!Number.isFinite(value)) return;
+      if (timeStartMs === null || value < timeStartMs) timeStartMs = value;
+      if (timeEndMs === null || value > timeEndMs) timeEndMs = value;
+    };
+    for (const item of timeline) {
+      includeTime(item.startMs);
+      includeTime(item.endMs);
+    }
+    for (const tick of boardTicks) includeTime(tick.timeMs);
+    if (timeStartMs === null) {
+      timeStartMs = nowMs;
+      timeEndMs = nowMs;
+    }
+    const timeWindow = {
+      startMs: timeStartMs,
+      endMs: timeEndMs,
+      durationMs: Math.max(0, timeEndMs - timeStartMs),
+    };
+
+    const markerText = [goal, summaryText, ...board.posts.map((post) => post.text)]
+      .filter(Boolean)
+      .join("\n");
+    const hasAsyncMarker =
+      markerText.includes("--async") || /task\s+split/i.test(markerText);
+    let mode = "solo";
+    if (board.tasks.length > 0 || hasAsyncMarker) mode = "discuss_async";
+    else if (board.posts.length > 0 || rootTopic.startsWith("discuss-")) mode = "discuss";
+    else if (rootTopic.startsWith("spawn-")) mode = "spawn";
+    else if (plan.nodes.length > 0) mode = "plan";
+    else if (branchCount > 0 || (rootSummary.branches || []).length > 0) mode = "fork";
+
+    const anyProgress = nodes.some(
+      (node) =>
+        node.turns > 0 ||
+        (node.usage && node.usage.turns > 0) ||
+        ["merged", "unmerged", "failed", "deadlock"].includes(node.status),
+    );
+    const openTaskCount = board.tasks.filter(
+      (task) => task.status === "open" || task.status === "claimed",
+    ).length;
+    const unmergedBranches = branchNodes.filter(
+      (node) => !node.mergedAt && !node.closedAt,
+    ).length;
+
+    const stages = [];
+    if (branchCount > 0) {
+      stages.push({
+        key: "dispatch",
+        label: STAGE_LABELS.dispatch,
+        status: "done",
+        detail: `已分发 ${branchCount} 个分支`,
+      });
+    } else if (tasksTotal > 0) {
+      stages.push({
+        key: "dispatch",
+        label: STAGE_LABELS.dispatch,
+        status: "done",
+        detail: `异步任务池 ${tasksTotal} 项`,
+      });
+    } else if (runningCount > 0) {
+      stages.push({
+        key: "dispatch",
+        label: STAGE_LABELS.dispatch,
+        status: "active",
+        detail: "单话题执行中",
+      });
+    } else if (anyProgress) {
+      stages.push({
+        key: "dispatch",
+        label: STAGE_LABELS.dispatch,
+        status: "done",
+        detail: "单话题执行",
+      });
+    } else {
+      stages.push({
+        key: "dispatch",
+        label: STAGE_LABELS.dispatch,
+        status: "idle",
+        detail: "单话题，尚无调度",
+      });
+    }
+
+    if (deadlockCount > 0) {
+      stages.push({
+        key: "execute",
+        label: STAGE_LABELS.execute,
+        status: "error",
+        detail: `死锁 ${deadlockCount}${failedStatusCount ? ` · 失败 ${failedStatusCount}` : ""}`,
+      });
+    } else if (failedStatusCount > 0) {
+      stages.push({
+        key: "execute",
+        label: STAGE_LABELS.execute,
+        status: "warning",
+        detail: `${failedStatusCount} 个节点失败 · ${runningCount} 运行`,
+      });
+    } else if (runningCount > 0) {
+      stages.push({
+        key: "execute",
+        label: STAGE_LABELS.execute,
+        status: "active",
+        detail: `${runningCount} 个节点运行中 · 共 ${nodes.length} 节点`,
+      });
+    } else if (anyProgress) {
+      stages.push({
+        key: "execute",
+        label: STAGE_LABELS.execute,
+        status: "done",
+        detail: `已执行 ${nodes.length} 个节点${mergedCount ? ` · 已合并 ${mergedCount}` : ""}`,
+      });
+    } else {
+      stages.push({
+        key: "execute",
+        label: STAGE_LABELS.execute,
+        status: "idle",
+        detail: "等待执行",
+      });
+    }
+
+    if (postsCount === 0 && tasksTotal === 0) {
+      stages.push({
+        key: "board",
+        label: STAGE_LABELS.board,
+        status: "idle",
+        detail: "无黑板记录",
+      });
+    } else if (converged) {
+      stages.push({
+        key: "board",
+        label: STAGE_LABELS.board,
+        status: "done",
+        detail: `${postsCount} 帖 · 任务 ${tasksDone}/${tasksTotal} · 已收敛`,
+      });
+    } else if (runningCount > 0 || openTaskCount > 0) {
+      stages.push({
+        key: "board",
+        label: STAGE_LABELS.board,
+        status: "active",
+        detail: `${postsCount} 帖 · 任务 ${tasksDone}/${tasksTotal} · 进行中`,
+      });
+    } else {
+      stages.push({
+        key: "board",
+        label: STAGE_LABELS.board,
+        status: "warning",
+        detail: `${postsCount} 帖 · 任务 ${tasksDone}/${tasksTotal} · 未收敛`,
+      });
+    }
+
+    if (converged) {
+      stages.push({
+        key: "converge",
+        label: STAGE_LABELS.converge,
+        status: "done",
+        detail: tasksTotal > 0 ? `已收敛 · 任务 ${tasksDone}/${tasksTotal}` : "已收敛",
+      });
+    } else if (deadlockCount > 0) {
+      stages.push({
+        key: "converge",
+        label: STAGE_LABELS.converge,
+        status: "error",
+        detail: `${deadlockCount} 个节点死锁，无法收敛`,
+      });
+    } else if (failedStatusCount > 0) {
+      stages.push({
+        key: "converge",
+        label: STAGE_LABELS.converge,
+        status: "warning",
+        detail: `${failedStatusCount} 个节点失败，待恢复`,
+      });
+    } else if (runningCount > 0) {
+      stages.push({
+        key: "converge",
+        label: STAGE_LABELS.converge,
+        status: "active",
+        detail: "执行中，等待收敛",
+      });
+    } else if (unmergedBranches > 0) {
+      stages.push({
+        key: "converge",
+        label: STAGE_LABELS.converge,
+        status: "warning",
+        detail: `尚有 ${unmergedBranches} 个分支未合并`,
+      });
+    } else {
+      stages.push({
+        key: "converge",
+        label: STAGE_LABELS.converge,
+        status: "idle",
+        detail: "等待收敛",
+      });
+    }
+
+    const edges = [];
+    const edgeIds = new Set();
+    const addEdge = (edge) => {
+      if (
+        !edge.from ||
+        !edge.to ||
+        edge.from === edge.to ||
+        !nodeNames.has(edge.from) ||
+        !nodeNames.has(edge.to) ||
+        edgeIds.has(edge.id)
+      ) {
+        return;
+      }
+      edgeIds.add(edge.id);
+      edges.push({
+        id: edge.id,
+        from: edge.from,
+        to: edge.to,
+        kind: edge.kind,
+        label: edge.label || "",
+        active: Boolean(edge.active),
+      });
+    };
+    const resolveNode = (value) => {
+      const text = trimOrNull(value);
+      return text && nodeNames.has(text) ? text : null;
+    };
+    const resolvePostNode = (post) =>
+      post ? resolveNode(post.topic) || resolveNode(post.from) : null;
+
+    for (const node of nodes) {
+      if (node.role === "root") continue;
+      const parentName = resolveNode(node.parent) || rootTopic;
+      addEdge({
+        id: `dispatch:${parentName}->${node.name}`,
+        from: parentName,
+        to: node.name,
+        kind: "dispatch",
+        label: node.task ? compactPreview(node.task, 48) : "branch",
+        active: node.isRunning,
+      });
+    }
+
+    const taskById = new Map(board.tasks.map((task) => [task.id, task]));
+    for (const task of board.tasks) {
+      const owner = resolveNode(task.owner);
+      if (!owner) continue;
+      let from = rootTopic;
+      if (task.parentId !== null && task.parentId !== undefined) {
+        const parentTask = taskById.get(task.parentId);
+        const parentOwner = parentTask ? resolveNode(parentTask.owner) : null;
+        if (parentOwner) from = parentOwner;
+      }
+      if (from === owner) from = rootTopic;
+      addEdge({
+        id: `task:${task.id}`,
+        from,
+        to: owner,
+        kind: "board_task",
+        label: `#${task.id} ${compactPreview(task.title, 40)}`.trim(),
+        active: task.status === "claimed",
+      });
+    }
+
+    const postBySeq = new Map(board.posts.map((post) => [post.seq, post]));
+    const replyPairs = new Map();
+    for (const post of board.posts) {
+      if (post.replyTo === null || post.replyTo === undefined) continue;
+      const original = postBySeq.get(post.replyTo);
+      const from = resolvePostNode(original);
+      const to = resolvePostNode(post);
+      if (!from || !to || from === to) continue;
+      const key = `${from}->${to}`;
+      const info = replyPairs.get(key) || { count: 0 };
+      info.count += 1;
+      replyPairs.set(key, info);
+    }
+    for (const [key, info] of replyPairs) {
+      const separator = key.indexOf("->");
+      const from = key.slice(0, separator);
+      const to = key.slice(separator + 2);
+      addEdge({
+        id: `post:${key}`,
+        from,
+        to,
+        kind: "board_post",
+        label: `reply ×${info.count}`,
+        active: false,
+      });
+    }
+    for (const post of board.posts) {
+      if (post.taskId === null || post.taskId === undefined) continue;
+      const task = taskById.get(post.taskId);
+      const owner = task ? resolveNode(task.owner) : null;
+      if (!owner) continue;
+      const from = resolvePostNode(post) || rootTopic;
+      if (from === owner || from === rootTopic) continue;
+      addEdge({
+        id: `post_task:${post.taskId}:${from}->${owner}`,
+        from,
+        to: owner,
+        kind: "board_post",
+        label: `#${post.taskId}`,
+        active: task.status === "claimed",
+      });
+    }
+
+    for (const node of branchNodes) {
+      if (node.mergedAt) {
+        addEdge({
+          id: `merge:${node.name}`,
+          from: node.name,
+          to: rootTopic,
+          kind: "merge",
+          label: "merged",
+          active: false,
+        });
+      }
+    }
+    if (hasConvergePost) {
+      for (const node of branchNodes) {
+        addEdge({
+          id: `converge:${node.name}`,
+          from: node.name,
+          to: rootTopic,
+          kind: "converge",
+          label: "converge",
+          active: false,
+        });
+      }
+    }
+    for (const planNode of plan.nodes || []) {
+      const target = trimOrNull(planNode.node);
+      if (!target) continue;
+      const deps = String(planNode.deps ?? "")
+        .split(/[,，;；\s]+/)
+        .map((dep) => dep.trim())
+        .filter(
+          (dep) =>
+            dep &&
+            dep !== "-" &&
+            dep !== "—" &&
+            dep !== "无" &&
+            dep.toLowerCase() !== "none",
+        );
+      for (const dep of deps) {
+        const id = `plan:${dep}->${target}`;
+        if (edgeIds.has(id)) continue;
+        edgeIds.add(id);
+        edges.push({
+          id,
+          from: dep,
+          to: target,
+          kind: "plan_dep",
+          label: `${dep} → ${target}`,
+          active: false,
+        });
+      }
+    }
+
+    return {
+      generatedAt: this.nowIso(),
+      requestedTopic: topic,
+      rootTopic,
+      mode,
+      goal,
+      summaryText,
+      stages,
+      metrics: {
+        nodeCount: nodes.length,
+        branchCount,
+        runningCount,
+        failedCount,
+        mergedCount,
+        peakConcurrency,
+        wallDurationMs: timeWindow.durationMs,
+        medianBranchDurationMs,
+        postsCount,
+        tasksTotal,
+        tasksDone,
+        converged,
+        usage,
+      },
+      timeWindow,
+      nodes,
+      edges,
+      timeline,
+      boardTicks,
+      board: {
+        source: board.source,
+        head: board.head,
+        counts: board.counts,
+        posts: board.posts,
+        tasks: board.tasks,
+      },
+      plan,
+      artifacts,
     };
   }
 

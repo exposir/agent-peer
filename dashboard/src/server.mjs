@@ -10,7 +10,6 @@ import {
   validTopicName,
 } from "./peer-store.mjs";
 import {
-  OpsError,
   clearDeadlock,
   clearDeadlocks,
   detectPeerSh,
@@ -596,6 +595,12 @@ async function handleApi(req, res, requestUrl, context) {
       return;
     }
 
+    if (segments[3] === "orchestration" && segments.length === 4) {
+      assertGet(req);
+      sendJson(res, 200, await context.store.getOrchestration(topic));
+      return;
+    }
+
     if (segments[3] === "stream" && segments.length === 4) {
       assertGet(req);
       await serveTopicStream(
@@ -691,11 +696,7 @@ export function createServer(options = {}) {
         if (!res.writableEnded) res.end();
         return;
       }
-      if (error instanceof PeerStoreError || error instanceof OpsError) {
-        apiError(res, error);
-      } else {
-        apiError(res, error);
-      }
+      apiError(res, error);
     });
   });
 

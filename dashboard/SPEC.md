@@ -19,9 +19,15 @@ Single source of truth for parallel backend (`src/`, `bin/`) and frontend (`publ
   - `parent`: parent topic name (if branch)
   - `branches`: newline-separated branch names (if main topic)
   - `merged`: merge timestamp (if branch merged)
+  - `closed`: close timestamp (if closed)
+  - `state.json`: optional topic state (`project`, `status`, `goal`, `summary`, `merged_at`, `closed_at`, `usage`, `worktree`, `branch`)
   - `task`: branch task summary
   - `plan.md`: optional orchestration plan markdown
   - `transcript.md`: conversation log (`## <timestamp> · <who>` followed by `> ` blockquoted lines)
+  - `board.db`: shared SQLite WAL board (`posts` + `tasks` tables; full untruncated bodies, `verify_cmd`/`verify_cwd`)
+  - `board.jsonl`, `tasks.json`: mirror fallback when `board.db` is absent/unreadable
+  - `usage.jsonl`: one JSON usage record per turn (`turn`, `time`, `agent`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, `duration_ms`)
+  - `discuss-*.md`, `spawn-*.md`: archived orchestration reports
   - `lock/{pid, info, round}`: present while running (`info` has `agent=`, `cwd=`, `timeout=`, `uses=`; `round` has `sid=`, `token=`)
   - `raw/00N-<agent>.log`, `.answer`, `.err`, `.quota`
 
@@ -73,7 +79,11 @@ Returns JSON:
       "parent": null,
       "branches": ["codex-....b1-fix"],
       "merged": null,
+      "mergedAt": null,
+      "closedAt": null,
       "hasPlan": false,
+      "hasBoard": true,
+      "boardSummary": { "posts": 6, "tasksTotal": 0, "tasksDone": 0, "converged": false },
       "quotaFallbackCount": 1,
       "status": "deadlock | stalled | running | failed | merged | unmerged | idle",
       "deadlock": null,
@@ -98,6 +108,10 @@ Returns JSON:
 ```
 
 ### `GET /api/topics/:topic`
+- `boardEntries` / `boardTasks` prefer `<boardRoot>/board.db` (read-only `node:sqlite`, full bodies, tasks include `verifyCmd`/`verifyCwd`); when `board.db` is missing or unreadable they fall back to `board.jsonl` + `tasks.json` (`fullLen`/`replyTo`/`taskId` preserved from the mirror).
+- `boardSummary` in overview is computed without opening SQLite (mirror files only, cached by path + mtime + size); `boardSummary.converged` is true when a `converge` post exists or every task is `done`/`proved`.
+- `mergedAt`/`closedAt` come from the `merged`/`closed` marker files or `state.json.merged_at`/`closed_at` (raw strings).
+
 Returns JSON:
 ```json
 {
@@ -127,6 +141,57 @@ Returns JSON:
   ]
 }
 ```
+
+### `GET /api/topics/:topic/orchestration`
+Aggregates the requested topic and its whole branch family (walk `parent` up to depth 8 to `rootTopic`, then collect all descendants) into one visualization payload (`404 TOPIC_NOT_FOUND` when the topic is missing). Returns JSON:
+```json
+{
+  "generatedAt": "2026-12-22T12:00:00.000Z",
+  "requestedTopic": "discuss-x.b1-a",
+  "rootTopic": "discuss-x",
+  "mode": "discuss_async | discuss | spawn | fork | plan | solo",
+  "goal": "...",
+  "summaryText": "...",
+  "stages": [
+    { "key": "dispatch | execute | board | converge", "label": "...", "status": "done | active | warning | error | idle", "detail": "..." }
+  ],
+  "metrics": {
+    "nodeCount": 4, "branchCount": 3, "runningCount": 1, "failedCount": 0,
+    "mergedCount": 1, "peakConcurrency": 2, "wallDurationMs": 60000,
+    "medianBranchDurationMs": 65000, "postsCount": 5, "tasksTotal": 4,
+    "tasksDone": 1, "converged": true, "usage": { "turns": 2, "totalTokens": 180, "costUsd": 0.03, "...": "same keys as stats.usage | null" }
+  },
+  "timeWindow": { "startMs": 0, "endMs": 60000, "durationMs": 60000 },
+  "nodes": [
+    {
+      "name": "...", "label": "...", "parent": null, "role": "root | branch",
+      "agent": "claude", "model": "opus", "status": "running", "peerState": null,
+      "goal": "...", "task": null, "summary": "...", "turns": 1,
+      "durationMs": 120000, "startAt": "ISO | null", "endAt": "ISO | null", "updatedAt": "ISO",
+      "worktreeBranch": "...", "mergedAt": null, "closedAt": null, "quotaFallbackCount": 0,
+      "isRunning": true, "runningElapsedSec": 120, "usage": { "...": "UsageStats | null" },
+      "taskIds": [2], "postCount": 2, "hasError": false
+    }
+  ],
+  "edges": [{ "id": "dispatch:root->branch", "from": "...", "to": "...", "kind": "dispatch | board_post | board_task | converge | merge | plan_dep", "label": "...", "active": false }],
+  "timeline": [
+    {
+      "id": "...", "topic": "...", "label": "...", "round": 1,
+      "agent": "claude", "model": "opus", "startMs": 0, "endMs": 5000, "durationMs": 5000,
+      "status": "running | done | error | fallback", "tokens": 120, "costUsd": 0.01,
+      "logFile": "001-claude.log", "estimated": false
+    }
+  ],
+  "boardTicks": [{ "seq": 1, "timeMs": 0, "time": "...", "topic": "...", "author": "agy", "kind": "fork", "taskId": null, "replyTo": null, "preview": "..." }],
+  "board": { "source": "sqlite | mirror | none", "head": 5, "counts": { "open": 0, "claimed": 1, "proved": 1, "refuted": 0, "split": 1, "done": 0 }, "posts": [], "tasks": [] },
+  "plan": { "raw": "...", "nodes": [], "decisions": [] },
+  "artifacts": [{ "name": "discuss-20261222-200500.md", "bytes": 1024, "mtime": "ISO" }]
+}
+```
+- `mode` priority: tasks/`--async`/`task split` → `discuss_async`; posts or `discuss-*` → `discuss`; `spawn-*` → `spawn`; plan nodes → `plan`; branches → `fork`; else `solo`.
+- Timeline spans prefer per-topic `usage.jsonl` (`endMs = time`, `startMs = endMs - duration_ms`, `estimated: false`); otherwise fall back to `raw/00N-*.log` birth/mtime or `transcript.md` timestamps (`estimated: true`, min 1000ms). Running/stalled nodes append an active span (`now - elapsedSec*1000` → `now`, `status: "running"`).
+- `peakConcurrency` sweeps timeline intervals counting distinct topics; `medianBranchDurationMs` is the median branch wall duration; `converged` is a converge post or every branch merged/closed/verified.
+- Edge rules: `dispatch` parent→branch; `board_task` root/parent-owner→task owner (`active` when claimed); `board_post` reply chains between branch nodes (and non-root task-linked posts); `merge`/`converge` branch→root; `plan_dep` plan dependency node→node.
 
 ### `GET /api/topics/:topic/raw/:file?mode=parsed|raw&limit=400`
 Returns JSON (`limit` caps returned `events` to the last N events without affecting byte `offset`):
