@@ -11,11 +11,20 @@ export function useOverviewStream() {
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [error, setError] = useState<string | null>(null);
   const timestampRef = useRef(Number.NEGATIVE_INFINITY);
+  const lastEventIdRef = useRef<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
 
   const acceptOverview = useCallback((value: Overview) => {
     const timestamp = Date.parse(value?.generatedAt || "");
     if (Number.isFinite(timestamp) && timestamp < timestampRef.current) return;
+    if (
+      Number.isFinite(timestamp) &&
+      timestamp === timestampRef.current &&
+      timestamp !== Number.NEGATIVE_INFINITY
+    ) {
+      setError(null);
+      return;
+    }
     timestampRef.current = Number.isFinite(timestamp)
       ? timestamp
       : Number.NEGATIVE_INFINITY;
@@ -27,6 +36,7 @@ export function useOverviewStream() {
     controllerRef.current?.abort();
     controllerRef.current = new AbortController();
     try {
+      lastEventIdRef.current = null;
       acceptOverview(await fetchOverview(controllerRef.current.signal));
     } catch (fetchError) {
       if ((fetchError as Error).name === "AbortError") return;
@@ -41,6 +51,11 @@ export function useOverviewStream() {
     const onError = () => setConnection("reconnecting");
     const onOverview = (event: MessageEvent) => {
       try {
+        if (event.lastEventId && event.lastEventId === lastEventIdRef.current) {
+          setConnection("live");
+          return;
+        }
+        if (event.lastEventId) lastEventIdRef.current = event.lastEventId;
         acceptOverview(JSON.parse(event.data) as Overview);
         setConnection("live");
       } catch (parseError) {

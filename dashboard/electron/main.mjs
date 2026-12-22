@@ -614,10 +614,12 @@ async function runSmokeCheck() {
           'collapsed column rail expands',
         );
 
-        const attentionCard = attentionColumn.querySelector('[data-topic-card]');
-        if (!attentionCard) throw new Error('Attention card missing');
-        const pinnedTopicName = attentionCard.getAttribute('data-topic-card');
-        const pinButton = attentionCard.querySelector('[aria-label="置顶关注"]');
+        const pinTargetCard =
+          attentionColumn.querySelector('[data-topic-card]') ||
+          document.querySelector('[data-topic-card]');
+        if (!pinTargetCard) throw new Error('No topic card available for pin test');
+        const pinnedTopicName = pinTargetCard.getAttribute('data-topic-card');
+        const pinButton = pinTargetCard.querySelector('[aria-label="置顶关注"]');
         if (!pinButton) throw new Error('pin button missing');
         pinButton.click();
         const pinnedColumn = document.querySelector('[data-column="pinned"]');
@@ -663,6 +665,14 @@ async function runSmokeCheck() {
         await waitFor(() => Boolean(document.querySelector('.tree-view')), 'tree view renders');
         boardButton.click();
         await waitFor(() => Boolean(document.querySelector('.kanban-board')), 'board view renders');
+
+        const flowTab = document.querySelector('[data-inspector-tab="flow"]');
+        if (!flowTab) throw new Error('Inspector flow tab missing');
+        flowTab.click();
+        await waitFor(
+          () => Boolean(document.querySelector('[data-flow-view]')),
+          'Inspector embedded flow view renders',
+        );
 
         const deadlockCard = [...document.querySelectorAll('[data-topic-card]')]
           .find((card) =>
@@ -868,24 +878,33 @@ async function requestQuit(exitCode = 0) {
   tray = null;
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
   await closeEmbeddedServer();
+  peerStore?.close?.();
   console.log(`[peer-dashboard] exit code=${exitCode}; embedded server closed`);
   app.exit(exitCode);
 }
 
 async function startDesktop() {
-  peerStore = new PeerStore();
-  const running = await listenEmbeddedServer();
+  peerStore = new PeerStore({ watch: true });
+  // Pre-warm the in-memory overview snapshot in parallel with server + window startup
+  const warmup = peerStore.getOverviewSnapshot().catch(() => null);
+  const [running, initialState] = await Promise.all([
+    listenEmbeddedServer(),
+    loadWindowState(app.getPath("userData")),
+  ]);
   embeddedServer = running.server;
   localOrigin = running.origin;
-  const initialState = await loadWindowState(app.getPath("userData"));
   installApplicationMenu();
   createWindow(initialState);
   createTray();
+  await warmup;
   await refreshStatus();
   if (!IS_SMOKE) app.dock?.show();
+  peerStore.onChange(() => {
+    void refreshStatus();
+  });
   pollTimer = setInterval(() => {
     void refreshStatus();
-  }, Math.max(1000, POLL_INTERVAL_MS));
+  }, Math.max(2000, POLL_INTERVAL_MS));
 }
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();

@@ -729,9 +729,10 @@ test("overview SSE emits overview on connect and refreshes", async (t) => {
   assert.equal(first.data.topics.length, 1);
   assert.equal(first.data.topics[0].name, "topic-a");
 
+  await createSimpleTopic(context.peerHome, "topic-b");
   const second = await stream.nextEvent();
   assert.equal(second.event, "overview");
-  assert.equal(second.data.topics.length, 1);
+  assert.equal(second.data.topics.length, 2);
 });
 
 test("overview SSE /api/events alias preserves the legacy /api/stream endpoint", async (t) => {

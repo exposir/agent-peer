@@ -8,8 +8,6 @@ import {
   GitMerge,
   LoaderCircle,
   MessageSquare,
-  PanelLeftClose,
-  PanelLeftOpen,
   Play,
   RefreshCw,
   Terminal,
@@ -17,7 +15,6 @@ import {
 } from "lucide-react";
 
 import { useOrchestration } from "../hooks/use-orchestration";
-import type { DashboardFilters } from "../lib/filters";
 import {
   formatDuration,
   statusLabel,
@@ -30,7 +27,6 @@ import {
   computeSpanGeometry,
   formatCostUsd,
   formatTokens,
-  groupOrchestrationRuns,
   isStragglerNode,
   orchestrationModeLabel,
   resolveRootTopic,
@@ -525,7 +521,9 @@ function FlowNodeCard({
       onBlur={() => onHover(null)}
     >
       <span className="flow-node-row flow-node-head">
-        <span className="flow-node-name font-mono">{node.name}</span>
+        <span className="flow-node-name font-mono">
+          {node.label || node.name}
+        </span>
         <span className="flow-node-agent">
           <Bot className="h-2.5 w-2.5" />
           {node.agent || "agent?"}
@@ -541,7 +539,7 @@ function FlowNodeCard({
           <Badge tone={statusTone(node.status)} mono>
             {statusLabel(node.status)}
           </Badge>
-          {node.peerState ? (
+          {node.peerState && box.w > 220 ? (
             <span className="flow-node-peer font-mono">{node.peerState}</span>
           ) : null}
         </span>
@@ -850,7 +848,6 @@ function StageStepper({ stages }: { stages: OrchestrationStage[] }) {
 
 export interface FlowViewProps {
   topics: TopicSummary[];
-  filters: DashboardFilters;
   selectedTopic: string | null;
   overviewGeneratedAt?: string | null;
   onSelect: (name: string) => void;
@@ -858,13 +855,10 @@ export interface FlowViewProps {
 
 export function FlowView({
   topics,
-  filters,
   selectedTopic,
   overviewGeneratedAt,
   onSelect,
 }: FlowViewProps) {
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [onlyMulti, setOnlyMulti] = useState(true);
   const [hoveredTopic, setHoveredTopic] = useState<string | null>(null);
   const [boardKindFilter, setBoardKindFilter] =
     useState<BoardKindFilter>("all");
@@ -875,26 +869,10 @@ export function FlowView({
     () => new Set(),
   );
 
-  const allRuns = useMemo(
-    () => groupOrchestrationRuns(topics, filters, false),
-    [topics, filters],
-  );
-  const multiRuns = useMemo(
-    () => allRuns.filter((run) => run.isMulti),
-    [allRuns],
-  );
-  const selectedRoot = useMemo(
-    () => resolveRootTopic(topics, selectedTopic),
+  const activeRoot = useMemo(
+    () => resolveRootTopic(topics, selectedTopic) || selectedTopic || null,
     [topics, selectedTopic],
   );
-  const baseRuns = onlyMulti ? multiRuns : allRuns;
-  const activeRoot =
-    selectedRoot || baseRuns[0]?.rootName || allRuns[0]?.rootName || null;
-  const visibleRuns = onlyMulti
-    ? allRuns.filter(
-        (run) => run.isMulti || run.rootName === activeRoot,
-      )
-    : allRuns;
 
   const { data, loading, error, reload } = useOrchestration(
     activeRoot,
@@ -1019,157 +997,8 @@ export function FlowView({
       : 0;
 
   return (
-    <div
-      className={cn(
-        "flow-view",
-        sidebarCollapsed && "is-sidebar-collapsed",
-      )}
-      data-peer-board
-      data-flow-view
-    >
-      <aside
-        className={cn(
-          "flow-sidebar",
-          sidebarCollapsed && "is-collapsed",
-        )}
-        aria-label="编排 Run 列表"
-      >
-        {sidebarCollapsed ? (
-          <div className="flow-sidebar-rail">
-            <IconButton
-              label="展开 Run 列表"
-              size="xs"
-              variant="ghost"
-              data-flow-action="expand-sidebar"
-              onClick={() => setSidebarCollapsed(false)}
-            >
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            </IconButton>
-          </div>
-        ) : (
-          <>
-            <header className="flow-sidebar-head">
-              <div className="flow-sidebar-title">
-                <span className="flow-sidebar-kicker">ORCHESTRATION</span>
-                <span className="flow-sidebar-heading">
-                  Runs
-                  <span className="flow-sidebar-count font-mono tabular">
-                    {visibleRuns.length}
-                  </span>
-                </span>
-              </div>
-              <IconButton
-                label="折叠 Run 列表"
-                size="xs"
-                variant="ghost"
-                data-flow-action="collapse-sidebar"
-                onClick={() => setSidebarCollapsed(true)}
-              >
-                <PanelLeftClose className="h-3.5 w-3.5" />
-              </IconButton>
-            </header>
-            <div
-              className="flow-run-filter segmented-control"
-              role="group"
-              aria-label="Run 筛选"
-            >
-              <button
-                type="button"
-                className={cn(
-                  "segmented-item",
-                  onlyMulti && "is-active",
-                )}
-                aria-pressed={onlyMulti}
-                data-flow-run-filter="multi"
-                onClick={() => setOnlyMulti(true)}
-              >
-                仅多路
-              </button>
-              <button
-                type="button"
-                className={cn(
-                  "segmented-item",
-                  !onlyMulti && "is-active",
-                )}
-                aria-pressed={!onlyMulti}
-                data-flow-run-filter="all"
-                onClick={() => setOnlyMulti(false)}
-              >
-                全部
-              </button>
-            </div>
-            <div className="flow-run-list scroll-stable">
-              {visibleRuns.length === 0 ? (
-                <div className="flow-sidebar-empty">
-                  没有匹配的编排 Run，切换到「全部」查看。
-                </div>
-              ) : (
-                visibleRuns.map((run) => {
-                  const active = run.rootName === activeRoot;
-                  const progress =
-                    run.tasksTotal > 0
-                      ? Math.round((run.tasksDone / run.tasksTotal) * 100)
-                      : 0;
-                  return (
-                    <button
-                      key={run.rootName}
-                      type="button"
-                      className={cn(
-                        "flow-run-item",
-                        active && "is-active",
-                        run.active && "is-active-run",
-                      )}
-                      data-flow-run={run.rootName}
-                      aria-pressed={active}
-                      aria-label={`查看编排 Run ${run.rootName}`}
-                      onClick={() => onSelect(run.rootName)}
-                    >
-                      <span className="flow-run-head">
-                        <span
-                          className={cn(
-                            "flow-status-dot",
-                            `tone-${statusTone(run.status)}`,
-                          )}
-                        />
-                        <span className="flow-run-name font-mono">
-                          {run.rootName}
-                        </span>
-                        <Badge tone={modeTone(run.mode)} mono>
-                          {orchestrationModeLabel(run.mode)}
-                        </Badge>
-                      </span>
-                      <span className="flow-run-meta font-mono tabular">
-                        <span>{run.nodeCount} 节点</span>
-                        {run.tasksTotal > 0 ? (
-                          <span>
-                            任务 {run.tasksDone}/{run.tasksTotal}
-                          </span>
-                        ) : null}
-                        {run.tokens > 0 || run.costUsd > 0 ? (
-                          <span>
-                            {formatTokens(run.tokens)} ·{" "}
-                            {formatCostUsd(run.costUsd)}
-                          </span>
-                        ) : null}
-                      </span>
-                      {run.tasksTotal > 0 ? (
-                        <span className="flow-run-progress">
-                          <span
-                            className="flow-run-progress-bar"
-                            style={{ width: `${progress}%` }}
-                          />
-                        </span>
-                      ) : null}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </>
-        )}
-      </aside>
-
-      <main className="flow-main scroll-stable" data-flow-main>
+    <div className="flow-view is-embedded" data-flow-view>
+      <div className="flow-main" data-flow-main>
         {!activeRoot ? (
           <div className="flow-empty-wrap">
             <EmptyState
@@ -1541,7 +1370,7 @@ export function FlowView({
                         data-flow-special="converge"
                       >
                         <span className="flow-special-kicker">
-                          收口 Convergence
+                          收口 Converge
                         </span>
                         <strong className="flow-special-value font-mono tabular">
                           {displayData.metrics.mergedCount} merged
@@ -1688,7 +1517,7 @@ export function FlowView({
                                 )}
                               />
                               <span className="flow-lane-name font-mono">
-                                {lane.name}
+                                {node?.label || lane.name}
                               </span>
                               <span className="flow-lane-agent">
                                 {node?.agent || "—"}
@@ -1921,7 +1750,7 @@ export function FlowView({
             ) : null}
           </>
         )}
-      </main>
+      </div>
     </div>
   );
 }

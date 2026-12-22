@@ -24,5 +24,18 @@ describe("@partition inspector default tabs", () => {
       }),
     ).toBe("plan");
     expect(defaultInspectorTab(makeTopic("idle", "idle"))).toBe("transcript");
+    expect(
+      defaultInspectorTab(
+        makeTopic("discuss-root", "idle", {
+          branches: ["discuss-root.b1"],
+          hasBoard: true,
+        }),
+      ),
+    ).toBe("flow");
+    expect(
+      defaultInspectorTab(
+        makeTopic("discuss-root.b1", "merged", { parent: "discuss-root" }),
+      ),
+    ).toBe("flow");
   });
 });

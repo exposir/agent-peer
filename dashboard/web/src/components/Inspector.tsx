@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -17,7 +17,9 @@ import {
   GitBranch,
   LockKeyholeOpen,
   LoaderCircle,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Pin,
   PinOff,
   Play,
@@ -25,7 +27,6 @@ import {
   Square,
   Terminal,
   TriangleAlert,
-  Workflow,
   Wrench,
   X,
 } from "lucide-react";
@@ -68,6 +69,9 @@ import type {
   Turn,
 } from "../types";
 import { ConfirmDialog } from "./ui/dialogs";
+const FlowView = lazy(() =>
+  import("./FlowView").then((module) => ({ default: module.FlowView })),
+);
 import {
   Badge,
   Button,
@@ -77,11 +81,12 @@ import {
   type BadgeTone,
 } from "./ui/primitives";
 
-type InspectorTab = "live" | "transcript" | "plan" | "branches";
+type InspectorTab = "live" | "flow" | "transcript" | "plan" | "branches";
 type PendingOperation = { type: "kill"; pid: number; command: string };
 
 const TAB_LABELS: Array<{ id: InspectorTab; label: string }> = [
   { id: "live", label: "Live" },
+  { id: "flow", label: "编排" },
   { id: "transcript", label: "Transcript" },
   { id: "plan", label: "Plan" },
   { id: "branches", label: "Branches" },
@@ -758,17 +763,21 @@ function PlanTab({ plan }: { plan: Plan }) {
 export function Inspector({
   topics,
   selectedTopic,
+  overviewGeneratedAt,
+  wide = false,
+  onToggleWide,
   onSelect,
   onRefresh,
   onCollapse,
-  onOpenFlow,
 }: {
   topics: TopicSummary[];
   selectedTopic: string | null;
+  overviewGeneratedAt?: string | null;
+  wide?: boolean;
+  onToggleWide?: () => void;
   onSelect: (name: string) => void;
   onRefresh: () => void;
   onCollapse: () => void;
-  onOpenFlow?: (name: string) => void;
 }) {
   const [tab, setTab] = useState<InspectorTab>("live");
   const activeTopic = useRef<string | null>(null);
@@ -778,8 +787,6 @@ export function Inspector({
   const notify = useToastStore((state) => state.notify);
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
   const togglePinnedTopic = useDashboardStore((state) => state.togglePinnedTopic);
-  const setView = useDashboardStore((state) => state.setView);
-  const setSelectedTopic = useDashboardStore((state) => state.setSelectedTopic);
   const { detail, loading, error, reload } = useTopicDetail(selectedTopic);
   const closeActions = useTopicCloseActions(() => {
     reload();
@@ -796,6 +803,19 @@ export function Inspector({
       (item) => item.parent === topic.name || names.has(item.name),
     );
   }, [topic, topics]);
+  const familySignature = useMemo(() => {
+    if (!topic) return overviewGeneratedAt ?? null;
+    const rootName = topic.parent || topic.name;
+    const parts: string[] = [];
+    for (const item of topics) {
+      if (item.name === rootName || item.parent === rootName) {
+        parts.push(
+          `${item.name}:${item.status}:${item.updatedAt ?? ""}:${item.turns}:${item.boardSummary?.posts ?? 0}:${item.boardSummary?.tasksDone ?? 0}`,
+        );
+      }
+    }
+    return parts.length > 0 ? parts.join("|") : (overviewGeneratedAt ?? null);
+  }, [overviewGeneratedAt, topic, topics]);
 
   useEffect(() => {
     if (!topic) {
@@ -905,23 +925,20 @@ export function Inspector({
             </div>
           </div>
           <div className="inspector-actions">
-            <Button
-              variant="ghost"
-              size="xs"
-              className="inspector-flow-action"
-              data-inspector-action="open-flow"
-              title="在编排流视图中查看"
-              onClick={() => {
-                if (onOpenFlow) onOpenFlow(topic.name);
-                else {
-                  setSelectedTopic(topic.name);
-                  setView("flow");
-                }
-              }}
-            >
-              <Workflow className="h-3 w-3" />
-              编排流
-            </Button>
+            {onToggleWide ? (
+              <IconButton
+                label={wide ? "还原检视器宽度" : "加宽检视器看编排"}
+                active={wide}
+                data-inspector-action="toggle-wide"
+                onClick={onToggleWide}
+              >
+                {wide ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </IconButton>
+            ) : null}
             <IconButton
               label={isPinned ? "取消置顶" : "置顶关注"}
               active={isPinned}
@@ -1021,6 +1038,7 @@ export function Inspector({
             key={item.id}
             type="button"
             role="tab"
+            data-inspector-tab={item.id}
             aria-selected={tab === item.id}
             className={cn("inspector-tab", tab === item.id && "is-active")}
             onClick={() => {
@@ -1031,6 +1049,11 @@ export function Inspector({
             {item.label}
             {item.id === "live" && detail?.rounds.length ? (
               <span className="tab-count font-mono tabular">{detail.rounds.length}</span>
+            ) : null}
+            {item.id === "flow" && (branches.length > 0 || topic.parent) ? (
+              <span className="tab-count font-mono tabular">
+                {branches.length > 0 ? branches.length + 1 : "↑"}
+              </span>
             ) : null}
             {item.id === "transcript" && detail?.turns.length ? (
               <span className="tab-count font-mono tabular">{detail.turns.length}</span>
@@ -1043,7 +1066,8 @@ export function Inspector({
       </nav>
 
       <div className="inspector-body scroll-stable">
-        {(detail?.boardEntries?.length || detail?.boardTasks?.length) ? (
+        {tab !== "flow" &&
+        (detail?.boardEntries?.length || detail?.boardTasks?.length) ? (
           <div className="mb-3">
             <BoardSection
               entries={detail.boardEntries ?? []}
@@ -1051,7 +1075,23 @@ export function Inspector({
             />
           </div>
         ) : null}
-        {loading && !detail ? (
+        {tab === "flow" ? (
+          <Suspense
+            fallback={
+              <div className="inspector-loading">
+                <LoaderCircle className="h-4 w-4 animate-spin" />
+                正在加载编排视图…
+              </div>
+            }
+          >
+            <FlowView
+              topics={topics}
+              selectedTopic={topic.name}
+              overviewGeneratedAt={familySignature}
+              onSelect={onSelect}
+            />
+          </Suspense>
+        ) : loading && !detail ? (
           <div className="inspector-loading">
             <LoaderCircle className="h-4 w-4 animate-spin" />
             正在读取话题详情…

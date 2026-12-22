@@ -324,15 +324,22 @@ test("branch records produce merged/unmerged states and overview stats", async (
   const { peerHome } = await fixture(t);
   const mainDir = path.join(peerHome, "topics", "main-topic");
   const openDir = path.join(peerHome, "topics", "main-topic.b1-open");
-  const doneDir = path.join(peerHome, "topics", "main-topic.b1-done");
+  const readonlyDir = path.join(peerHome, "topics", "main-topic.b2-readonly");
+  const doneDir = path.join(peerHome, "topics", "main-topic.b3-done");
   await write(path.join(mainDir, "meta"), "agent=codex\nsession=s0\ncwd=/work/main\n");
   await write(
     path.join(mainDir, "branches"),
-    "main-topic.b1-open\nmain-topic.b1-done\n",
+    "main-topic.b1-open\nmain-topic.b2-readonly\nmain-topic.b3-done\n",
   );
   await write(path.join(openDir, "meta"), "agent=qoder\nsession=s1\ncwd=/work/main\n");
   await write(path.join(openDir, "parent"), "main-topic\n");
-  await write(path.join(doneDir, "meta"), "agent=codex\nsession=s2\ncwd=/work/main\n");
+  await write(
+    path.join(openDir, "worktree"),
+    "path=/tmp/wt/b1-open\nbranch=peer/main-topic.b1-open\n",
+  );
+  await write(path.join(readonlyDir, "meta"), "agent=claude\nsession=s2\ncwd=/work/main\n");
+  await write(path.join(readonlyDir, "parent"), "main-topic\n");
+  await write(path.join(doneDir, "meta"), "agent=codex\nsession=s3\ncwd=/work/main\n");
   await write(path.join(doneDir, "parent"), "main-topic\n");
   await write(path.join(doneDir, "merged"), "2026-11-25 12:00:00 CST\n");
 
@@ -346,10 +353,12 @@ test("branch records produce merged/unmerged states and overview stats", async (
   assert.equal(byName["main-topic"].status, "idle");
   assert.deepEqual(byName["main-topic"].branches, [
     "main-topic.b1-open",
-    "main-topic.b1-done",
+    "main-topic.b2-readonly",
+    "main-topic.b3-done",
   ]);
   assert.equal(byName["main-topic.b1-open"].status, "unmerged");
-  assert.equal(byName["main-topic.b1-done"].status, "merged");
+  assert.equal(byName["main-topic.b2-readonly"].status, "idle");
+  assert.equal(byName["main-topic.b3-done"].status, "merged");
   assert.equal(overview.stats.unmergedBranches, 1);
 });
 
@@ -2000,4 +2009,43 @@ test("getOrchestration detects solo, fork, plan, spawn, discuss and async modes"
     (await store.getOrchestration("marker-topic")).mode,
     "discuss_async",
   );
+});
+
+test("watched PeerStore caches overview and orchestration snapshots and invalidates on updates", async (t) => {
+  const { peerHome } = await fixture(t);
+  const rootDir = path.join(peerHome, "topics", "cache-root");
+  await write(path.join(rootDir, "meta"), "agent=claude\nsession=s1\ncwd=/work/app\n");
+
+  const store = new PeerStore({
+    peerHome,
+    procInspector: inspectorFor(),
+    watch: true,
+    reconcileIntervalMs: 60_000,
+  });
+  t.after(() => store.close());
+
+  const snap1 = await store.getOverviewSnapshot();
+  assert.equal(snap1.payload.topics.length, 1);
+  assert.equal(snap1.revision, 1);
+  assert.ok(Buffer.isBuffer(snap1.jsonBuffer));
+  assert.ok(snap1.sseFrame.toString("utf8").includes("id: 1\nevent: overview\n"));
+
+  // Steady-state hit returns the exact same cached snapshot object & Buffer (0 syscalls)
+  const snap2 = await store.getOverviewSnapshot();
+  assert.strictEqual(snap2, snap1);
+
+  // Orchestration snapshot caches per revision and returns same Buffer
+  const orch1 = await store.getOrchestrationSnapshot("cache-root");
+  const orch2 = await store.getOrchestrationSnapshot("cache-root");
+  assert.strictEqual(orch2, orch1);
+
+  // Adding a new topic + invalidating increments revision and refreshes incrementally
+  const secondDir = path.join(peerHome, "topics", "cache-second");
+  await write(path.join(secondDir, "meta"), "agent=codex\nsession=s2\ncwd=/work/app\n");
+  store.invalidate();
+
+  const snap3 = await store.getOverviewSnapshot();
+  assert.equal(snap3.payload.topics.length, 2);
+  assert.equal(snap3.revision, 2);
+  assert.notStrictEqual(snap3, snap1);
 });

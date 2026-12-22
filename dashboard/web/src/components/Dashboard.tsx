@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Panel,
   PanelGroup,
@@ -13,16 +13,19 @@ import { useOverviewStream } from "../hooks/use-overview-stream";
 import { buildTopicUrl, getDeepLinkedTopic } from "../lib/deep-link";
 import { getAgentOptions, getRepoOptions } from "../lib/filters";
 import { useDashboardStore } from "../store/use-dashboard-store";
-import { GcDialog } from "./GcDialog";
 import { BoardView } from "./BoardView";
-import { FlowView } from "./FlowView";
 import { Inspector } from "./Inspector";
 import { ToastViewport } from "./ToastViewport";
 import { TopBar } from "./TopBar";
 import { TreeView } from "./TreeView";
 
+const GcDialog = lazy(() =>
+  import("./GcDialog").then((module) => ({ default: module.GcDialog })),
+);
+
 export function Dashboard() {
   const [gcOpen, setGcOpen] = useState(false);
+  const [inspectorWide, setInspectorWide] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const inspectorRef = useRef<ImperativePanelHandle>(null);
   const initialInspectorStateApplied = useRef(false);
@@ -37,7 +40,6 @@ export function Dashboard() {
   const setSelectedTopic = useDashboardStore((state) => state.setSelectedTopic);
   const setInspectorOpen = useDashboardStore((state) => state.setInspectorOpen);
   const setFilter = useDashboardStore((state) => state.setFilter);
-  const setView = useDashboardStore((state) => state.setView);
 
   const selectTopic = useCallback(
     (name: string, expandInspector = true) => {
@@ -54,20 +56,21 @@ export function Dashboard() {
     [setSelectedTopic],
   );
 
-  const openFlow = useCallback(
-    (name: string) => {
-      selectTopic(name);
-      setView("flow");
-    },
-    [selectTopic, setView],
-  );
-
   const toggleInspector = useCallback(() => {
     if (useDashboardStore.getState().inspectorOpen) {
       inspectorRef.current?.collapse();
     } else {
       inspectorRef.current?.expand();
     }
+  }, []);
+
+  const toggleInspectorWide = useCallback(() => {
+    setInspectorWide((current) => {
+      const next = !current;
+      inspectorRef.current?.expand();
+      inspectorRef.current?.resize(next ? 64 : 30);
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -185,22 +188,13 @@ export function Dashboard() {
           direction="horizontal"
           autoSaveId="peer-dashboard:inspector-layout"
         >
-          <Panel minSize={38} defaultSize={70} className="main-panel">
+          <Panel minSize={28} defaultSize={70} className="main-panel">
             {view === "board" ? (
               <BoardView
                 topics={topics}
                 latestEvents={latestEvents}
                 onSelect={selectTopic}
                 onRefresh={() => void refresh()}
-                onOpenFlow={openFlow}
-              />
-            ) : view === "flow" ? (
-              <FlowView
-                topics={topics}
-                filters={filters}
-                selectedTopic={selectedTopic}
-                overviewGeneratedAt={overview?.generatedAt}
-                onSelect={selectTopic}
               />
             ) : (
               <TreeView topics={topics} onSelect={selectTopic} />
@@ -212,7 +206,7 @@ export function Dashboard() {
             collapsible
             collapsedSize={0}
             minSize={24}
-            maxSize={48}
+            maxSize={72}
             defaultSize={30}
             onCollapse={() => setInspectorOpen(false)}
             onExpand={() => setInspectorOpen(true)}
@@ -221,20 +215,26 @@ export function Dashboard() {
             <Inspector
               topics={topics}
               selectedTopic={selectedTopic}
+              overviewGeneratedAt={overview?.generatedAt}
+              wide={inspectorWide}
+              onToggleWide={toggleInspectorWide}
               onSelect={selectTopic}
               onRefresh={() => void refresh()}
               onCollapse={toggleInspector}
-              onOpenFlow={openFlow}
             />
           </Panel>
         </PanelGroup>
       </motion.div>
 
-      <GcDialog
-        open={gcOpen}
-        onClose={() => setGcOpen(false)}
-        onExecuted={() => void refresh()}
-      />
+      {gcOpen ? (
+        <Suspense fallback={null}>
+          <GcDialog
+            open={gcOpen}
+            onClose={() => setGcOpen(false)}
+            onExecuted={() => void refresh()}
+          />
+        </Suspense>
+      ) : null}
       <ToastViewport />
     </div>
   );

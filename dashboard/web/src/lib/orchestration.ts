@@ -131,9 +131,11 @@ function inferMode({
   tasksTotal: number;
 }): OrchestrationMode {
   const branchCount = branchTopics.length;
-  if (hasBoard || posts > 0 || tasksTotal > 0) {
-    return branchCount >= 4 ? "discuss_async" : "discuss";
+  if (tasksTotal > 0) return "discuss_async";
+  if (hasBoard || posts > 0 || root.name.startsWith("discuss-")) {
+    return "discuss";
   }
+  if (root.name.startsWith("spawn-")) return "spawn";
   if (root.hasPlan) return "plan";
   if (branchCount === 0) return "solo";
   if (

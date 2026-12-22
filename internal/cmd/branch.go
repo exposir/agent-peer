@@ -917,6 +917,7 @@ func (a *App) cmdMerge(args []string) int {
 		return crc
 	}
 
+	landedSet := make(map[string]bool)
 	if land {
 		for _, lb := range branches {
 			if rc := a.brPrecheckLand(lb); rc != 0 {
@@ -927,19 +928,20 @@ func (a *App) cmdMerge(args []string) int {
 		for _, lb := range branches {
 			if err := gitwt.LandOne(a.topicDir(lb)); err == nil {
 				landedOK = append(landedOK, lb)
+				landedSet[lb] = true
 				continue
 			} else {
 				fmt.Fprintf(a.Stderr, "peer: %s\n", err.Error())
-				if strings.Contains(err.Error(), "合入主仓库会冲突") {
-					if len(landedOK) > 0 {
-						ts := brNow()
-						for _, ldone := range landedOK {
-							lddir := a.topicDir(ldone)
-							_ = os.WriteFile(filepath.Join(lddir, "merged"), []byte(ts+"\n"), 0o644)
-							_ = store.StateWrite(lddir, "merged", 0, "", fmt.Sprintf("已合入主仓（同批后续分支 %s 合入失败）", lb))
-							brBoardAppend(a, brRootTopicOf(a, ldone), "merge-land", ldone, "merge",
-								fmt.Sprintf("已合入主仓（同批后续分支 %s 冲突中止）", lb))
-						}
+				if len(landedOK) > 0 {
+					ts := brNow()
+					for _, ldone := range landedOK {
+						lddir := a.topicDir(ldone)
+						_ = os.WriteFile(filepath.Join(lddir, "merged"), []byte(ts+"\n"), 0o644)
+						_ = store.StateWrite(lddir, "merged", 0, "", fmt.Sprintf("已合入主仓（同批后续分支 %s 合入失败）", lb))
+						brBoardAppend(a, brRootTopicOf(a, ldone), "merge-land", ldone, "merge",
+							fmt.Sprintf("已合入主仓（同批后续分支 %s 冲突中止）", lb))
+					}
+					if strings.Contains(err.Error(), "合入主仓库会冲突") {
 						fmt.Fprintf(a.Stderr, "peer: 多分支 --land 在 %s 处失败；此前已合入主仓的分支（%s）已补记 merged，%s 保留原 worktree 供解决冲突\n",
 							lb, strings.Join(landedOK, " "), lb)
 					}
@@ -947,6 +949,23 @@ func (a *App) cmdMerge(args []string) int {
 				return 1
 			}
 		}
+		// Immediately stamp merged on all landed branches so even if a later archive/ask step fails,
+		// git-landed branches are never left stuck as unmerged.
+		stampLanded := func() {
+			ts := brNow()
+			for _, lb := range landedOK {
+				lbdir := a.topicDir(lb)
+				if !brFileExists(filepath.Join(lbdir, "merged")) {
+					_ = os.WriteFile(filepath.Join(lbdir, "merged"), []byte(ts+"\n"), 0o644)
+				}
+				_ = store.StateWrite(lbdir, "merged", 0, "", "已合入主仓")
+			}
+		}
+		defer func() {
+			if len(landedOK) > 0 {
+				stampLanded()
+			}
+		}()
 	}
 
 	// Single branch, non --digest, non --no-ask: keep the legacy single-branch merge message.
@@ -1042,22 +1061,36 @@ func (a *App) cmdMerge(args []string) int {
 					batchBody += fmt.Sprintf("\n### %s（%s，%d 轮）\n任务：%s\n\n结论：\n%s\n", b, ag, store.Turns(bdir), task, ans)
 				}
 			} else {
-				if !digest {
+				if !digest && !landedSet[b] {
 					return brFail(a, "分支 %s 没有正常回答，没有可合并的结果", b)
+				}
+				if landedSet[b] {
+					hasValid++
 				}
 				if summaryList != "" {
 					summaryList += ", "
 				}
-				summaryList += fmt.Sprintf("%s(%s:未产出)", b, ag)
+				if landedSet[b] {
+					summaryList += fmt.Sprintf("%s(%s:代码已合入)", b, ag)
+				} else {
+					summaryList += fmt.Sprintf("%s(%s:未产出)", b, ag)
+				}
 			}
 		} else {
-			if !digest {
+			if !digest && !landedSet[b] {
 				return brFail(a, "分支 %s 还没跑成，没有可合并的结果", b)
+			}
+			if landedSet[b] {
+				hasValid++
 			}
 			if summaryList != "" {
 				summaryList += ", "
 			}
-			summaryList += fmt.Sprintf("%s(未建成会话)", b)
+			if landedSet[b] {
+				summaryList += fmt.Sprintf("%s(代码已合入)", b)
+			} else {
+				summaryList += fmt.Sprintf("%s(未建成会话)", b)
+			}
 		}
 	}
 	if hasValid == 0 {

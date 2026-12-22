@@ -17,9 +17,9 @@ export const STATUS_META: Record<
   stalled: { label: "卡住", tone: "amber" },
   running: { label: "运行中", tone: "green" },
   failed: { label: "失败", tone: "red" },
-  merged: { label: "已合并", tone: "green" },
-  unmerged: { label: "未合并", tone: "blue" },
-  idle: { label: "空闲", tone: "neutral" },
+  merged: { label: "已合入", tone: "green" },
+  unmerged: { label: "待合入代码", tone: "blue" },
+  idle: { label: "已完成", tone: "neutral" },
 };
 
 export function statusLabel(status: TopicStatus) {

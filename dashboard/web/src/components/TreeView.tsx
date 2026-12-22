@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -6,99 +6,115 @@ import {
   Network,
 } from "lucide-react";
 
-import { filterTopicTree, buildTopicTree, countTreeNodes, type TopicTreeNode } from "../lib/tree";
-import { displayValue, formatRelativeTime, statusLabel, statusTone } from "../lib/format";
+import { useVirtualWindow } from "../hooks/use-virtual-window";
+import {
+  filterTopicTree,
+  buildTopicTree,
+  countTreeNodes,
+  type TopicTreeNode,
+} from "../lib/tree";
+import {
+  displayValue,
+  formatRelativeTime,
+  statusLabel,
+  statusTone,
+} from "../lib/format";
 import { cn } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import type { TopicSummary } from "../types";
 import { Badge, EmptyState } from "./ui/primitives";
 
-function TreeRow({
+interface FlatTreeRow {
+  node: TopicTreeNode;
+  depth: number;
+}
+
+function flattenVisibleTree(
+  nodes: TopicTreeNode[],
+  collapsed: Set<string>,
+  depth = 0,
+  out: FlatTreeRow[] = [],
+) {
+  for (const node of nodes) {
+    out.push({ node, depth });
+    if (node.children.length > 0 && !collapsed.has(node.name)) {
+      flattenVisibleTree(node.children, collapsed, depth + 1, out);
+    }
+  }
+  return out;
+}
+
+const TreeRow = memo(function TreeRow({
   node,
   depth,
-  collapsed,
+  isCollapsed,
   onToggle,
-  selectedTopic,
+  selected,
   onSelect,
 }: {
   node: TopicTreeNode;
   depth: number;
-  collapsed: Set<string>;
+  isCollapsed: boolean;
   onToggle: (name: string) => void;
-  selectedTopic: string | null;
+  selected: boolean;
   onSelect: (name: string) => void;
 }) {
   const hasChildren = node.children.length > 0;
-  const isCollapsed = collapsed.has(node.name);
   return (
-    <>
-      <div
-        className={cn(
-          "tree-row",
-          selectedTopic === node.name && "is-selected",
-          `tone-${statusTone(node.status)}`,
-        )}
-        style={{ paddingLeft: `${10 + depth * 18}px` }}
-        onClick={() => onSelect(node.name)}
+    <div
+      className={cn(
+        "tree-row",
+        selected && "is-selected",
+        `tone-${statusTone(node.status)}`,
+      )}
+      style={{ paddingLeft: `${10 + depth * 18}px` }}
+      onClick={() => onSelect(node.name)}
+    >
+      <button
+        type="button"
+        className="tree-twisty"
+        aria-label={isCollapsed ? "展开分支" : "折叠分支"}
+        disabled={!hasChildren}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (hasChildren) onToggle(node.name);
+        }}
       >
-        <button
-          type="button"
-          className="tree-twisty"
-          aria-label={isCollapsed ? "展开分支" : "折叠分支"}
-          disabled={!hasChildren}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (hasChildren) onToggle(node.name);
-          }}
-        >
-          {hasChildren ? (
-            isCollapsed ? (
-              <ChevronRight className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5" />
-            )
+        {hasChildren ? (
+          isCollapsed ? (
+            <ChevronRight className="h-3.5 w-3.5" />
           ) : (
-            <span className="h-1 w-1 rounded-full bg-[var(--border-strong)]" />
-          )}
-        </button>
-        <span className="tree-icon">
-          {hasChildren ? (
-            <GitBranch className="h-3.5 w-3.5" />
-          ) : (
-            <Network className="h-3.5 w-3.5" />
-          )}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="tree-topic-name">{node.name}</div>
-          <div className="tree-topic-sub">
-            <span>{displayValue(node.agent, "agent?")}</span>
-            <span>/</span>
-            <span>{displayValue(node.repoName, "repo?")}</span>
-            {hasChildren && <span>· {node.children.length} branches</span>}
-          </div>
+            <ChevronDown className="h-3.5 w-3.5" />
+          )
+        ) : (
+          <span className="h-1 w-1 rounded-full bg-[var(--border-strong)]" />
+        )}
+      </button>
+      <span className="tree-icon">
+        {hasChildren ? (
+          <GitBranch className="h-3.5 w-3.5" />
+        ) : (
+          <Network className="h-3.5 w-3.5" />
+        )}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="tree-topic-name">{node.name}</div>
+        <div className="tree-topic-sub">
+          <span>{displayValue(node.agent, "agent?")}</span>
+          <span>/</span>
+          <span>{displayValue(node.repoName, "repo?")}</span>
+          {hasChildren && <span>· {node.children.length} branches</span>}
         </div>
-        <Badge tone={statusTone(node.status)} mono>
-          {statusLabel(node.status)}
-        </Badge>
-        <span className="tree-updated font-mono tabular">
-          {formatRelativeTime(node.updatedAt)}
-        </span>
       </div>
-      {!isCollapsed &&
-        node.children.map((child) => (
-          <TreeRow
-            key={child.name}
-            node={child}
-            depth={depth + 1}
-            collapsed={collapsed}
-            onToggle={onToggle}
-            selectedTopic={selectedTopic}
-            onSelect={onSelect}
-          />
-        ))}
-    </>
+      <Badge tone={statusTone(node.status)} mono>
+        {statusLabel(node.status)}
+      </Badge>
+      <span className="tree-updated font-mono tabular">
+        {formatRelativeTime(node.updatedAt)}
+      </span>
+    </div>
   );
-}
+});
 
 export function TreeView({
   topics,
@@ -114,19 +130,41 @@ export function TreeView({
     () => filterTopicTree(buildTopicTree(topics), filters),
     [filters, topics],
   );
-  const count = countTreeNodes(forest);
+  const count = useMemo(() => countTreeNodes(forest), [forest]);
+  const flatRows = useMemo(
+    () => flattenVisibleTree(forest, collapsed),
+    [forest, collapsed],
+  );
 
-  function toggle(name: string) {
+  const virtual = useVirtualWindow({
+    count: flatRows.length,
+    estimateHeight: 54,
+    overscan: 8,
+    threshold: 36,
+  });
+  const visibleRows = useMemo(
+    () =>
+      virtual.virtualized
+        ? flatRows.slice(virtual.start, virtual.end)
+        : flatRows,
+    [flatRows, virtual.end, virtual.start, virtual.virtualized],
+  );
+
+  const toggle = useCallback((name: string) => {
     setCollapsed((current) => {
       const next = new Set(current);
       if (next.has(name)) next.delete(name);
       else next.add(name);
       return next;
     });
-  }
+  }, []);
 
   return (
-    <div className="tree-view scroll-stable" data-peer-board>
+    <div
+      ref={virtual.containerRef}
+      className="tree-view scroll-stable"
+      data-peer-board
+    >
       <header className="tree-header">
         <div>
           <span className="tree-title">Topic hierarchy</span>
@@ -136,16 +174,26 @@ export function TreeView({
           {count} visible
         </span>
       </header>
-      {forest.length ? (
-        <div className="tree-list">
-          {forest.map((node) => (
+      {flatRows.length ? (
+        <div
+          className="tree-list"
+          style={
+            virtual.virtualized
+              ? {
+                  paddingTop: `${virtual.topPad}px`,
+                  paddingBottom: `${virtual.bottomPad}px`,
+                }
+              : undefined
+          }
+        >
+          {visibleRows.map(({ node, depth }) => (
             <TreeRow
               key={node.name}
               node={node}
-              depth={0}
-              collapsed={collapsed}
+              depth={depth}
+              isCollapsed={collapsed.has(node.name)}
               onToggle={toggle}
-              selectedTopic={selectedTopic}
+              selected={selectedTopic === node.name}
               onSelect={onSelect}
             />
           ))}

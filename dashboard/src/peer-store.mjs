@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import fsSync, { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -773,6 +773,157 @@ export class PeerStore {
     this.procInspector = normalizeProcInspector(options.procInspector);
     this.maxParallel =
       integerOrNull(options.maxParallel ?? process.env.PEER_MAX_PARALLEL) || 10;
+    this.reconcileIntervalMs =
+      integerOrNull(options.reconcileIntervalMs) || 15_000;
+
+    // Event-driven incremental index & zero-copy snapshot cache
+    this._watching = false;
+    this._watchers = [];
+    this._changeListeners = new Set();
+    this._notifyTimer = null;
+    this._topicSummaries = new Map();
+    this._activeTopics = new Set();
+    this._dirtyTopics = new Set();
+    this._topicsDirDirty = true;
+    this._metaDirty = true;
+    this._cachedConfig = null;
+    this._cachedScopes = null;
+    this._cachedLocks = null;
+    this._lastContentBody = null;
+    this._overviewSnapshot = null;
+    this._overviewInFlight = null;
+    this._lastReconcileMs = 0;
+    this._lastActiveRefreshMs = 0;
+    this._revision = 0;
+    this._orchCache = new Map();
+    if (options.watch) {
+      this.startWatch();
+    }
+  }
+
+  onChange(listener) {
+    if (typeof listener !== "function") return () => {};
+    this._changeListeners.add(listener);
+    return () => {
+      this._changeListeners.delete(listener);
+    };
+  }
+
+  _scheduleNotify() {
+    if (this._changeListeners.size === 0 || this._notifyTimer) return;
+    this._notifyTimer = setTimeout(() => {
+      this._notifyTimer = null;
+      for (const listener of [...this._changeListeners]) {
+        try {
+          listener();
+        } catch {
+          // ignore listener errors
+        }
+      }
+    }, 80);
+    this._notifyTimer.unref?.();
+  }
+
+  invalidate(topic = null) {
+    if (topic && validTopicName(topic)) {
+      this._dirtyTopics.add(topic);
+    } else {
+      this._topicsDirDirty = true;
+      this._metaDirty = true;
+    }
+    this._orchCache.clear();
+    this._scheduleNotify();
+  }
+
+  startWatch() {
+    if (this._watching) return true;
+    this._watching = true;
+    this._topicsDirDirty = true;
+    this._metaDirty = true;
+
+    const handleEvent = (eventType, filename) => {
+      const rel = String(filename || "").replace(/\\/g, "/");
+      if (!rel) {
+        this._topicsDirDirty = true;
+        this._metaDirty = true;
+        this._orchCache.clear();
+        this._scheduleNotify();
+        return;
+      }
+      if (rel === "topics" || rel.startsWith("topics/")) {
+        const rest = rel.slice("topics/".length);
+        const firstSep = rest.indexOf("/");
+        const topic = firstSep >= 0 ? rest.slice(0, firstSep) : rest;
+        if (topic && validTopicName(topic)) {
+          this._dirtyTopics.add(topic);
+          for (const [key, cached] of this._orchCache.entries()) {
+            if (key === topic || cached.memberNames.includes(topic)) {
+              this._orchCache.delete(key);
+            }
+          }
+          if (firstSep < 0 || eventType === "rename") {
+            this._topicsDirDirty = true;
+          }
+        } else {
+          this._topicsDirDirty = true;
+        }
+      } else {
+        this._metaDirty = true;
+      }
+      this._scheduleNotify();
+    };
+
+    try {
+      if (existsSync(this.peerHome)) {
+        const watcher = fsSync.watch(
+          this.peerHome,
+          { recursive: true, persistent: false },
+          handleEvent,
+        );
+        watcher.on("error", () => {
+          this._topicsDirDirty = true;
+          this._metaDirty = true;
+        });
+        this._watchers.push(watcher);
+      }
+    } catch {
+      try {
+        const topicsRoot = path.join(this.peerHome, "topics");
+        if (existsSync(topicsRoot)) {
+          const watcher = fsSync.watch(
+            topicsRoot,
+            { persistent: false },
+            (eventType, filename) =>
+              handleEvent(eventType, filename ? `topics/${filename}` : "topics"),
+          );
+          watcher.on("error", () => {
+            this._topicsDirDirty = true;
+          });
+          this._watchers.push(watcher);
+        }
+      } catch {
+        // Ignore watch setup failure; periodic reconcile handles updates
+      }
+    }
+    return true;
+  }
+
+  close() {
+    this._watching = false;
+    if (this._notifyTimer) {
+      clearTimeout(this._notifyTimer);
+      this._notifyTimer = null;
+    }
+    for (const watcher of this._watchers) {
+      try {
+        watcher.close();
+      } catch {
+        // ignore close error
+      }
+    }
+    this._watchers = [];
+    this._changeListeners.clear();
+    this._orchCache.clear();
   }
 
   nowMs() {
@@ -1032,13 +1183,14 @@ export class PeerStore {
         (hasError || !hasAnswer || (latestAnswerStat?.isFile() && latestAnswerStat.size === 0)),
     );
 
+    const hasPendingWorktree = Boolean(worktreePath || worktreeBranch);
     let status = "idle";
     if (deadlock) status = "deadlock";
     else if (running?.stalled) status = "stalled";
     else if (running) status = "running";
     else if (failed) status = "failed";
-    else if (parent && merged) status = "merged";
-    else if (parent && !merged) status = "unmerged";
+    else if (parent && mergedAt) status = "merged";
+    else if (parent && !closedAt && hasPendingWorktree) status = "unmerged";
 
     const timestampCandidates = [
       dirStat.mtimeMs,
@@ -1069,6 +1221,15 @@ export class PeerStore {
       ...timestampCandidates.filter((value) => Number.isFinite(value)),
     );
 
+    const overviewGoal =
+      !options.details && goal && goal.length > 240
+        ? compactPreview(goal, 240)
+        : goal;
+    const overviewSummary =
+      !options.details && stateSummary && stateSummary.length > 240
+        ? compactPreview(stateSummary, 240)
+        : stateSummary;
+
     const summary = {
       name: topic,
       metaMissing,
@@ -1095,8 +1256,8 @@ export class PeerStore {
       worktreeBranch,
       worktreePath,
       peerState,
-      goal,
-      summary: stateSummary,
+      goal: overviewGoal,
+      summary: overviewSummary,
       usage,
     };
 
@@ -1151,57 +1312,242 @@ export class PeerStore {
     return record;
   }
 
-  async getOverview() {
+  _buildOverviewSnapshot(topics, config, locks, scopes) {
+    topics.sort((left, right) => {
+      const byTime =
+        new Date(right.updatedAt || 0) - new Date(left.updatedAt || 0);
+      return byTime || left.name.localeCompare(right.name);
+    });
+
+    let runningAndStalled = 0;
+    let runningCount = 0;
+    let stalledCount = 0;
+    let deadlocksCount = 0;
+    let unmergedCount = 0;
+    let quotaFallbacks = 0;
+    const byAgent = {};
+    this._activeTopics.clear();
+
+    for (const topic of topics) {
+      if (topic.status === "running") {
+        runningCount += 1;
+        runningAndStalled += 1;
+        this._activeTopics.add(topic.name);
+      } else if (topic.status === "stalled") {
+        stalledCount += 1;
+        runningAndStalled += 1;
+        this._activeTopics.add(topic.name);
+      } else if (topic.status === "deadlock") {
+        deadlocksCount += 1;
+        this._activeTopics.add(topic.name);
+      } else if (topic.status === "unmerged") {
+        unmergedCount += 1;
+      }
+      quotaFallbacks += topic.quotaFallbackCount || 0;
+      if (topic.agent) {
+        byAgent[topic.agent] = (byAgent[topic.agent] || 0) + 1;
+      }
+    }
+
+    const core = {
+      peerHome: this.peerHome,
+      concurrency: {
+        running: runningAndStalled,
+        limit: this.maxParallel,
+      },
+      config,
+      stats: {
+        totalTopics: topics.length,
+        running: runningCount,
+        stalled: stalledCount,
+        deadlocks: deadlocksCount,
+        unmergedBranches: unmergedCount,
+        quotaFallbacks,
+        byAgent,
+        usage: aggregateUsage(topics),
+      },
+      locks,
+      scopes,
+      topics,
+    };
+
+    const contentBody = JSON.stringify(core);
+    if (
+      this._overviewSnapshot &&
+      this._lastContentBody === contentBody
+    ) {
+      return this._overviewSnapshot;
+    }
+
+    this._revision += 1;
+    this._lastContentBody = contentBody;
+    const payload = {
+      generatedAt: this.nowIso(),
+      ...core,
+    };
+    const jsonBuffer = Buffer.from(JSON.stringify(payload));
+    const sseFrame = Buffer.concat([
+      Buffer.from(`id: ${this._revision}\nevent: overview\ndata: `),
+      jsonBuffer,
+      Buffer.from("\n\n"),
+    ]);
+    this._overviewSnapshot = {
+      revision: this._revision,
+      payload,
+      jsonBuffer,
+      sseFrame,
+    };
+    return this._overviewSnapshot;
+  }
+
+  async _computeOverviewSnapshot() {
     const topicsRoot = path.join(this.peerHome, "topics");
+    const wallNowMs = Date.now();
+
+    // Fast path when watching & warm: O(1) zero-syscall hit!
+    if (this._watching && this._overviewSnapshot) {
+      const reconcileDue =
+        wallNowMs - this._lastReconcileMs >= this.reconcileIntervalMs;
+      const hasLiveState =
+        this._activeTopics.size > 0 ||
+        Boolean(this._cachedLocks && this._cachedLocks.length > 0);
+      const activeRefreshDue =
+        hasLiveState && wallNowMs - this._lastActiveRefreshMs >= 1000;
+      if (
+        !reconcileDue &&
+        !activeRefreshDue &&
+        !this._topicsDirDirty &&
+        !this._metaDirty &&
+        this._dirtyTopics.size === 0
+      ) {
+        return this._overviewSnapshot;
+      }
+
+      const toRefresh = new Set(this._dirtyTopics);
+      this._dirtyTopics.clear();
+      if (activeRefreshDue || reconcileDue) {
+        this._lastActiveRefreshMs = wallNowMs;
+        for (const activeName of this._activeTopics) {
+          toRefresh.add(activeName);
+        }
+      }
+
+      if (this._topicsDirDirty || reconcileDue) {
+        this._topicsDirDirty = false;
+        this._lastReconcileMs = wallNowMs;
+        const entries = await readdirOrEmpty(topicsRoot);
+        const onDisk = new Set(
+          entries
+            .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
+            .map((entry) => entry.name),
+        );
+        for (const cachedName of [...this._topicSummaries.keys()]) {
+          if (!onDisk.has(cachedName)) {
+            this._topicSummaries.delete(cachedName);
+            toRefresh.delete(cachedName);
+          }
+        }
+        for (const diskName of onDisk) {
+          if (!this._topicSummaries.has(diskName)) {
+            toRefresh.add(diskName);
+          }
+        }
+      }
+
+      if (toRefresh.size > 0) {
+        await Promise.all(
+          [...toRefresh].map(async (name) => {
+            try {
+              const record = await this._collectTopic(name);
+              this._topicSummaries.set(name, record.summary);
+            } catch (error) {
+              if (error?.code === "TOPIC_NOT_FOUND") {
+                this._topicSummaries.delete(name);
+              } else {
+                throw error;
+              }
+            }
+          }),
+        );
+      }
+
+      const needMeta =
+        this._metaDirty ||
+        reconcileDue ||
+        this._cachedConfig === null ||
+        this._cachedScopes === null ||
+        this._cachedLocks === null;
+      const needLocks =
+        needMeta ||
+        ((activeRefreshDue || reconcileDue) &&
+          this._cachedLocks &&
+          this._cachedLocks.length > 0);
+      if (needMeta) {
+        this._metaDirty = false;
+        const [config, locks, scopes] = await Promise.all([
+          this.getConfig(),
+          this.getResourceLocks(),
+          this.getScopes(),
+        ]);
+        this._cachedConfig = config;
+        this._cachedLocks = locks;
+        this._cachedScopes = scopes;
+      } else if (needLocks) {
+        this._cachedLocks = await this.getResourceLocks();
+      }
+
+      return this._buildOverviewSnapshot(
+        [...this._topicSummaries.values()],
+        this._cachedConfig,
+        this._cachedLocks,
+        this._cachedScopes,
+      );
+    }
+
+    // Cold start or unwatched mode: full scan
     const entries = await readdirOrEmpty(topicsRoot);
     const topicNames = entries
       .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
       .map((entry) => entry.name);
-    const records = await Promise.all(
-      topicNames.map((name) => this._collectTopic(name)),
-    );
-    records.sort((left, right) => {
-      const byTime =
-        new Date(right.summary.updatedAt || 0) - new Date(left.summary.updatedAt || 0);
-      return byTime || left.summary.name.localeCompare(right.summary.name);
-    });
+    const [records, config, locks, scopes] = await Promise.all([
+      Promise.all(topicNames.map((name) => this._collectTopic(name))),
+      this.getConfig(),
+      this.getResourceLocks(),
+      this.getScopes(),
+    ]);
 
-    const topics = records.map((record) => record.summary);
-    const runningCount = topics.filter((topic) =>
-      ["running", "stalled"].includes(topic.status),
-    ).length;
-    const byAgent = {};
-    for (const topic of topics) {
-      if (!topic.agent) continue;
-      byAgent[topic.agent] = (byAgent[topic.agent] || 0) + 1;
+    this._topicSummaries.clear();
+    for (const record of records) {
+      this._topicSummaries.set(record.summary.name, record.summary);
     }
+    this._cachedConfig = config;
+    this._cachedLocks = locks;
+    this._cachedScopes = scopes;
+    this._topicsDirDirty = false;
+    this._metaDirty = false;
+    this._dirtyTopics.clear();
+    this._lastReconcileMs = wallNowMs;
+    this._lastActiveRefreshMs = wallNowMs;
 
-    return {
-      generatedAt: this.nowIso(),
-      peerHome: this.peerHome,
-      concurrency: {
-        running: runningCount,
-        limit: this.maxParallel,
-      },
-      config: await this.getConfig(),
-      stats: {
-        totalTopics: topics.length,
-        running: topics.filter((topic) => topic.status === "running").length,
-        stalled: topics.filter((topic) => topic.status === "stalled").length,
-        deadlocks: topics.filter((topic) => topic.status === "deadlock").length,
-        unmergedBranches: topics.filter((topic) => topic.parent && !topic.merged)
-          .length,
-        quotaFallbacks: topics.reduce(
-          (sum, topic) => sum + topic.quotaFallbackCount,
-          0,
-        ),
-        byAgent,
-        usage: aggregateUsage(topics),
-      },
-      locks: await this.getResourceLocks(),
-      scopes: await this.getScopes(),
-      topics,
-    };
+    return this._buildOverviewSnapshot(
+      records.map((record) => record.summary),
+      config,
+      locks,
+      scopes,
+    );
+  }
+
+  async getOverviewSnapshot() {
+    if (this._overviewInFlight) return this._overviewInFlight;
+    this._overviewInFlight = this._computeOverviewSnapshot().finally(() => {
+      this._overviewInFlight = null;
+    });
+    return this._overviewInFlight;
+  }
+
+  async getOverview() {
+    const snapshot = await this.getOverviewSnapshot();
+    return snapshot.payload;
   }
 
   async getTopic(topic) {
@@ -1310,7 +1656,12 @@ export class PeerStore {
           statOrNull(`${base}.err`),
           statOrNull(`${base}.quota`),
         ]);
-        const mtimeMs = logStat?.mtimeMs ?? answerStat?.mtimeMs ?? null;
+        const endCandidates = [
+          logStat?.mtimeMs,
+          answerStat?.mtimeMs,
+          errStat?.mtimeMs,
+        ].filter(Number.isFinite);
+        const mtimeMs = endCandidates.length ? Math.max(...endCandidates) : null;
         let startMs = null;
         let endMs = null;
         if (Number.isFinite(mtimeMs)) {
@@ -1423,7 +1774,7 @@ export class PeerStore {
             estimated: true,
           });
         }
-      } else {
+      } else if (summary.session !== "anchor") {
         const updatedMs = parseTimestampMs(summary.updatedAt);
         if (updatedMs !== null) {
           spans.push({
@@ -1660,7 +2011,13 @@ export class PeerStore {
       durationMs: Math.max(0, timeEndMs - timeStartMs),
     };
 
-    const markerText = [goal, summaryText, ...board.posts.map((post) => post.text)]
+    const markerText = [
+      goal,
+      summaryText,
+      ...board.posts
+        .filter((post) => post.kind === "contract")
+        .map((post) => post.text),
+    ]
       .filter(Boolean)
       .join("\n");
     const hasAsyncMarker =
@@ -2032,6 +2389,39 @@ export class PeerStore {
       plan,
       artifacts,
     };
+  }
+
+  async getOrchestrationSnapshot(topic) {
+    assertTopicName(topic);
+    if (
+      this._watching &&
+      this._overviewSnapshot &&
+      this._orchCache.has(topic)
+    ) {
+      const cached = this._orchCache.get(topic);
+      const memberTouched = cached.memberNames.some(
+        (name) => this._dirtyTopics.has(name) || this._activeTopics.has(name),
+      );
+      if (!memberTouched) {
+        return cached;
+      }
+    }
+    const payload = await this.getOrchestration(topic);
+    const jsonBuffer = Buffer.from(JSON.stringify(payload));
+    const entry = {
+      revision: this._revision,
+      memberNames: payload.nodes.map((node) => node.name),
+      payload,
+      jsonBuffer,
+    };
+    if (this._watching) {
+      if (this._orchCache.size >= 24) {
+        const oldestKey = this._orchCache.keys().next().value;
+        this._orchCache.delete(oldestKey);
+      }
+      this._orchCache.set(topic, entry);
+    }
+    return entry;
   }
 
   async latestLogFile(topic) {

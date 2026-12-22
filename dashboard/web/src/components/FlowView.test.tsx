@@ -3,7 +3,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { EMPTY_FILTERS } from "../lib/filters";
 import { makeTopic } from "../test/fixtures";
 import type { OrchestrationPayload } from "../types";
 import { FlowView } from "./FlowView";
@@ -320,7 +319,6 @@ describe("FlowView", () => {
     const { container } = render(
       <FlowView
         topics={topics}
-        filters={EMPTY_FILTERS}
         selectedTopic="discuss-root"
         overviewGeneratedAt="2026-12-22T14:45:00+08:00"
         onSelect={onSelect}
@@ -328,6 +326,7 @@ describe("FlowView", () => {
     );
 
     expect(container.querySelector("[data-flow-view]")).toBeTruthy();
+    expect(container.querySelector(".flow-sidebar")).toBeNull();
     expect(container.querySelector("[data-flow-board]")).toBeTruthy();
     expect(screen.getByText("实现 SQLite 黑板读取")).toBeVisible();
     expect(screen.getByText("实现前端编排流组件")).toBeVisible();
@@ -341,13 +340,5 @@ describe("FlowView", () => {
     expect(spanBtn).toBeTruthy();
     await user.click(spanBtn);
     expect(onSelect).toHaveBeenCalledWith("discuss-root.b1-fast");
-
-    // Toggle sidebar filter from multi-only to all so solo topic appears
-    const allRunsBtn = container.querySelector(
-      '[data-flow-run-filter="all"]',
-    ) as HTMLButtonElement;
-    expect(allRunsBtn).toBeTruthy();
-    await user.click(allRunsBtn);
-    expect(screen.getByText("solo-topic")).toBeVisible();
   });
 });

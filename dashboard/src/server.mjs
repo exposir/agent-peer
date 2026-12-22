@@ -47,9 +47,8 @@ function applySecurityHeaders(res) {
   res.setHeader("Cache-Control", "no-store");
 }
 
-function sendJson(res, statusCode, value, extraHeaders = {}) {
+function sendJsonBuffer(res, statusCode, body, extraHeaders = {}) {
   if (res.writableEnded) return;
-  const body = Buffer.from(JSON.stringify(value));
   applySecurityHeaders(res);
   for (const [name, headerValue] of Object.entries(extraHeaders)) {
     res.setHeader(name, headerValue);
@@ -58,6 +57,11 @@ function sendJson(res, statusCode, value, extraHeaders = {}) {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Content-Length", body.length);
   res.end(body);
+}
+
+function sendJson(res, statusCode, value, extraHeaders = {}) {
+  if (res.writableEnded) return;
+  sendJsonBuffer(res, statusCode, Buffer.from(JSON.stringify(value)), extraHeaders);
 }
 
 function sendText(res, statusCode, value, contentType = "text/plain; charset=utf-8") {
@@ -188,6 +192,10 @@ function beginSse(req, res) {
       frame += `data: ${JSON.stringify(data)}\n\n`;
       return res.write(frame);
     },
+    sendFrame(frameBuffer) {
+      if (closed || res.writableEnded) return false;
+      return res.write(frameBuffer);
+    },
     ping() {
       if (closed || res.writableEnded) return false;
       return res.write(": ping\n\n");
@@ -215,29 +223,42 @@ function safeTimer(callback, milliseconds, sse) {
 async function serveOverviewStream(req, res, store, options) {
   const sse = beginSse(req, res);
   let busy = false;
-  let lastPayload = "";
+  let pending = false;
+  let lastRevision = -1;
 
   const emit = async (force = false) => {
-    if (busy || sse.isClosed()) return;
+    if (sse.isClosed()) return;
+    if (busy) {
+      pending = true;
+      return;
+    }
     busy = true;
     try {
-      const overview = await store.getOverview();
-      const serialized = JSON.stringify(overview);
-      if (force || serialized !== lastPayload) {
-        lastPayload = serialized;
-        sse.send("overview", overview);
+      const snapshot = await store.getOverviewSnapshot();
+      if (force || snapshot.revision !== lastRevision) {
+        lastRevision = snapshot.revision;
+        sse.sendFrame(snapshot.sseFrame);
       }
     } catch (error) {
       sse.send("error", { error: error.message, code: error.code || "OVERVIEW_ERROR" });
     } finally {
       busy = false;
+      if (pending && !sse.isClosed()) {
+        pending = false;
+        void emit(false);
+      }
     }
   };
 
   await emit(true);
-  const overviewTimer = safeTimer(emit, options.overviewIntervalMs, sse);
+  const unsubscribe =
+    typeof store.onChange === "function"
+      ? store.onChange(() => void emit(false))
+      : () => {};
+  const overviewTimer = safeTimer(() => void emit(false), options.overviewIntervalMs, sse);
   const pingTimer = safeTimer(() => sse.ping(), options.heartbeatMs, sse);
   res.on("close", () => {
+    unsubscribe();
     clearInterval(overviewTimer);
     clearInterval(pingTimer);
   });
@@ -565,7 +586,8 @@ async function handleApi(req, res, requestUrl, context) {
 
   if (segments[1] === "overview" && segments.length === 2) {
     assertGet(req);
-    sendJson(res, 200, await context.store.getOverview());
+    const snapshot = await context.store.getOverviewSnapshot();
+    sendJsonBuffer(res, 200, snapshot.jsonBuffer);
     return;
   }
 
@@ -580,6 +602,9 @@ async function handleApi(req, res, requestUrl, context) {
 
   if (segments[1] === "ops") {
     await handleOps(req, res, segments, context, requestUrl);
+    if (req.method === "POST" && typeof context.store.invalidate === "function") {
+      context.store.invalidate();
+    }
     return;
   }
 
@@ -597,7 +622,12 @@ async function handleApi(req, res, requestUrl, context) {
 
     if (segments[3] === "orchestration" && segments.length === 4) {
       assertGet(req);
-      sendJson(res, 200, await context.store.getOrchestration(topic));
+      if (typeof context.store.getOrchestrationSnapshot === "function") {
+        const snapshot = await context.store.getOrchestrationSnapshot(topic);
+        sendJsonBuffer(res, 200, snapshot.jsonBuffer);
+      } else {
+        sendJson(res, 200, await context.store.getOrchestration(topic));
+      }
       return;
     }
 
@@ -642,6 +672,11 @@ async function handleApi(req, res, requestUrl, context) {
 }
 
 export function createServer(options = {}) {
+  const ownsStore = !options.store;
+  const overviewIntervalMs = options.overviewIntervalMs ?? 2000;
+  const reconcileIntervalMs =
+    options.reconcileIntervalMs ??
+    (overviewIntervalMs < 1000 ? Math.max(overviewIntervalMs * 2, 120) : 15_000);
   const store =
     options.store ||
     new PeerStore({
@@ -649,6 +684,8 @@ export function createServer(options = {}) {
       procInspector: options.procInspector,
       now: options.now,
       maxParallel: options.maxParallel,
+      reconcileIntervalMs,
+      watch: options.watch !== false,
     });
   const publicDir = path.resolve(options.publicDir || DEFAULT_PUBLIC_DIR);
   const peerHome = path.resolve(
@@ -704,6 +741,12 @@ export function createServer(options = {}) {
     if (error.code === "ECONNRESET" || !socket.writable) return;
     socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
   });
+
+  if (ownsStore && typeof store.close === "function") {
+    server.on("close", () => {
+      store.close();
+    });
+  }
 
   return server;
 }

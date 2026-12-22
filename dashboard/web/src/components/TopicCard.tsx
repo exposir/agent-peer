@@ -1,6 +1,6 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { KeyboardEventHandler, PointerEventHandler } from "react";
+import { memo, type KeyboardEventHandler, type PointerEventHandler } from "react";
 import {
   Bot,
   CircleStop,
@@ -15,7 +15,6 @@ import {
   PinOff,
   Radio,
   TriangleAlert,
-  Workflow,
 } from "lucide-react";
 
 import type { BoardColumnId } from "../lib/board";
@@ -40,7 +39,6 @@ export interface TopicCardProps {
   onSelect: (name: string) => void;
   onTogglePin: (name: string) => void;
   onRequestClose: (topic: TopicSummary) => void;
-  onOpenFlow?: (name: string) => void;
 }
 
 function timeLabel(topic: TopicSummary) {
@@ -56,7 +54,7 @@ function timeLabel(topic: TopicSummary) {
   return formatRelativeTime(topic.updatedAt);
 }
 
-export function TopicCard({
+export const TopicCard = memo(function TopicCard({
   topic,
   columnId,
   latestEvent,
@@ -65,7 +63,6 @@ export function TopicCard({
   onSelect,
   onTogglePin,
   onRequestClose,
-  onOpenFlow,
 }: TopicCardProps) {
   const {
     attributes,
@@ -135,26 +132,6 @@ export function TopicCard({
           </Badge>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {onOpenFlow &&
-            (topic.branches.length > 0 ||
-              topic.hasBoard ||
-              Boolean(topic.boardSummary) ||
-              Boolean(topic.worktreeBranch)) && (
-              <IconButton
-                label={`在编排流中查看 ${topic.name}`}
-                size="xs"
-                variant="ghost"
-                className="topic-flow-action"
-                data-topic-action="open-flow"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onOpenFlow(topic.name);
-                }}
-                onPointerDown={(event) => event.stopPropagation()}
-              >
-                <Workflow className="h-3 w-3" />
-              </IconButton>
-            )}
           {(topic.status === "deadlock" ||
             topic.status === "stalled" ||
             topic.status === "running") && (
@@ -274,4 +251,4 @@ export function TopicCard({
       </div>
     </article>
   );
-}
+});

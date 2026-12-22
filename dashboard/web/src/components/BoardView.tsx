@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -45,6 +45,7 @@ import type { LatestEventMap } from "../hooks/use-latest-events";
 import type { TopicSummary } from "../types";
 import { cn } from "../lib/utils";
 import { useTopicCloseActions } from "../hooks/use-topic-close-actions";
+import { useVirtualWindow } from "../hooks/use-virtual-window";
 import { ConfirmDialog } from "./ui/dialogs";
 import { Button, IconButton } from "./ui/primitives";
 import { TopicCard } from "./TopicCard";
@@ -74,7 +75,6 @@ function SortableColumn({
   onSelect,
   onRequestClose,
   onRequestClearDeadlocks,
-  onOpenFlow,
 }: {
   column: BoardColumnModel;
   index: number;
@@ -85,9 +85,9 @@ function SortableColumn({
   onSelect: (name: string) => void;
   onRequestClose: (topic: TopicSummary) => void;
   onRequestClearDeadlocks: (topics: TopicSummary[]) => void;
-  onOpenFlow?: (name: string) => void;
 }) {
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
+  const pinnedSet = useMemo(() => new Set(pinnedTopicNames), [pinnedTopicNames]);
   const collapsed = useDashboardStore(
     (state) => state.collapsedColumns[column.id],
   );
@@ -110,12 +110,38 @@ function SortableColumn({
     id: `column-drop:${column.id}`,
     data: { type: "column-drop", columnId: column.id },
   });
+  const virtual = useVirtualWindow({
+    count: topics.length,
+    estimateHeight: 128,
+    overscan: 5,
+    threshold: 28,
+    enabled: !collapsed && column.id !== "pinned",
+  });
+  const setBodyRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      setDropNodeRef(node);
+      (
+        virtual.containerRef as React.MutableRefObject<HTMLDivElement | null>
+      ).current = node;
+    },
+    [setDropNodeRef, virtual.containerRef],
+  );
+  const visibleTopics = useMemo(
+    () =>
+      virtual.virtualized
+        ? topics.slice(virtual.start, virtual.end)
+        : topics,
+    [topics, virtual.end, virtual.start, virtual.virtualized],
+  );
   const Icon = COLUMN_ICONS[column.id];
   const deadlockTopics =
     column.id === "attention"
       ? column.topics.filter((topic) => topic.status === "deadlock")
       : [];
-  const itemIds = topics.map((topic) => `topic:${column.id}:${topic.name}`);
+  const itemIds = useMemo(
+    () => visibleTopics.map((topic) => `topic:${column.id}:${topic.name}`),
+    [column.id, visibleTopics],
+  );
   const stableColumnTransform =
     activeDragType === "topic" ? undefined : CSS.Transform.toString(transform);
 
@@ -220,7 +246,7 @@ function SortableColumn({
             </IconButton>
           </header>
 
-          <div ref={setDropNodeRef} className="kanban-body scroll-stable">
+          <div ref={setBodyRef} className="kanban-body scroll-stable">
             {topics.length === 0 ? (
               <div className="column-empty">
                 <span>暂无话题</span>
@@ -231,19 +257,28 @@ function SortableColumn({
                 items={itemIds}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="space-y-2 p-2">
-                  {topics.map((topic) => (
+                <div
+                  className="space-y-2 p-2"
+                  style={
+                    virtual.virtualized
+                      ? {
+                          paddingTop: `${8 + virtual.topPad}px`,
+                          paddingBottom: `${8 + virtual.bottomPad}px`,
+                        }
+                      : undefined
+                  }
+                >
+                  {visibleTopics.map((topic) => (
                     <TopicCard
                       key={topic.name}
                       topic={topic}
                       columnId={column.id}
                       latestEvent={latestEvents[topic.name]}
                       selected={selectedTopic === topic.name}
-                      pinned={pinnedTopicNames.includes(topic.name)}
+                      pinned={pinnedSet.has(topic.name)}
                       onSelect={onSelect}
                       onTogglePin={togglePinned}
                       onRequestClose={onRequestClose}
-                      onOpenFlow={onOpenFlow}
                     />
                   ))}
                 </div>
@@ -261,13 +296,11 @@ export function BoardView({
   latestEvents,
   onSelect,
   onRefresh,
-  onOpenFlow,
 }: {
   topics: TopicSummary[];
   latestEvents: LatestEventMap;
   onSelect: (name: string) => void;
   onRefresh?: () => void;
-  onOpenFlow?: (name: string) => void;
 }) {
   const filters = useDashboardStore((state) => state.filters);
   const columnOrder = useDashboardStore((state) => state.columnOrder);
@@ -415,7 +448,6 @@ export function BoardView({
               onSelect={onSelect}
               onRequestClose={closeActions.requestTopicClose}
               onRequestClearDeadlocks={closeActions.requestDeadlocksClose}
-              onOpenFlow={onOpenFlow}
             />
           ))}
         </div>

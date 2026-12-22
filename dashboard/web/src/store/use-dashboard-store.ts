@@ -13,7 +13,7 @@ import {
 import { EMPTY_FILTERS, type DashboardFilters } from "../lib/filters";
 
 export type ThemeMode = "dark" | "light";
-export type DashboardView = "board" | "flow" | "tree";
+export type DashboardView = "board" | "tree";
 
 const memoryValues = new Map<string, string>();
 const fallbackStorage: StateStorage = {
@@ -185,9 +185,11 @@ export const useDashboardStore = create<DashboardStore>()(
       }),
       merge: (persisted, current) => {
         const value = persisted as Partial<DashboardPreferences>;
+        const view: DashboardView = value.view === "tree" ? "tree" : "board";
         return {
           ...current,
           ...value,
+          view,
           filters: { ...EMPTY_FILTERS },
           selectedTopic: null,
           inspectorOpen: value.inspectorOpen ?? true,

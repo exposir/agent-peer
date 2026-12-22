@@ -1649,6 +1649,21 @@ html[data-electron="true"] .topbar-primary label {
   background: var(--background);
 }
 
+.flow-view.is-embedded {
+  display: block;
+  height: auto;
+  overflow: visible;
+  background: transparent;
+  container-type: inline-size;
+  container-name: flow-panel;
+}
+
+.flow-view.is-embedded .flow-main {
+  overflow: visible;
+  padding: 0;
+  gap: 10px;
+}
+
 .flow-sidebar {
   display: flex;
   width: 236px;
@@ -2223,7 +2238,7 @@ html[data-electron="true"] .topbar-primary label {
 .flow-graph-canvas {
   position: relative;
   width: 100%;
-  min-width: 780px;
+  min-width: 640px;
 }
 
 .flow-graph-band {
@@ -3320,5 +3335,20 @@ html[data-electron="true"] .topbar-primary label {
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+@container flow-panel (max-width: 600px) {
+  .flow-stages {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .flow-stage:not(:last-child)::after {
+    display: none;
+  }
+
+  .flow-lane {
+    grid-template-columns: 112px minmax(0, 1fr);
   }
 }

@@ -26,14 +26,14 @@ export const BOARD_COLUMNS = [
   },
   {
     id: "unmerged",
-    title: "Unmerged",
-    description: "待合并分支",
+    title: "Pending Land",
+    description: "待合入代码（worktree）",
     tone: "blue",
   },
   {
     id: "done",
-    title: "Done & Idle",
-    description: "已完成与空闲",
+    title: "Done",
+    description: "已完成与已归档",
     tone: "neutral",
   },
   {

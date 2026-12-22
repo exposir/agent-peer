@@ -104,6 +104,12 @@ describe("orchestration run grouping", () => {
     updatedAt: "2026-12-22T07:00:00.000Z",
     branches: ["b1", "b2", "b3", "b4"],
     hasBoard: true,
+    boardSummary: {
+      posts: 4,
+      tasksTotal: 4,
+      tasksDone: 2,
+      converged: false,
+    },
   });
   const asyncBranches = ["b1", "b2", "b3", "b4"].map((name) =>
     makeTopic(name, "idle", {
@@ -149,7 +155,7 @@ describe("orchestration run grouping", () => {
     expect(runA.hasBoard).toBe(true);
     expect(runA.tokens).toBe(3000);
     expect(runA.costUsd).toBeCloseTo(2);
-    expect(runA.mode).toBe("discuss");
+    expect(runA.mode).toBe("discuss_async");
     expect(runA.isMulti).toBe(true);
   });
 
@@ -192,7 +198,7 @@ describe("orchestration run grouping", () => {
       runs.map((run) => [run.rootName, run.mode]),
     );
     expect(modes).toMatchObject({
-      "root-a": "discuss",
+      "root-a": "discuss_async",
       "root-b": "plan",
       "solo-c": "solo",
       "root-dead": "spawn",
