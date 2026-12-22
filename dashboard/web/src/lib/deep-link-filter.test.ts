@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTopicUrl, getDeepLinkedTopic } from "./deep-link";
+import {
+  buildStackUrl,
+  buildTopicUrl,
+  getDeepLinkedStack,
+  getDeepLinkedTopic,
+} from "./deep-link";
 import {
   EMPTY_FILTERS,
   filterTopics,
@@ -38,6 +43,22 @@ describe("deep links", () => {
     expect(getDeepLinkedTopic("", "#topic=legacy")).toBe("legacy");
     expect(getDeepLinkedTopic("?topic=../bad", "")).toBeNull();
     expect(buildTopicUrl("topic.a", "/")).toBe("/?topic=topic.a");
+  });
+
+  it("round-trips multi-level infinite route stacks cleanly", () => {
+    const url = buildStackUrl(["root", "root.b1", "root.b1.c1"], "/");
+    expect(url).toBe("/?topic=root.b1.c1&stack=root%2Croot.b1%2Croot.b1.c1");
+    expect(getDeepLinkedStack(url.slice(1))).toEqual([
+      "root",
+      "root.b1",
+      "root.b1.c1",
+    ]);
+    expect(getDeepLinkedStack("?stack=root,../evil,child")).toEqual([
+      "root",
+      "child",
+    ]);
+    expect(buildStackUrl(["only-one"], "/")).toBe("/?topic=only-one");
+    expect(buildStackUrl([], "/")).toBe("/");
   });
 });
 

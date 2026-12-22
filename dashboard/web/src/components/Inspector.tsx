@@ -763,22 +763,31 @@ function PlanTab({ plan }: { plan: Plan }) {
 export function Inspector({
   topics,
   selectedTopic,
+  highlightedTopic,
+  paneRole = "primary",
   overviewGeneratedAt,
   wide = false,
   onToggleWide,
   onSelect,
+  onDrill,
   onRefresh,
   onCollapse,
+  closeLabel = "收起检视器",
 }: {
   topics: TopicSummary[];
   selectedTopic: string | null;
+  highlightedTopic?: string | null;
+  paneRole?: "primary" | "drilled";
   overviewGeneratedAt?: string | null;
   wide?: boolean;
   onToggleWide?: () => void;
   onSelect: (name: string) => void;
+  onDrill?: (name: string) => void;
   onRefresh: () => void;
   onCollapse: () => void;
+  closeLabel?: string;
 }) {
+  const drillTo = onDrill || onSelect;
   const [tab, setTab] = useState<InspectorTab>("live");
   const activeTopic = useRef<string | null>(null);
   const manualTab = useRef(false);
@@ -826,13 +835,13 @@ export function Inspector({
     if (activeTopic.current !== topic.name) {
       activeTopic.current = topic.name;
       manualTab.current = false;
-      setTab(defaultInspectorTab(topic, detail));
+      setTab(defaultInspectorTab(topic, detail, { role: paneRole }));
       return;
     }
     if (!manualTab.current) {
-      setTab(defaultInspectorTab(topic, detail));
+      setTab(defaultInspectorTab(topic, detail, { role: paneRole }));
     }
-  }, [detail, topic?.hasPlan, topic?.name, topic?.status]);
+  }, [detail, paneRole, topic?.hasPlan, topic?.name, topic?.status]);
 
   async function executeOperation() {
     if (!pending || !topic || busy) return;
@@ -949,7 +958,7 @@ export function Inspector({
             {topic.parent && (
               <IconButton
                 label={`跳转父话题 ${topic.parent}`}
-                onClick={() => onSelect(topic.parent!)}
+                onClick={() => drillTo(topic.parent!)}
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </IconButton>
@@ -976,7 +985,7 @@ export function Inspector({
                 停轮
               </Button>
             )}
-            <IconButton label="收起检视器" onClick={onCollapse}>
+            <IconButton label={closeLabel} onClick={onCollapse}>
               <X className="h-3.5 w-3.5" />
             </IconButton>
           </div>
@@ -1067,6 +1076,7 @@ export function Inspector({
 
       <div className="inspector-body scroll-stable">
         {tab !== "flow" &&
+        paneRole !== "drilled" &&
         (detail?.boardEntries?.length || detail?.boardTasks?.length) ? (
           <div className="mb-3">
             <BoardSection
@@ -1087,8 +1097,9 @@ export function Inspector({
             <FlowView
               topics={topics}
               selectedTopic={topic.name}
+              highlightedTopic={highlightedTopic}
               overviewGeneratedAt={familySignature}
-              onSelect={onSelect}
+              onSelect={drillTo}
             />
           </Suspense>
         ) : loading && !detail ? (
@@ -1129,7 +1140,7 @@ export function Inspector({
               <div className="lineage-row">
                 <span>parent</span>
                 {topic.parent ? (
-                  <button type="button" onClick={() => onSelect(topic.parent!)}>
+                  <button type="button" onClick={() => drillTo(topic.parent!)}>
                     <GitBranch className="h-3 w-3" />
                     {topic.parent}
                     <ExternalLink className="h-3 w-3" />
@@ -1145,7 +1156,7 @@ export function Inspector({
                       type="button"
                       key={branch.name}
                       className="branch-row"
-                      onClick={() => onSelect(branch.name)}
+                      onClick={() => drillTo(branch.name)}
                     >
                       <GitBranch className="h-3.5 w-3.5" />
                       <span className="min-w-0 flex-1 truncate">{branch.name}</span>

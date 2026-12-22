@@ -37,5 +37,22 @@ describe("@partition inspector default tabs", () => {
         makeTopic("discuss-root.b1", "merged", { parent: "discuss-root" }),
       ),
     ).toBe("flow");
+    expect(
+      defaultInspectorTab(
+        makeTopic("discuss-root.b1", "idle", { parent: "discuss-root" }),
+        undefined,
+        { role: "drilled" },
+      ),
+    ).toBe("transcript");
+    expect(
+      defaultInspectorTab(
+        makeTopic("discuss-root.b1", "idle", {
+          parent: "discuss-root",
+          branches: ["discuss-root.b1.c1"],
+        }),
+        undefined,
+        { role: "drilled" },
+      ),
+    ).toBe("flow");
   });
 });

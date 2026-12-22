@@ -15,6 +15,8 @@ import { EMPTY_FILTERS, type DashboardFilters } from "../lib/filters";
 export type ThemeMode = "dark" | "light";
 export type DashboardView = "board" | "tree";
 
+const MAX_NAV_HISTORY = 60;
+
 const memoryValues = new Map<string, string>();
 const fallbackStorage: StateStorage = {
   getItem: (name) => memoryValues.get(name) ?? null,
@@ -33,6 +35,86 @@ function browserStorage() {
   } catch {
     return fallbackStorage;
   }
+}
+
+function stacksEqual(left: string[], right: string[]) {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function normalizeStack(stack: string[]) {
+  const out: string[] = [];
+  for (const item of stack) {
+    const trimmed = String(item || "").trim();
+    if (!trimmed) continue;
+    if (out[out.length - 1] === trimmed) continue;
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function commitStack(
+  state: {
+    topicStack: string[];
+    navHistory: string[][];
+    navIndex: number;
+  },
+  rawStack: string[],
+  replaceHistory = false,
+) {
+  const nextStack = normalizeStack(rawStack);
+  const selectedTopic = nextStack.length ? nextStack[nextStack.length - 1] : null;
+  if (stacksEqual(state.topicStack, nextStack)) {
+    return {
+      topicStack: state.topicStack,
+      selectedTopic,
+      navHistory: state.navHistory,
+      navIndex: state.navIndex,
+    };
+  }
+  if (nextStack.length === 0) {
+    return {
+      topicStack: [],
+      selectedTopic: null,
+      navHistory: state.navHistory,
+      navIndex: state.navIndex,
+    };
+  }
+
+  let nextHistory: string[][];
+  let nextIndex: number;
+  if (replaceHistory || state.navHistory.length === 0 || state.navIndex < 0) {
+    if (state.navHistory.length === 0 || state.navIndex < 0) {
+      nextHistory = [nextStack];
+      nextIndex = 0;
+    } else {
+      nextHistory = state.navHistory.slice(0, state.navIndex + 1);
+      nextHistory[state.navIndex] = nextStack;
+      nextIndex = state.navIndex;
+    }
+  } else {
+    const truncated = state.navHistory.slice(0, state.navIndex + 1);
+    if (stacksEqual(truncated[truncated.length - 1], nextStack)) {
+      nextHistory = truncated;
+      nextIndex = truncated.length - 1;
+    } else {
+      nextHistory = [...truncated, nextStack];
+      if (nextHistory.length > MAX_NAV_HISTORY) {
+        nextHistory = nextHistory.slice(nextHistory.length - MAX_NAV_HISTORY);
+      }
+      nextIndex = nextHistory.length - 1;
+    }
+  }
+
+  return {
+    topicStack: nextStack,
+    selectedTopic,
+    navHistory: nextHistory,
+    navIndex: nextIndex,
+  };
 }
 
 export const COLLAPSED_DEFAULT: Record<BoardColumnId, boolean> = {
@@ -58,13 +140,33 @@ export interface DashboardPreferences {
   inspectorOpen: boolean;
 }
 
+export interface DashboardNavigationState {
+  topicStack: string[];
+  navHistory: string[][];
+  navIndex: number;
+}
+
 interface DashboardActions {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setView: (view: DashboardView) => void;
   setFilter: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
-  setSelectedTopic: (name: string | null) => void;
+  setSelectedTopic: (
+    name: string | null,
+    options?: { replaceHistory?: boolean },
+  ) => void;
+  setTopicStack: (
+    stack: string[],
+    options?: { replaceHistory?: boolean },
+  ) => void;
+  pushTopic: (name: string, fromDepth?: number) => void;
+  popTopic: () => void;
+  jumpToStackDepth: (depth: number) => void;
+  goBack: () => string[] | null;
+  goForward: () => string[] | null;
+  restoreStackFromBrowser: (stack: string[]) => void;
+  pruneMissingTopics: (validNames: Set<string>) => void;
   setInspectorOpen: (open: boolean) => void;
   setColumnOrder: (order: ColumnOrder) => void;
   moveColumn: (active: BoardColumnId, over: BoardColumnId) => void;
@@ -76,7 +178,9 @@ interface DashboardActions {
   setManualOrder: (column: ReadonlyColumnId, names: string[]) => void;
 }
 
-export type DashboardStore = DashboardPreferences & DashboardActions;
+export type DashboardStore = DashboardPreferences &
+  DashboardNavigationState &
+  DashboardActions;
 
 const initialPreferences: DashboardPreferences = {
   theme: "dark",
@@ -90,10 +194,17 @@ const initialPreferences: DashboardPreferences = {
   inspectorOpen: true,
 };
 
+const initialNavigation: DashboardNavigationState = {
+  topicStack: [],
+  navHistory: [],
+  navIndex: -1,
+};
+
 export const useDashboardStore = create<DashboardStore>()(
   persist(
     (set, get) => ({
       ...initialPreferences,
+      ...initialNavigation,
       setTheme: (theme) => set({ theme }),
       toggleTheme: () =>
         set({ theme: get().theme === "dark" ? "light" : "dark" }),
@@ -101,7 +212,99 @@ export const useDashboardStore = create<DashboardStore>()(
       setFilter: (patch) =>
         set({ filters: { ...get().filters, ...patch } }),
       resetFilters: () => set({ filters: { ...EMPTY_FILTERS } }),
-      setSelectedTopic: (selectedTopic) => set({ selectedTopic }),
+      setSelectedTopic: (name, options) =>
+        set((state) =>
+          commitStack(
+            state,
+            name ? [name] : [],
+            Boolean(options?.replaceHistory),
+          ),
+        ),
+      setTopicStack: (stack, options) =>
+        set((state) =>
+          commitStack(state, stack, Boolean(options?.replaceHistory)),
+        ),
+      pushTopic: (name, fromDepth) =>
+        set((state) => {
+          const trimmed = String(name || "").trim();
+          if (!trimmed) return state;
+          const base =
+            typeof fromDepth === "number" &&
+            fromDepth >= 0 &&
+            fromDepth < state.topicStack.length
+              ? state.topicStack.slice(0, fromDepth + 1)
+              : state.topicStack;
+          const existingIndex = base.indexOf(trimmed);
+          const nextStack =
+            existingIndex >= 0
+              ? base.slice(0, existingIndex + 1)
+              : [...base, trimmed];
+          return commitStack(state, nextStack, false);
+        }),
+      popTopic: () =>
+        set((state) => {
+          if (state.topicStack.length <= 1) return state;
+          return commitStack(state, state.topicStack.slice(0, -1), false);
+        }),
+      jumpToStackDepth: (depth) =>
+        set((state) => {
+          if (depth < 0 || depth >= state.topicStack.length) return state;
+          return commitStack(state, state.topicStack.slice(0, depth + 1), false);
+        }),
+      goBack: () => {
+        const state = get();
+        if (state.navIndex <= 0) return null;
+        const nextIndex = state.navIndex - 1;
+        const target = state.navHistory[nextIndex];
+        if (!target) return null;
+        set({
+          navIndex: nextIndex,
+          topicStack: target,
+          selectedTopic: target[target.length - 1] ?? null,
+        });
+        return target;
+      },
+      goForward: () => {
+        const state = get();
+        if (state.navIndex < 0 || state.navIndex >= state.navHistory.length - 1) {
+          return null;
+        }
+        const nextIndex = state.navIndex + 1;
+        const target = state.navHistory[nextIndex];
+        if (!target) return null;
+        set({
+          navIndex: nextIndex,
+          topicStack: target,
+          selectedTopic: target[target.length - 1] ?? null,
+        });
+        return target;
+      },
+      restoreStackFromBrowser: (stack) =>
+        set((state) => {
+          const next = normalizeStack(stack);
+          const selectedTopic = next.length ? next[next.length - 1] : null;
+          // Match existing history entry if available so back/forward buttons stay in sync
+          const matchIndex = state.navHistory.findIndex((entry) =>
+            stacksEqual(entry, next),
+          );
+          return {
+            topicStack: next,
+            selectedTopic,
+            navIndex: matchIndex >= 0 ? matchIndex : state.navIndex,
+          };
+        }),
+      pruneMissingTopics: (validNames) =>
+        set((state) => {
+          if (state.topicStack.length === 0) return state;
+          const filtered = state.topicStack.filter((name) =>
+            validNames.has(name),
+          );
+          if (stacksEqual(filtered, state.topicStack)) return state;
+          return {
+            topicStack: filtered,
+            selectedTopic: filtered.length ? filtered[filtered.length - 1] : null,
+          };
+        }),
       setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
       setColumnOrder: (columnOrder) =>
         set({ columnOrder: orderColumns(columnOrder) }),
@@ -192,6 +395,7 @@ export const useDashboardStore = create<DashboardStore>()(
           view,
           filters: { ...EMPTY_FILTERS },
           selectedTopic: null,
+          ...initialNavigation,
           inspectorOpen: value.inspectorOpen ?? true,
           columnOrder: orderColumns(value.columnOrder || DEFAULT_COLUMN_ORDER),
           collapsedColumns: {
@@ -209,5 +413,8 @@ export function resetDashboardStoreForTests() {
   if (typeof window !== "undefined") {
     window.localStorage?.removeItem(DASHBOARD_STORE_KEY);
   }
-  useDashboardStore.setState(initialPreferences);
+  useDashboardStore.setState({
+    ...initialPreferences,
+    ...initialNavigation,
+  });
 }

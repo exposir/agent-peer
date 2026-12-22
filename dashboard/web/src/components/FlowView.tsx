@@ -849,6 +849,7 @@ function StageStepper({ stages }: { stages: OrchestrationStage[] }) {
 export interface FlowViewProps {
   topics: TopicSummary[];
   selectedTopic: string | null;
+  highlightedTopic?: string | null;
   overviewGeneratedAt?: string | null;
   onSelect: (name: string) => void;
 }
@@ -856,6 +857,7 @@ export interface FlowViewProps {
 export function FlowView({
   topics,
   selectedTopic,
+  highlightedTopic,
   overviewGeneratedAt,
   onSelect,
 }: FlowViewProps) {
@@ -910,7 +912,8 @@ export function FlowView({
     [filteredPosts],
   );
 
-  const highlightTopic = hoveredTopic || selectedTopic;
+  const focusedTopic = highlightedTopic || selectedTopic;
+  const highlightTopic = hoveredTopic || focusedTopic;
   const windowInfo = useMemo(
     () => (displayData ? timelineWindow(displayData) : null),
     [displayData],
@@ -1286,7 +1289,7 @@ export function FlowView({
                         <FlowNodeCard
                           node={topology.rootNode}
                           box={topology.rootBox}
-                          selected={selectedTopic === topology.rootNode.name}
+                          selected={focusedTopic === topology.rootNode.name}
                           hovered={hoveredTopic === topology.rootNode.name}
                           straggler={false}
                           onSelect={onSelect}
@@ -1306,7 +1309,7 @@ export function FlowView({
                             key={node.name}
                             node={node}
                             box={box}
-                            selected={selectedTopic === node.name}
+                            selected={focusedTopic === node.name}
                             hovered={hoveredTopic === node.name}
                             straggler={straggler}
                             onSelect={onSelect}

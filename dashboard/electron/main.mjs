@@ -555,6 +555,10 @@ async function runSmokeCheck() {
           const firstToggle = firstCard.querySelector('[data-turn-toggle]');
           if (!firstToggle) throw new Error('Transcript first-turn toggle missing');
           const initiallyExpanded = firstCard.getAttribute('data-expanded') === 'true';
+          if (!initiallyExpanded) {
+            const preview = firstCard.querySelector('[data-turn-preview]')?.textContent?.trim();
+            if (!preview) throw new Error('Transcript collapsed preview is empty');
+          }
           firstToggle.click();
           await waitFor(
             () =>
@@ -562,10 +566,6 @@ async function runSmokeCheck() {
               String(!initiallyExpanded),
             'Transcript single turn toggles',
           );
-          if (!initiallyExpanded) {
-            const preview = firstCard.querySelector('[data-turn-preview]')?.textContent?.trim();
-            if (!preview) throw new Error('Transcript collapsed preview is empty');
-          }
           firstToggle.click();
           await waitFor(
             () =>

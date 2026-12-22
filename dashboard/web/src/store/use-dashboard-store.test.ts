@@ -75,4 +75,45 @@ describe("dashboard preferences store", () => {
     expect(new Set(normalized).size).toBe(DEFAULT_COLUMN_ORDER.length);
     expect(normalized[0]).toBe("done");
   });
+
+  it("supports infinite route stacks with sibling swaps, breadcrumb jumps and back/forward history", () => {
+    const store = useDashboardStore.getState();
+    store.setSelectedTopic("root");
+    expect(useDashboardStore.getState().topicStack).toEqual(["root"]);
+
+    // Drill 3 levels deep: root -> b1 -> c1
+    store.pushTopic("root.b1", 0);
+    expect(useDashboardStore.getState().topicStack).toEqual(["root", "root.b1"]);
+    store.pushTopic("root.b1.c1", 1);
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "root",
+      "root.b1",
+      "root.b1.c1",
+    ]);
+
+    // Click sibling b2 from depth 0 replaces the child tail cleanly
+    store.pushTopic("root.b2", 0);
+    expect(useDashboardStore.getState().topicStack).toEqual(["root", "root.b2"]);
+
+    // Back & Forward restore exact stacks
+    store.goBack();
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "root",
+      "root.b1",
+      "root.b1.c1",
+    ]);
+    store.goBack();
+    expect(useDashboardStore.getState().topicStack).toEqual(["root", "root.b1"]);
+    store.goForward();
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "root",
+      "root.b1",
+      "root.b1.c1",
+    ]);
+
+    // Breadcrumb jump back to depth 0
+    store.jumpToStackDepth(0);
+    expect(useDashboardStore.getState().topicStack).toEqual(["root"]);
+    expect(useDashboardStore.getState().selectedTopic).toBe("root");
+  });
 });

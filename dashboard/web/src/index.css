@@ -3352,3 +3352,125 @@ html[data-electron="true"] .topbar-primary label {
     grid-template-columns: 112px minmax(0, 1fr);
   }
 }
+
+/* Infinite-depth Inspector Dock & Stacking Panes */
+.inspector-dock {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.inspector-nav-bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-elevated);
+}
+
+.inspector-nav-buttons {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  padding-right: 6px;
+  border-right: 1px solid var(--border);
+}
+
+.inspector-breadcrumbs {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.inspector-breadcrumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.inspector-crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.inspector-crumb {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.inspector-crumb:hover {
+  background: var(--surface-hover);
+  color: var(--foreground);
+}
+
+.inspector-crumb.is-current {
+  border-color: var(--blue-border);
+  background: var(--blue-bg);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.inspector-depth-pill {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  padding: 1px 7px;
+  font-size: 10px;
+  color: var(--subtle-foreground);
+}
+
+.inspector-stack {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.inspector-pane {
+  display: flex;
+  flex: 1 1 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.inspector-stack.is-split .inspector-pane.is-parent {
+  flex: 1 1 50%;
+  border-right: 1px solid var(--border-strong);
+}
+
+.inspector-stack.is-split .inspector-pane.is-drilled {
+  flex: 1 1 50%;
+  background: var(--background);
+}
