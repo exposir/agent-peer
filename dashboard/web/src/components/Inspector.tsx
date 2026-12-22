@@ -764,6 +764,9 @@ export function Inspector({
   topics,
   selectedTopic,
   highlightedTopic,
+  parentPaneTopic,
+  paneDepth = 0,
+  drillNonce = 0,
   paneRole = "primary",
   overviewGeneratedAt,
   wide = false,
@@ -777,6 +780,9 @@ export function Inspector({
   topics: TopicSummary[];
   selectedTopic: string | null;
   highlightedTopic?: string | null;
+  parentPaneTopic?: string | null;
+  paneDepth?: number;
+  drillNonce?: number;
   paneRole?: "primary" | "drilled";
   overviewGeneratedAt?: string | null;
   wide?: boolean;
@@ -828,25 +834,52 @@ export function Inspector({
   }, [overviewGeneratedAt, topic, topics]);
 
   const topicBranchCount = topic?.branches?.length ?? 0;
+  const parentSummary = parentPaneTopic
+    ? topics.find((item) => item.name === parentPaneTopic) || null
+    : null;
+  const sameFamilyAsParent = Boolean(
+    topic &&
+      parentPaneTopic &&
+      (topic.name === parentPaneTopic ||
+        parentSummary?.parent === topic.name ||
+        (topic.parent && topic.parent === parentSummary?.parent)),
+  );
+  const slotKey = topic
+    ? paneRole === "drilled"
+      ? `${topic.name}@${paneDepth}:${drillNonce}`
+      : topic.name
+    : null;
 
   useEffect(() => {
-    if (!topic) {
+    if (!topic || !slotKey) {
       activeTopic.current = null;
       manualTab.current = false;
       return;
     }
-    if (activeTopic.current !== topic.name) {
-      activeTopic.current = topic.name;
+    if (activeTopic.current !== slotKey) {
+      activeTopic.current = slotKey;
       manualTab.current = false;
-      setTab(defaultInspectorTab(topic, detail, { role: paneRole }));
+      setTab(
+        defaultInspectorTab(topic, detail, {
+          role: paneRole,
+          sameFamilyAsParent,
+        }),
+      );
       return;
     }
     if (!manualTab.current) {
-      setTab(defaultInspectorTab(topic, detail, { role: paneRole }));
+      setTab(
+        defaultInspectorTab(topic, detail, {
+          role: paneRole,
+          sameFamilyAsParent,
+        }),
+      );
     }
   }, [
     detail,
     paneRole,
+    sameFamilyAsParent,
+    slotKey,
     topic?.hasBoard,
     topic?.hasPlan,
     topic?.name,
@@ -859,7 +892,7 @@ export function Inspector({
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
     }
-  }, [tab, topic?.name]);
+  }, [tab, slotKey]);
 
   async function executeOperation() {
     if (!pending || !topic || busy) return;

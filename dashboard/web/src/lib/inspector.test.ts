@@ -54,5 +54,15 @@ describe("@partition inspector default tabs", () => {
         { role: "drilled" },
       ),
     ).toBe("flow");
+    expect(
+      defaultInspectorTab(
+        makeTopic("discuss-root", "idle", {
+          branches: ["discuss-root.b1"],
+          hasBoard: true,
+        }),
+        undefined,
+        { role: "drilled", sameFamilyAsParent: true },
+      ),
+    ).toBe("transcript");
   });
 });

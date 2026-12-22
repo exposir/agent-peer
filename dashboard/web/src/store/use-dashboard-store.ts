@@ -50,7 +50,6 @@ function normalizeStack(stack: string[]) {
   for (const item of stack) {
     const trimmed = String(item || "").trim();
     if (!trimmed) continue;
-    if (out[out.length - 1] === trimmed) continue;
     out.push(trimmed);
   }
   return out;
@@ -234,11 +233,7 @@ export const useDashboardStore = create<DashboardStore>()(
             fromDepth < state.topicStack.length
               ? state.topicStack.slice(0, fromDepth + 1)
               : state.topicStack;
-          const existingIndex = base.indexOf(trimmed);
-          const nextStack =
-            existingIndex >= 0
-              ? base.slice(0, existingIndex + 1)
-              : [...base, trimmed];
+          const nextStack = [...base, trimmed];
           return commitStack(state, nextStack, false);
         }),
       popTopic: () =>

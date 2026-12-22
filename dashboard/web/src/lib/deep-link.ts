@@ -6,7 +6,6 @@ function parseStackParam(raw: string | null): string[] {
   for (const part of raw.split(",")) {
     const trimmed = part.trim();
     if (!trimmed || !TOPIC_RE.test(trimmed)) continue;
-    if (items[items.length - 1] === trimmed) continue;
     items.push(trimmed);
   }
   return items;

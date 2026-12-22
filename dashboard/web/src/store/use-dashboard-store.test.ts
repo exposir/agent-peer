@@ -116,4 +116,51 @@ describe("dashboard preferences store", () => {
     expect(useDashboardStore.getState().topicStack).toEqual(["root"]);
     expect(useDashboardStore.getState().selectedTopic).toBe("root");
   });
+
+  it("never closes the right pane when clicking the left pane's own topic or drilling back to an ancestor", () => {
+    const store = useDashboardStore.getState();
+    store.setSelectedTopic("b1-tech-ai");
+
+    // Clicking b1-tech-ai itself in depth 0 opens a split drilled pane instead of being ignored
+    store.pushTopic("b1-tech-ai", 0);
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "b1-tech-ai",
+      "b1-tech-ai",
+    ]);
+
+    // Switching right pane to sibling b1-world-geopolitics
+    store.pushTopic("b1-world-geopolitics", 0);
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "b1-tech-ai",
+      "b1-world-geopolitics",
+    ]);
+
+    // Clicking the middle node (b1-tech-ai) from left pane switches right pane instead of closing it
+    store.pushTopic("b1-tech-ai", 0);
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "b1-tech-ai",
+      "b1-tech-ai",
+    ]);
+
+    // Clicking b1-tech-ai again is a clean no-op (no duplicate history entry)
+    const historyLen = useDashboardStore.getState().navHistory.length;
+    store.pushTopic("b1-tech-ai", 0);
+    expect(useDashboardStore.getState().navHistory).toHaveLength(historyLen);
+
+    // Drilling from right pane (depth 1) back to an ancestor pushes depth 3 (infinite loop-safe routing)
+    store.pushTopic("b1-world-geopolitics", 0);
+    store.pushTopic("b1-tech-ai", 1);
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "b1-tech-ai",
+      "b1-world-geopolitics",
+      "b1-tech-ai",
+    ]);
+
+    // Back restores the previous 2-pane stack cleanly
+    store.goBack();
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "b1-tech-ai",
+      "b1-world-geopolitics",
+    ]);
+  });
 });

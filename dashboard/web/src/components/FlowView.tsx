@@ -1477,7 +1477,7 @@ export function FlowView({
                                 .medianBranchDurationMs,
                             ),
                         );
-                        const laneSelected = selectedTopic === lane.name;
+                        const laneSelected = focusedTopic === lane.name;
                         const laneHovered = hoveredTopic === lane.name;
                         const laneDurationMs = node
                           ? node.durationMs ||

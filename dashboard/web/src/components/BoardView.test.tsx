@@ -130,6 +130,11 @@ describe("@partition board interactions", () => {
     });
     fireEvent.keyDown(dragHandle, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledTimes(2);
+    // Clicking the card body selects reliably while clicking the drag handle stays isolated
+    fireEvent.click(dragHandle);
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    fireEvent.click(card);
+    expect(onSelect).toHaveBeenCalledTimes(3);
   });
 
   it("opens a confirmation and clears one deadlock without selecting the card", async () => {

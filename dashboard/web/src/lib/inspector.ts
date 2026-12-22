@@ -12,7 +12,7 @@ export function defaultInspectorTab(
     "status" | "hasPlan" | "branches" | "parent" | "hasBoard" | "boardSummary"
   > | null,
   detail?: TopicDetail | null,
-  options?: { role?: "primary" | "drilled" },
+  options?: { role?: "primary" | "drilled"; sameFamilyAsParent?: boolean },
 ): "live" | "flow" | "transcript" | "plan" | "branches" {
   if (!topic) return "transcript";
   if (LIVE_DEFAULT_STATUSES.has(topic.status)) return "live";
@@ -25,7 +25,7 @@ export function defaultInspectorTab(
   }
   const hasOwnBranches = (topic.branches?.length ?? 0) > 0;
   if (options?.role === "drilled") {
-    return hasOwnBranches ? "flow" : "transcript";
+    return hasOwnBranches && !options.sameFamilyAsParent ? "flow" : "transcript";
   }
   if (
     hasOwnBranches ||

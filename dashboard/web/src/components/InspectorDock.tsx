@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronRight, Layers } from "lucide-react";
 
 import { cn } from "../lib/utils";
@@ -59,6 +60,20 @@ export function InspectorDock({
   const isSplit = depth >= 2;
   const parentIndex = depth - 2;
   const activeIndex = depth - 1;
+  const breadcrumbsRef = useRef<HTMLElement | null>(null);
+  const [drillNonce, setDrillNonce] = useState(0);
+
+  function pushAndFocus(name: string, fromDepth: number) {
+    setDrillNonce((value) => value + 1);
+    onPushTopic(name, fromDepth);
+  }
+
+  useEffect(() => {
+    const el = breadcrumbsRef.current;
+    if (el) {
+      el.scrollLeft = el.scrollWidth;
+    }
+  }, [topicStack]);
 
   return (
     <div
@@ -92,6 +107,7 @@ export function InspectorDock({
           </div>
 
           <nav
+            ref={breadcrumbsRef}
             className="inspector-breadcrumbs scroll-stable"
             aria-label="话题路由面包屑"
             data-inspector-breadcrumbs
@@ -143,16 +159,17 @@ export function InspectorDock({
             topics={topics}
             selectedTopic={isSplit ? topicStack[parentIndex] : (topicStack[0] ?? null)}
             highlightedTopic={isSplit ? topicStack[activeIndex] : null}
+            paneDepth={isSplit ? parentIndex : 0}
             paneRole="primary"
             overviewGeneratedAt={overviewGeneratedAt}
             wide={wide}
             onToggleWide={onToggleWide}
             onSelect={
               isSplit
-                ? (name) => onPushTopic(name, parentIndex)
+                ? (name) => pushAndFocus(name, parentIndex)
                 : onSelectRoot
             }
-            onDrill={(name) => onPushTopic(name, isSplit ? parentIndex : 0)}
+            onDrill={(name) => pushAndFocus(name, isSplit ? parentIndex : 0)}
             onRefresh={onRefresh}
             onCollapse={onCollapse}
           />
@@ -162,14 +179,18 @@ export function InspectorDock({
             className="inspector-pane is-drilled"
             data-inspector-pane="child"
             data-pane-depth={activeIndex}
+            data-drill-nonce={drillNonce}
           >
             <Inspector
               topics={topics}
               selectedTopic={topicStack[activeIndex]}
+              parentPaneTopic={topicStack[parentIndex]}
+              paneDepth={activeIndex}
+              drillNonce={drillNonce}
               paneRole="drilled"
               overviewGeneratedAt={overviewGeneratedAt}
-              onSelect={(name) => onPushTopic(name, activeIndex)}
-              onDrill={(name) => onPushTopic(name, activeIndex)}
+              onSelect={(name) => pushAndFocus(name, activeIndex)}
+              onDrill={(name) => pushAndFocus(name, activeIndex)}
               onRefresh={onRefresh}
               onCollapse={onPopTopic}
               closeLabel="关闭子面板"

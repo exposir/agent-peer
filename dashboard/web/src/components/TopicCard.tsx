@@ -107,7 +107,6 @@ export const TopicCard = memo(function TopicCard({
       data-topic-card={topic.name}
       tabIndex={0}
       aria-label={`打开话题 ${topic.name}`}
-      onPointerDown={pointerDown}
       onKeyDown={(event) => {
         if (
           event.target === event.currentTarget &&
@@ -179,6 +178,7 @@ export const TopicCard = memo(function TopicCard({
             aria-label={`拖拽 ${topic.name}`}
             onClick={(event) => event.stopPropagation()}
             {...attributes}
+            onPointerDown={pointerDown}
             onKeyDown={keyboardDown}
           >
             <GripVertical className="h-3.5 w-3.5" />

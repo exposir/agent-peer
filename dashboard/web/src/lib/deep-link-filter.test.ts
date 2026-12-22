@@ -59,6 +59,11 @@ describe("deep links", () => {
     ]);
     expect(buildStackUrl(["only-one"], "/")).toBe("/?topic=only-one");
     expect(buildStackUrl([], "/")).toBe("/");
+    // Preserves same-topic split stacks and cyclic infinite route paths
+    const cyclicUrl = buildStackUrl(["b1", "b2", "b1"], "/");
+    expect(getDeepLinkedStack(cyclicUrl.slice(1))).toEqual(["b1", "b2", "b1"]);
+    const selfSplitUrl = buildStackUrl(["b1", "b1"], "/");
+    expect(getDeepLinkedStack(selfSplitUrl.slice(1))).toEqual(["b1", "b1"]);
   });
 });
 

@@ -68,6 +68,7 @@ const smokeConsoleErrors = [];
 let quitting = false;
 let quitInProgress = false;
 let lastSummary = null;
+let lastTraySignature = null;
 
 function parsedMilliseconds(value, fallback) {
   if (value === undefined || value === null || value === "") return fallback;
@@ -318,8 +319,23 @@ function setTrayMenu(summary) {
   );
 }
 
+function traySignature(summary) {
+  return JSON.stringify({
+    trayTitle: summary.trayTitle || "",
+    tooltip: summary.tooltip || "",
+    dockBadge: summary.dockBadge || "",
+    menuSummary: summary.menuSummary || "",
+    active: (summary.activeTopics || []).map((t) => `${t.name}:${t.label}`),
+    failed: (summary.recentFailedTopics || []).map((t) => `${t.name}:${t.label}`),
+    overflow: summary.failedOverflowCount || 0,
+  });
+}
+
 function updateTray(summary) {
   lastSummary = summary;
+  const signature = traySignature(summary);
+  if (signature === lastTraySignature) return;
+  lastTraySignature = signature;
   if (tray) {
     tray.setTitle(summary.trayTitle);
     tray.setToolTip(summary.tooltip);
@@ -331,6 +347,7 @@ function updateTray(summary) {
 }
 
 function updateTrayError(error) {
+  lastTraySignature = null;
   if (!tray) return;
   const message = String(error?.message || error || "unknown error").slice(0, 160);
   tray.setTitle("!");

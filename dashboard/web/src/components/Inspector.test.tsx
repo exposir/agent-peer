@@ -659,4 +659,64 @@ describe("@partition inspector interactions", () => {
     ).not.toBeInTheDocument();
     expect(screen.getByText("lineage")).toBeVisible();
   });
+
+  it("resets a drilled pane back to its detail tab when re-drilled via drillNonce or depth change", async () => {
+    const user = userEvent.setup();
+    const branchTopic = makeTopic("root.b1", "idle", { parent: "root" });
+    mocks.detail = makeDetail(branchTopic, [], {
+      turns: [
+        {
+          index: 1,
+          who: "claude",
+          timestamp: "2026-12-22 17:00:00 CST",
+          body: "分支正文输出",
+        },
+      ],
+    });
+    const allTopics = [makeTopic("root", "idle", { branches: ["root.b1"] }), branchTopic];
+    const { rerender } = render(
+      <Inspector
+        topics={allTopics}
+        selectedTopic="root.b1"
+        parentPaneTopic="root"
+        paneRole="drilled"
+        paneDepth={1}
+        drillNonce={1}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: /Transcript/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // User manually switches drilled pane to Flow tab
+    await user.click(screen.getByRole("tab", { name: /编排/ }));
+    expect(screen.getByRole("tab", { name: /编排/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    // Clicking the same node again increments drillNonce and brings the drilled pane back to detail view
+    rerender(
+      <Inspector
+        topics={allTopics}
+        selectedTopic="root.b1"
+        parentPaneTopic="root"
+        paneRole="drilled"
+        paneDepth={1}
+        drillNonce={2}
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("tab", { name: /Transcript/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  });
 });
