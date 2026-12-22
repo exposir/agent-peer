@@ -15,6 +15,7 @@ import {
   isPeerScriptCommand,
   parsePlanMarkdown,
   parseTranscript,
+  parseUsageJsonl,
 } from "../src/peer-store.mjs";
 
 async function fixture(t) {
@@ -640,6 +641,191 @@ test("corrupt state.json and cleaned worktree degrade to null", async (t) => {
   ]) {
     assert.equal(empty.topic[field], null);
   }
+});
+
+test("parseUsageJsonl sums turns, skips corrupt lines, and returns null when empty", () => {
+  const text = [
+    JSON.stringify({
+      turn: 1,
+      time: "2026-12-22T10:00:00Z",
+      agent: "claude",
+      model: "opus",
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_tokens: 300,
+      cache_write_tokens: 40,
+      cost_usd: 0.01,
+      duration_ms: 1000,
+    }),
+    "{not json",
+    "",
+    JSON.stringify({ nope: true }),
+    JSON.stringify({
+      turn: 2,
+      time: "2026-12-22T10:01:00Z",
+      agent: "claude",
+      input_tokens: 50,
+      output_tokens: 10,
+      cache_read_tokens: 100,
+      cost_usd: 0.02,
+      duration_ms: 500,
+    }),
+  ].join("\n");
+
+  assert.deepEqual(parseUsageJsonl(text), {
+    turns: 3,
+    inputTokens: 150,
+    outputTokens: 30,
+    cacheReadTokens: 400,
+    cacheWriteTokens: 40,
+    totalTokens: 180,
+    costUsd: 0.03,
+    durationMs: 1500,
+  });
+  assert.equal(parseUsageJsonl(""), null);
+  assert.equal(parseUsageJsonl("{broken\n\n"), null);
+  assert.equal(parseUsageJsonl(null), null);
+});
+
+test("topic usage comes from usage.jsonl, falls back to state.json.usage, else null", async (t) => {
+  const { peerHome } = await fixture(t);
+  const jsonlDir = path.join(peerHome, "topics", "with-usage");
+  await write(path.join(jsonlDir, "meta"), "agent=claude\n");
+  await write(
+    path.join(jsonlDir, "usage.jsonl"),
+    [
+      JSON.stringify({
+        turn: 1,
+        input_tokens: 1000,
+        output_tokens: 200,
+        cache_read_tokens: 500,
+        cache_write_tokens: 50,
+        cost_usd: 0.0125,
+        duration_ms: 1200,
+      }),
+      JSON.stringify({
+        turn: 2,
+        input_tokens: 100,
+        output_tokens: 30,
+        cost_usd: 0.0025,
+        duration_ms: 300,
+      }),
+    ].join("\n"),
+  );
+  // state.json fallback must lose to usage.jsonl when both exist.
+  await write(
+    path.join(jsonlDir, "state.json"),
+    JSON.stringify({
+      usage: { turns: 9, input_tokens: 9999, output_tokens: 999 },
+    }),
+  );
+
+  const stateDir = path.join(peerHome, "topics", "state-usage");
+  await write(path.join(stateDir, "meta"), "agent=codex\n");
+  await write(
+    path.join(stateDir, "state.json"),
+    JSON.stringify({
+      project: "/work/repo",
+      usage: {
+        turns: 4,
+        input_tokens: 4000,
+        output_tokens: 800,
+        cache_read_tokens: 1000,
+        cache_write_tokens: 200,
+        cost_usd: 0.25,
+        duration_ms: 9000,
+      },
+    }),
+  );
+
+  const bareDir = path.join(peerHome, "topics", "no-usage");
+  await write(path.join(bareDir, "meta"), "agent=qoder\n");
+  await write(path.join(bareDir, "state.json"), JSON.stringify({ usage: { turns: 0 } }));
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const jsonl = await store.getTopic("with-usage");
+  const state = await store.getTopic("state-usage");
+  const bare = await store.getTopic("no-usage");
+
+  assert.deepEqual(jsonl.topic.usage, {
+    turns: 2,
+    inputTokens: 1100,
+    outputTokens: 230,
+    cacheReadTokens: 500,
+    cacheWriteTokens: 50,
+    totalTokens: 1330,
+    costUsd: 0.015,
+    durationMs: 1500,
+  });
+  assert.deepEqual(state.topic.usage, {
+    turns: 4,
+    inputTokens: 4000,
+    outputTokens: 800,
+    cacheReadTokens: 1000,
+    cacheWriteTokens: 200,
+    totalTokens: 4800,
+    costUsd: 0.25,
+    durationMs: 9000,
+  });
+  assert.equal(bare.topic.usage, null);
+});
+
+test("getOverview aggregates usage across visible topics", async (t) => {
+  const { peerHome } = await fixture(t);
+  const firstDir = path.join(peerHome, "topics", "topic-a");
+  const secondDir = path.join(peerHome, "topics", "topic-b");
+  await write(path.join(firstDir, "meta"), "agent=claude\n");
+  await write(
+    path.join(firstDir, "usage.jsonl"),
+    JSON.stringify({
+      turn: 1,
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_tokens: 10,
+      cache_write_tokens: 5,
+      cost_usd: 0.1,
+      duration_ms: 100,
+    }),
+  );
+  await write(path.join(secondDir, "meta"), "agent=codex\n");
+  await write(
+    path.join(secondDir, "state.json"),
+    JSON.stringify({
+      usage: {
+        turns: 2,
+        input_tokens: 200,
+        output_tokens: 40,
+        cache_read_tokens: 20,
+        cache_write_tokens: 10,
+        cost_usd: 0.2,
+        duration_ms: 200,
+      },
+    }),
+  );
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const overview = await store.getOverview();
+  const byName = Object.fromEntries(overview.topics.map((topic) => [topic.name, topic]));
+
+  assert.equal(byName["topic-a"].usage.totalTokens, 120);
+  assert.equal(byName["topic-b"].usage.totalTokens, 240);
+  assert.deepEqual(overview.stats.usage, {
+    turns: 3,
+    inputTokens: 300,
+    outputTokens: 60,
+    cacheReadTokens: 30,
+    cacheWriteTokens: 15,
+    totalTokens: 360,
+    costUsd: 0.3,
+    durationMs: 300,
+  });
+
+  const emptyStore = new PeerStore({
+    peerHome: path.join(peerHome, "empty-home"),
+    procInspector: inspectorFor(),
+  });
+  const emptyOverview = await emptyStore.getOverview();
+  assert.equal(emptyOverview.stats.usage, null);
 });
 
 test("boardEntries parses own board.jsonl, skips bad lines, and sorts by seq", async (t) => {
