@@ -59,22 +59,22 @@ type App struct {
 
 // AskOpts is the structured internal invocation contract for running one topic turn.
 type AskOpts struct {
-	Ctx         context.Context
-	Topic       string
-	Agent       string
-	Scope       string
-	CWD         string
-	Wait        bool
-	Uses        string
-	Model       string
-	Readonly    bool
-	Offline     bool
-	Msg         string
-	GoalHint    string
-	Out         io.Writer // defaults to App.Stdout if nil
-	Err         io.Writer // defaults to App.Stderr if nil
-	KeepLocks   bool      // caller manages LM.ReleaseAll
-	TimeoutSec  int       // overrides Cfg.TimeoutSec when > 0
+	Ctx        context.Context
+	Topic      string
+	Agent      string
+	Scope      string
+	CWD        string
+	Wait       bool
+	Uses       string
+	Model      string
+	Readonly   bool
+	Offline    bool
+	Msg        string
+	GoalHint   string
+	Out        io.Writer // defaults to App.Stdout if nil
+	Err        io.Writer // defaults to App.Stderr if nil
+	KeepLocks  bool      // caller manages LM.ReleaseAll
+	TimeoutSec int       // overrides Cfg.TimeoutSec when > 0
 }
 
 // NewApp initializes an App backed by the process environment and standard streams.
@@ -111,6 +111,16 @@ func (a *App) Dispatch(args []string) int {
 	}
 	sub := args[0]
 	rest := args[1:]
+	if sub == "--help" || sub == "-h" || sub == "help" {
+		fmt.Fprintln(a.Stdout, usageBanner)
+		return 0
+	}
+	for _, arg := range rest {
+		if arg == "--help" || arg == "-h" {
+			fmt.Fprintln(a.Stdout, usageBanner)
+			return 0
+		}
+	}
 	switch sub {
 	case "say":
 		return a.cmdSayOrNew("say", rest)

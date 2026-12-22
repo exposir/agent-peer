@@ -311,6 +311,7 @@ func TestSpawnValidationAndFailureExitCodes(t *testing.T) {
 		want  string
 	}{
 		{"no-header", []string{"--scope", "S"}, "没有标签的纯文本\n", "spawn 输入需以 @标签"},
+		{"agent-after-flags", []string{"--scope", "S", "claude"}, "没有标签的纯文本\n", "spawn 输入需以 @标签"},
 		{"agent-and-mix", []string{"dst", "--mix", "dst:2,codex:2", "--scope", "S"}, "@a1\n任务1\n", "spawn 不能同时指定单个 agent"},
 		{"preamble-agent", []string{"--scope", "S"}, "@preamble [claude]\n非法头\n@a1\n内容\n", "@preamble 不能指定 agent"},
 		{"empty-block", []string{"--scope", "S"}, "@empty_task\n\n", "spawn 子任务 @empty_task 内容为空"},
@@ -626,6 +627,7 @@ func TestDiscussParseAndValidation(t *testing.T) {
 	}{
 		{[]string{"qoder", "-n", "1", "--scope", "S"}, "-n/--agents 必须是 2-100 的整数"},
 		{[]string{"qoder", "--rounds", "0", "--scope", "S"}, "--rounds 必须是 1-20 的整数"},
+		{[]string{"--rounds", "0", "--scope", "S", "qoder"}, "--rounds 必须是 1-20 的整数"},
 		{[]string{"qoder", "--parallel", "0", "--scope", "S"}, "--parallel 必须是正整数"},
 		{[]string{"qoder", "--timeout", "5", "--scope", "S"}, "--timeout 必须是 ≥10 的整数"},
 		{[]string{"qoder", "--readonly", "--worktree", "--scope", "S"}, "--readonly 与 --worktree 不能同时使用"},

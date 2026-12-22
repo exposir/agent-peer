@@ -726,3 +726,45 @@ func TestRunAskKeepLocks(t *testing.T) {
 		t.Fatal("ReleaseAll did not release lock")
 	}
 }
+
+func TestCLIHelpAndTrailingAgent(t *testing.T) {
+	e := newCoreTestEnv(t)
+
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}, {"say", "--help"}, {"discuss", "claude", "-h"}} {
+		rc, out, errS := e.run(args, "")
+		if rc != 0 || !strings.Contains(out, "peer.sh say") {
+			t.Fatalf("%v: rc=%d out=%q err=%q", args, rc, out, errS)
+		}
+	}
+
+	// agent 别名放在 flag 之后也按同一 agent 绑定
+	rc, out, errS := e.run([]string{"say", "--scope", "S1", "--wait", "qoder"}, "居尾 qoder")
+	if rc != 0 || !strings.Contains(out, "qoder 回答") {
+		t.Fatalf("say trailing agent rc=%d out=%q err=%q", rc, out, errS)
+	}
+	if !coreFileExists(filepath.Join(e.home, "current", "S1", "qoder")) {
+		t.Fatal("say trailing agent did not bind current topic")
+	}
+	rc, _, errS = e.run([]string{"new", "--scope", "S1", "pi"}, "居尾 pi")
+	if rc != 0 {
+		t.Fatalf("new trailing agent rc=%d err=%q", rc, errS)
+	}
+	if !coreFileExists(filepath.Join(e.home, "current", "S1", "pi")) {
+		t.Fatal("new trailing agent did not bind current topic")
+	}
+
+	// 已有前导 agent 时再给已知别名、未知裸参数或未知 flag 仍拒绝
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"say", "--scope", "S1", "qoder", "pi"}, "未知参数：pi"},
+		{[]string{"say", "--scope", "S1", "--bogus"}, "未知参数：--bogus"},
+		{[]string{"say", "--scope", "S1", "nobody"}, "未知参数：nobody"},
+	} {
+		rc, _, errS := e.run(tc.args, "x")
+		if rc != 1 || !strings.Contains(errS, tc.want) {
+			t.Fatalf("%v rc=%d err=%q want %q", tc.args, rc, errS, tc.want)
+		}
+	}
+}

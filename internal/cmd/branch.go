@@ -556,6 +556,13 @@ func (a *App) cmdFork(args []string) int {
 			model = v
 			i += 2
 		default:
+			if agent == "" {
+				if ag, err := store.NormalizeAgent(arg); err == nil {
+					agent = ag
+					i++
+					continue
+				}
+			}
 			return brFail(a, "未知参数：%s", arg)
 		}
 	}

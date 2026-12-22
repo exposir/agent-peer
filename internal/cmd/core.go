@@ -807,6 +807,13 @@ func (a *App) cmdSayOrNew(mode string, args []string) int {
 			model = args[1]
 			args = args[2:]
 		default:
+			if agent == "" {
+				if ag, ok := coreKnownAgent(arg); ok {
+					agent = ag
+					args = args[1:]
+					continue
+				}
+			}
 			a.errf("peer: 未知参数：%s", arg)
 			return 1
 		}

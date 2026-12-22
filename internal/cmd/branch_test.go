@@ -175,6 +175,7 @@ func TestForkValidationErrors(t *testing.T) {
 		{"bad-agent", []string{"nope", "--scope", "S"}, "x", "不支持的 agent：nope"},
 		{"no-current-topic", []string{"--scope", "S2"}, "x", "作用域 S2 里没有当前话题：先用 say 建主话题，或用 --from 指定"},
 		{"agent-no-current", []string{"claude", "--scope", "S2"}, "x", "作用域 S2 里 claude 没有当前话题：先用 say 建主话题，或用 --from 指定"},
+		{"agent-after-flags", []string{"--scope", "S2", "claude"}, "x", "作用域 S2 里 claude 没有当前话题：先用 say 建主话题，或用 --from 指定"},
 		{"main-missing", []string{"--scope", "S", "--from", "ghost"}, "x", "主话题不存在：ghost"},
 		{"from-branch", []string{"--scope", "S", "--from", "main1.b1-old"}, "x", "main1.b1-old 本身是分支，从主话题分出：--from main1（或用 --inherit main1.b1-old 继承其上下文）"},
 		{"inherit-missing", []string{"--scope", "S", "--inherit", "ghost"}, "x", "待继承的源话题不存在：ghost"},

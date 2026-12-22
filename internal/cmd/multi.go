@@ -632,6 +632,12 @@ func (a *App) cmdSpawn(args []string) int {
 		case "--offline":
 			offline = true
 		default:
+			if singleAgent == "" {
+				if ag, err := store.NormalizeAgent(args[i]); err == nil {
+					singleAgent = ag
+					continue
+				}
+			}
 			a.errf("peer: 未知参数：%s", args[i])
 			return 1
 		}
@@ -1005,19 +1011,19 @@ type mvDiscussCtx struct {
 	asyncDeadline  time.Time     // optional override for tests; defaults to start + optTimeout*optRounds
 	minAsyncRemain time.Duration // minimum remaining wall time to start a new async turn
 	from           string
-	pdir        string
-	cwd         string
-	scope       string
-	preamble    string
-	k           int
-	optRounds   int
-	optTimeout  int
-	effParallel int
-	verifyCmd   string
-	model       string
-	readonly    bool
-	offline     bool
-	branches    []mvDiscBranch
+	pdir           string
+	cwd            string
+	scope          string
+	preamble       string
+	k              int
+	optRounds      int
+	optTimeout     int
+	effParallel    int
+	verifyCmd      string
+	model          string
+	readonly       bool
+	offline        bool
+	branches       []mvDiscBranch
 }
 
 type mvDiscBranch struct {
@@ -1292,6 +1298,12 @@ func (a *App) cmdDiscuss(args []string) int {
 		case "--async":
 			asyncMode = true
 		default:
+			if singleAgent == "" {
+				if ag, err := store.NormalizeAgent(args[i]); err == nil {
+					singleAgent = ag
+					continue
+				}
+			}
 			a.errf("peer: 未知参数：%s", args[i])
 			return 1
 		}
