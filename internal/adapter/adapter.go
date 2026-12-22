@@ -1,0 +1,349 @@
+package adapter
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/exposir/agent-peer/internal/proc"
+	"github.com/exposir/agent-peer/internal/store"
+)
+
+// CheckCLI verifies the agent's underlying CLI is on PATH, matching peer.sh check_cli().
+func CheckCLI(agent string) error {
+	canonical, err := store.NormalizeAgent(agent)
+	if err != nil {
+		return err
+	}
+	cli := store.AgentCLI(canonical)
+	if _, err := exec.LookPath(cli); err != nil {
+		return fmt.Errorf("%s 的命令行 %s 没装", canonical, cli)
+	}
+	return nil
+}
+
+// DefaultAgent picks the first installed CLI following store.AgentOrder.
+func DefaultAgent() (string, error) {
+	for _, ag := range store.AgentOrder {
+		if _, err := exec.LookPath(store.AgentCLI(ag)); err == nil {
+			return ag, nil
+		}
+	}
+	return "", fmt.Errorf("没有可用的 agent 命令行（%s 都没装）", strings.Join(store.AgentOrder, " "))
+}
+
+// Run dispatches one agent turn, mirroring peer.sh call_<agent>.
+// Process failures are reported via RunResult.ExitCode; error is only for
+// setup/IO failures that prevented producing a normal adapter result.
+func Run(opts RunOpts) (RunResult, error) {
+	agent, err := store.NormalizeAgent(opts.Agent)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if opts.RawLog == "" {
+		return RunResult{}, fmt.Errorf("adapter: RawLog 不能为空")
+	}
+	env, err := buildEnv(opts)
+	if err != nil {
+		return RunResult{Session: opts.Session, AnswerFile: opts.RawLog + ".answer"}, err
+	}
+	model := modelForAgent(opts, agent)
+	switch agent {
+	case "claude":
+		return runClaude(opts, env, model)
+	case "codex":
+		return runCodex(opts, env, model)
+	case "qoder":
+		return runQoder(opts, env, model)
+	case "pi":
+		return runPi(opts, env, model)
+	case "opencode":
+		return runOpencode(opts, env, model)
+	case "dst":
+		return runDst(opts, env, model)
+	default:
+		return RunResult{}, fmt.Errorf("不支持的 agent：%s", agent)
+	}
+}
+
+func buildEnv(opts RunOpts) ([]string, error) {
+	peerHome, selfBin := "", ""
+	if opts.Cfg != nil {
+		peerHome = opts.Cfg.PeerHome
+		selfBin = opts.Cfg.SelfBin
+	}
+	if peerHome == "" {
+		peerHome = os.Getenv("PEER_HOME")
+	}
+	if peerHome == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			peerHome = filepath.Join(h, ".peer")
+		}
+	}
+	if selfBin == "" {
+		selfBin = os.Getenv("PEER_BIN")
+	}
+	if selfBin == "" {
+		if exe, err := os.Executable(); err == nil {
+			selfBin = exe
+		}
+	}
+	eopts := proc.EnvOpts{
+		Bin:       selfBin,
+		RootTopic: opts.RootTopic,
+		Topic:     opts.Topic,
+		Readonly:  opts.Readonly,
+		Offline:   opts.Offline,
+		PeerHome:  peerHome,
+	}
+	if opts.Offline {
+		obin, err := proc.EnsureOfflineBin(peerHome)
+		if err != nil {
+			return nil, err
+		}
+		eopts.OfflineBin = obin
+	}
+	return proc.BuildChildEnv(os.Environ(), eopts), nil
+}
+
+func modelForAgent(opts RunOpts, agent string) string {
+	if opts.Model != "" {
+		return opts.Model
+	}
+	if opts.Cfg != nil {
+		return opts.Cfg.ModelForAgent(agent)
+	}
+	return strings.TrimSpace(os.Getenv("PEER_" + strings.ToUpper(agent) + "_MODEL"))
+}
+
+func setting(opts RunOpts, key, envKey string) string {
+	if v := os.Getenv(envKey); v != "" {
+		return v
+	}
+	if opts.Cfg != nil {
+		return opts.Cfg.ConfigGet(key)
+	}
+	return ""
+}
+
+func fallbackAbortSec(opts RunOpts) int {
+	if v := strings.TrimSpace(os.Getenv("PEER_FALLBACK_ABORT_SEC")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	if opts.Cfg != nil && opts.Cfg.FallbackAbort > 0 {
+		return opts.Cfg.FallbackAbort
+	}
+	return 15
+}
+
+func runCommand(opts RunOpts, env []string, name string, args []string, watcher func(context.Context, func())) (proc.ExecResult, error) {
+	raw := opts.RawLog
+	if err := os.MkdirAll(filepath.Dir(raw), 0o755); err != nil {
+		return proc.ExecResult{ExitCode: 127}, err
+	}
+	f, err := os.OpenFile(raw, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return proc.ExecResult{ExitCode: 127}, err
+	}
+	defer f.Close()
+
+	bin := lookPathInEnv(name, env)
+	if bin == "" {
+		bin = name
+	}
+	timeout := 1800 * time.Second
+	if opts.Cfg != nil && opts.Cfg.TimeoutSec > 0 {
+		timeout = time.Duration(opts.Cfg.TimeoutSec) * time.Second
+	}
+	roundsDir := ""
+	if opts.Cfg != nil {
+		roundsDir = opts.Cfg.RoundsDir()
+	}
+	res, err := proc.ExecWithTimeout(context.Background(), bin, args, proc.ExecOpts{
+		Dir:       opts.CWD,
+		Env:       env,
+		Stdout:    f,
+		Stderr:    f,
+		Timeout:   timeout,
+		LockDir:   opts.LockDir,
+		RoundsDir: roundsDir,
+		Watcher:   watcher,
+	})
+	_ = f.Close()
+	return res, err
+}
+
+func lookPathInEnv(name string, env []string) string {
+	if strings.ContainsRune(name, os.PathSeparator) {
+		return name
+	}
+	pathVal, ok := "", false
+	for _, kv := range env {
+		if k, v, found := strings.Cut(kv, "="); found && k == "PATH" {
+			pathVal, ok = v, true
+		}
+	}
+	if !ok {
+		pathVal = os.Getenv("PATH")
+	}
+	for _, dir := range filepath.SplitList(pathVal) {
+		if dir == "" {
+			dir = "."
+		}
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+func setEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, prefix+val)
+}
+
+func unsetEnvVars(env []string, keys ...string) []string {
+	drop := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		drop[k] = true
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && drop[k] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+func stderrOf(opts RunOpts) io.Writer {
+	if opts.Stderr != nil {
+		return opts.Stderr
+	}
+	return os.Stderr
+}
+
+func cleanSidecars(opts RunOpts) {
+	_ = os.Remove(opts.RawLog + ".answer")
+	_ = os.Remove(opts.RawLog + ".err")
+}
+
+func writeText(path, content string) {
+	_ = os.WriteFile(path, []byte(content), 0o644)
+}
+
+func appendText(path, content string) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(content)
+}
+
+func makeRunResult(opts RunOpts, session string, rc int, timedOut bool) RunResult {
+	ans, _ := os.ReadFile(opts.RawLog + ".answer")
+	return RunResult{
+		Session:    session,
+		Answer:     string(ans),
+		AnswerFile: opts.RawLog + ".answer",
+		ExitCode:   rc,
+		TimedOut:   timedOut,
+	}
+}
+
+func splitModelEffort(spec string) (string, string) {
+	if i := strings.IndexByte(spec, '#'); i >= 0 {
+		return spec[:i], spec[i+1:]
+	}
+	return spec, ""
+}
+
+func uuidV4Lower() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		now := time.Now().UnixNano()
+		for i := range b {
+			b[i] = byte(now >> (uint(i%8) * 8))
+		}
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// parseJSONMap parses a trimmed JSON line; ok is false on non-object/invalid JSON.
+func parseJSONMap(line string) (map[string]any, bool) {
+	var v any
+	if err := json.Unmarshal([]byte(line), &v); err != nil {
+		return nil, false
+	}
+	m, ok := v.(map[string]any)
+	return m, ok
+}
+
+func jsonStringify(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(b)
+}
+
+func pyTruthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case float64:
+		return x != 0
+	case []any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	default:
+		return true
+	}
+}
+
+func fieldStr(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func fieldMap(m map[string]any, key string) map[string]any {
+	if m == nil {
+		return nil
+	}
+	if mm, ok := m[key].(map[string]any); ok {
+		return mm
+	}
+	return nil
+}
