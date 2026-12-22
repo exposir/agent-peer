@@ -47,6 +47,17 @@ export interface BoardEntry {
   text: string;
 }
 
+export interface UsageStats {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  durationMs: number;
+}
+
 export interface BoardTask {
   id: number;
   parentId?: number | null;
@@ -57,6 +68,8 @@ export interface BoardTask {
   result: string;
   createdAt?: string | null;
   updatedAt?: string | null;
+  verifyCmd?: string | null;
+  verifyCwd?: string | null;
 }
 
 export interface TopicSummary {
@@ -83,6 +96,16 @@ export interface TopicSummary {
   peerState?: PeerState | null;
   goal?: string | null;
   summary?: string | null;
+  usage?: UsageStats | null;
+  closedAt?: string | null;
+  mergedAt?: string | null;
+  hasBoard?: boolean;
+  boardSummary?: {
+    posts: number;
+    tasksTotal: number;
+    tasksDone: number;
+    converged: boolean;
+  } | null;
 }
 
 export interface ResourceLock {
@@ -111,6 +134,7 @@ export interface Overview {
     unmergedBranches: number;
     quotaFallbacks: number;
     byAgent: Record<string, number>;
+    usage?: UsageStats | null;
   };
   locks: ResourceLock[];
   scopes: ScopeState[];
@@ -191,6 +215,138 @@ export interface ClearDeadlockResult extends OpsResult {
   topic: string;
   cleared: boolean;
   markerRemoved: boolean;
+}
+
+export type OrchestrationMode =
+  | "discuss_async"
+  | "discuss"
+  | "spawn"
+  | "fork"
+  | "plan"
+  | "solo";
+export type OrchestrationStageKey =
+  | "dispatch"
+  | "execute"
+  | "board"
+  | "converge";
+export type OrchestrationStageStatus =
+  | "done"
+  | "active"
+  | "warning"
+  | "error"
+  | "idle";
+
+export interface OrchestrationStage {
+  key: OrchestrationStageKey;
+  label: string;
+  status: OrchestrationStageStatus;
+  detail: string;
+}
+
+export interface OrchestrationNode {
+  name: string;
+  label: string;
+  parent: string | null;
+  role: "root" | "branch";
+  agent: string | null;
+  model: string | null;
+  status: TopicStatus;
+  peerState: PeerState | null;
+  goal: string | null;
+  task: string | null;
+  summary: string | null;
+  turns: number;
+  durationMs: number;
+  startAt: string | null;
+  endAt: string | null;
+  updatedAt: string | null;
+  worktreeBranch: string | null;
+  mergedAt: string | null;
+  closedAt: string | null;
+  quotaFallbackCount: number;
+  isRunning: boolean;
+  runningElapsedSec: number | null;
+  usage: UsageStats | null;
+  taskIds: number[];
+  postCount: number;
+  hasError: boolean;
+}
+
+export interface OrchestrationEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind: "dispatch" | "board_post" | "board_task" | "converge" | "merge" | "plan_dep";
+  label?: string;
+  active?: boolean;
+}
+
+export interface TimelineSpan {
+  id: string;
+  topic: string;
+  label: string;
+  round: number;
+  agent: string | null;
+  model: string | null;
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  status: "running" | "done" | "error" | "fallback";
+  tokens: number;
+  costUsd: number;
+  logFile: string | null;
+  estimated: boolean;
+}
+
+export interface BoardEventTick {
+  seq: number;
+  timeMs: number;
+  time: string;
+  topic: string;
+  author: string;
+  kind: string;
+  taskId: number | null;
+  replyTo: number | null;
+  preview: string;
+}
+
+export interface OrchestrationPayload {
+  generatedAt: string;
+  requestedTopic: string;
+  rootTopic: string;
+  mode: OrchestrationMode;
+  goal: string | null;
+  summaryText: string | null;
+  stages: OrchestrationStage[];
+  metrics: {
+    nodeCount: number;
+    branchCount: number;
+    runningCount: number;
+    failedCount: number;
+    mergedCount: number;
+    peakConcurrency: number;
+    wallDurationMs: number;
+    medianBranchDurationMs: number;
+    postsCount: number;
+    tasksTotal: number;
+    tasksDone: number;
+    converged: boolean;
+    usage: UsageStats | null;
+  };
+  timeWindow: { startMs: number | null; endMs: number | null; durationMs: number };
+  nodes: OrchestrationNode[];
+  edges: OrchestrationEdge[];
+  timeline: TimelineSpan[];
+  boardTicks: BoardEventTick[];
+  board: {
+    source: "sqlite" | "mirror" | "none";
+    head: number;
+    counts: Record<string, number>;
+    posts: BoardEntry[];
+    tasks: BoardTask[];
+  };
+  plan: Plan | null;
+  artifacts: Array<{ name: string; bytes: number; mtime: string | null }>;
 }
 
 export interface ClearDeadlocksResult extends OpsResult {

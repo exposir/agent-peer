@@ -74,6 +74,7 @@ function SortableColumn({
   onSelect,
   onRequestClose,
   onRequestClearDeadlocks,
+  onOpenFlow,
 }: {
   column: BoardColumnModel;
   index: number;
@@ -84,6 +85,7 @@ function SortableColumn({
   onSelect: (name: string) => void;
   onRequestClose: (topic: TopicSummary) => void;
   onRequestClearDeadlocks: (topics: TopicSummary[]) => void;
+  onOpenFlow?: (name: string) => void;
 }) {
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
   const collapsed = useDashboardStore(
@@ -241,6 +243,7 @@ function SortableColumn({
                       onSelect={onSelect}
                       onTogglePin={togglePinned}
                       onRequestClose={onRequestClose}
+                      onOpenFlow={onOpenFlow}
                     />
                   ))}
                 </div>
@@ -258,11 +261,13 @@ export function BoardView({
   latestEvents,
   onSelect,
   onRefresh,
+  onOpenFlow,
 }: {
   topics: TopicSummary[];
   latestEvents: LatestEventMap;
   onSelect: (name: string) => void;
   onRefresh?: () => void;
+  onOpenFlow?: (name: string) => void;
 }) {
   const filters = useDashboardStore((state) => state.filters);
   const columnOrder = useDashboardStore((state) => state.columnOrder);
@@ -410,6 +415,7 @@ export function BoardView({
               onSelect={onSelect}
               onRequestClose={closeActions.requestTopicClose}
               onRequestClearDeadlocks={closeActions.requestDeadlocksClose}
+              onOpenFlow={onOpenFlow}
             />
           ))}
         </div>

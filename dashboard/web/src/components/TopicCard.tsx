@@ -5,6 +5,7 @@ import {
   Bot,
   CircleStop,
   Clock3,
+  Coins,
   Cpu,
   FolderGit2,
   GitBranch,
@@ -14,6 +15,7 @@ import {
   PinOff,
   Radio,
   TriangleAlert,
+  Workflow,
 } from "lucide-react";
 
 import type { BoardColumnId } from "../lib/board";
@@ -24,6 +26,7 @@ import {
   statusTone,
   truncateMiddle,
 } from "../lib/format";
+import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn } from "../lib/utils";
 import type { RawEvent, TopicSummary } from "../types";
 import { Badge, IconButton } from "./ui/primitives";
@@ -37,6 +40,7 @@ export interface TopicCardProps {
   onSelect: (name: string) => void;
   onTogglePin: (name: string) => void;
   onRequestClose: (topic: TopicSummary) => void;
+  onOpenFlow?: (name: string) => void;
 }
 
 function timeLabel(topic: TopicSummary) {
@@ -61,6 +65,7 @@ export function TopicCard({
   onSelect,
   onTogglePin,
   onRequestClose,
+  onOpenFlow,
 }: TopicCardProps) {
   const {
     attributes,
@@ -130,6 +135,26 @@ export function TopicCard({
           </Badge>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {onOpenFlow &&
+            (topic.branches.length > 0 ||
+              topic.hasBoard ||
+              Boolean(topic.boardSummary) ||
+              Boolean(topic.worktreeBranch)) && (
+              <IconButton
+                label={`在编排流中查看 ${topic.name}`}
+                size="xs"
+                variant="ghost"
+                className="topic-flow-action"
+                data-topic-action="open-flow"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenFlow(topic.name);
+                }}
+                onPointerDown={(event) => event.stopPropagation()}
+              >
+                <Workflow className="h-3 w-3" />
+              </IconButton>
+            )}
           {(topic.status === "deadlock" ||
             topic.status === "stalled" ||
             topic.status === "running") && (
@@ -229,6 +254,18 @@ export function TopicCard({
             {topic.branches.length}
           </span>
         )}
+        {topic.usage &&
+        (topic.usage.totalTokens > 0 || topic.usage.costUsd > 0) ? (
+          <span
+            className="foot-chip"
+            data-topic-usage
+            title={`tokens ${topic.usage.totalTokens} · cost $${topic.usage.costUsd.toFixed(4)} · cache ${topic.usage.cacheReadTokens}↓/${topic.usage.cacheWriteTokens}↑`}
+          >
+            <Coins className="h-3 w-3" />
+            {formatTokens(topic.usage.totalTokens)} ·{" "}
+            {formatCostUsd(topic.usage.costUsd)}
+          </span>
+        ) : null}
         {topic.quotaFallbackCount > 0 && (
           <Badge tone="amber" mono>
             ↓{topic.quotaFallbackCount}
