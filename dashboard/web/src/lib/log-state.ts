@@ -1,5 +1,8 @@
 import type { RawEvent } from "../types";
 
+export const MAX_LIVE_EVENTS = 1200;
+export const MAX_RAW_TEXT_CHARS = 16_384;
+
 export interface LogState {
   file: string;
   offset: number;
@@ -7,6 +10,8 @@ export interface LogState {
   rawText: string;
   sequenceGap: boolean;
   awaitingSnapshot: boolean;
+  /** Internal O(1) deduplication set carried across incremental appends */
+  _seenKeys?: Set<string>;
 }
 
 function eventKey(event: RawEvent, index: number) {
@@ -20,14 +25,22 @@ function eventKey(event: RawEvent, index: number) {
   ].join("\u0000");
 }
 
+function capRawText(value: string): string {
+  return value.length > MAX_RAW_TEXT_CHARS
+    ? value.slice(-MAX_RAW_TEXT_CHARS)
+    : value;
+}
+
 export function dedupeEvents(events: RawEvent[]) {
   const seen = new Set<string>();
-  return events.filter((event, index) => {
-    const key = eventKey(event, index);
-    if (seen.has(key)) return false;
+  const out: RawEvent[] = [];
+  for (let i = 0; i < events.length; i += 1) {
+    const key = eventKey(events[i], i);
+    if (seen.has(key)) continue;
     seen.add(key);
-    return true;
-  });
+    out.push(events[i]);
+  }
+  return out;
 }
 
 export function createLogState(file = ""): LogState {
@@ -38,26 +51,40 @@ export function createLogState(file = ""): LogState {
     rawText: "",
     sequenceGap: false,
     awaitingSnapshot: false,
+    _seenKeys: new Set<string>(),
   };
 }
 
 export function applySnapshot(
   state: LogState,
   payload: Partial<LogState> & { bytes?: number; rawTail?: string },
-) {
+): LogState {
   const offset = Math.max(0, Number(payload.offset ?? payload.bytes ?? 0));
+  const deduped = dedupeEvents(
+    Array.isArray(payload.events) ? payload.events : [],
+  );
+  const capped =
+    deduped.length > MAX_LIVE_EVENTS
+      ? deduped.slice(-MAX_LIVE_EVENTS)
+      : deduped;
+  const seen = new Set<string>();
+  for (let i = 0; i < capped.length; i += 1) {
+    seen.add(eventKey(capped[i], i));
+  }
+  const raw =
+    typeof payload.rawTail === "string"
+      ? payload.rawTail
+      : typeof payload.rawText === "string"
+        ? payload.rawText
+        : "";
   return {
     file: String(payload.file || state.file || ""),
     offset: Number.isFinite(offset) ? offset : 0,
-    events: dedupeEvents(Array.isArray(payload.events) ? payload.events : []),
-    rawText:
-      typeof payload.rawTail === "string"
-        ? payload.rawTail
-        : typeof payload.rawText === "string"
-          ? payload.rawText
-          : "",
+    events: capped,
+    rawText: capRawText(raw),
     sequenceGap: false,
     awaitingSnapshot: false,
+    _seenKeys: seen,
   };
 }
 
@@ -93,18 +120,49 @@ export function applyAppend(
   ) {
     return { ...state, file, sequenceGap: true };
   }
+
+  // O(K) incremental deduplication instead of O(E) full-array re-scan!
+  let seen = state._seenKeys;
+  if (!seen) {
+    seen = new Set<string>();
+    for (let i = 0; i < state.events.length; i += 1) {
+      seen.add(eventKey(state.events[i], i));
+    }
+  }
+  const incoming = Array.isArray(payload.events) ? payload.events : [];
+  const baseIdx = state.events.length;
+  const fresh: RawEvent[] = [];
+  for (let i = 0; i < incoming.length; i += 1) {
+    const ev = incoming[i];
+    const key = eventKey(ev, baseIdx + i);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    fresh.push(ev);
+  }
+
+  let nextEvents =
+    fresh.length > 0 ? [...state.events, ...fresh] : state.events;
+  if (nextEvents.length > MAX_LIVE_EVENTS) {
+    nextEvents = nextEvents.slice(-MAX_LIVE_EVENTS);
+    seen = new Set<string>();
+    for (let i = 0; i < nextEvents.length; i += 1) {
+      seen.add(eventKey(nextEvents[i], i));
+    }
+  }
+
+  const chunk = typeof payload.rawChunk === "string" ? payload.rawChunk : "";
+  const nextRawText = chunk
+    ? capRawText(state.rawText + chunk)
+    : state.rawText;
+
   return {
     ...state,
     file,
     offset: nextOffset,
-    events: dedupeEvents([
-      ...state.events,
-      ...(Array.isArray(payload.events) ? payload.events : []),
-    ]),
-    rawText:
-      state.rawText +
-      (typeof payload.rawChunk === "string" ? payload.rawChunk : ""),
+    events: nextEvents,
+    rawText: nextRawText,
     sequenceGap: false,
     awaitingSnapshot: false,
+    _seenKeys: seen,
   };
 }

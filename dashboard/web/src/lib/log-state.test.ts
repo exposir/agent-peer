@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 
+import { applyOverviewPatch } from "../hooks/use-overview-stream";
+import { makeTopic } from "../test/fixtures";
+import type { Overview } from "../types";
 import {
   applyAppend,
   applySnapshot,
   createLogState,
+  MAX_LIVE_EVENTS,
+  MAX_RAW_TEXT_CHARS,
   resetLogState,
 } from "./log-state";
 
@@ -60,5 +65,75 @@ describe("SSE byte cursor reducer", () => {
     });
     expect(rebuilt.awaitingSnapshot).toBe(false);
     expect(rebuilt.events).toHaveLength(1);
+  });
+
+  it("bounds rawText and events in O(K) incremental appends and preserves identity in applyOverviewPatch", () => {
+    let state = applySnapshot(createLogState("001-claude.log"), {
+      file: "001-claude.log",
+      offset: 100,
+      events: Array.from({ length: MAX_LIVE_EVENTS }, (_, idx) => ({
+        seq: idx + 1,
+        kind: "text",
+        title: `e-${idx + 1}`,
+      })),
+      rawTail: "x".repeat(MAX_RAW_TEXT_CHARS),
+    });
+
+    state = applyAppend(state, {
+      file: "001-claude.log",
+      fromOffset: 100,
+      nextOffset: 200,
+      events: [
+        { seq: MAX_LIVE_EVENTS, kind: "text", title: "dup" },
+        { seq: MAX_LIVE_EVENTS + 1, kind: "tool", title: "fresh" },
+      ],
+      rawChunk: "y".repeat(500),
+    });
+
+    expect(state.events).toHaveLength(MAX_LIVE_EVENTS);
+    expect(state.events.at(-1)?.seq).toBe(MAX_LIVE_EVENTS + 1);
+    expect(state.rawText.length).toBe(MAX_RAW_TEXT_CHARS);
+    expect(state.rawText.endsWith("y".repeat(500))).toBe(true);
+
+    const tA = makeTopic("topic-a", "idle", { updatedAt: "2026-12-24T10:00:00Z" });
+    const tB = makeTopic("topic-b", "running", { updatedAt: "2026-12-24T09:00:00Z" });
+    const base: Overview = {
+      generatedAt: "2026-12-24T10:00:00Z",
+      revision: 1,
+      peerHome: "/tmp/peer",
+      concurrency: { running: 1, limit: 10 },
+      config: {},
+      stats: {
+        totalTopics: 2,
+        running: 1,
+        stalled: 0,
+        deadlocks: 0,
+        unmergedBranches: 0,
+        quotaFallbacks: 0,
+        byAgent: { claude: 2 },
+      },
+      locks: [],
+      scopes: [],
+      topics: [tA, tB],
+    };
+
+    const updatedB = { ...tB, turns: 2, updatedAt: "2026-12-24T11:00:00Z" };
+    const next = applyOverviewPatch(base, {
+      generatedAt: "2026-12-24T11:00:00Z",
+      revision: 2,
+      baseRevision: 1,
+      concurrency: base.concurrency,
+      config: base.config,
+      stats: base.stats,
+      locks: base.locks,
+      scopes: base.scopes,
+      upserts: [updatedB],
+      removed: [],
+    });
+
+    expect(next.revision).toBe(2);
+    expect(next.topics[0]).toBe(updatedB);
+    // Untouched topic keeps strict object reference identity (`===`)!
+    expect(next.topics[1]).toBe(tA);
   });
 });

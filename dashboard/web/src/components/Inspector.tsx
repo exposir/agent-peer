@@ -535,6 +535,8 @@ function shortBranchLabel(name: string, parentName?: string | null) {
   return name;
 }
 
+const LIVE_DOM_WINDOW_STEP = 250;
+
 function LiveTab({
   topic,
   rounds,
@@ -561,6 +563,7 @@ function LiveTab({
   const [expandedEventKeys, setExpandedEventKeys] = useState<Set<string>>(
     () => new Set(),
   );
+  const [renderLimit, setRenderLimit] = useState(LIVE_DOM_WINDOW_STEP);
   const hasFamily = Boolean(familyProgress && familyProgress.descendants.length > 0);
   const defaultRawExpanded =
     !hasFamily ||
@@ -594,6 +597,7 @@ function LiveTab({
 
   useEffect(() => {
     setExpandedEventKeys(new Set());
+    setRenderLimit(LIVE_DOM_WINDOW_STEP);
   }, [file, topic.name]);
 
   const singleProgress = useMemo(
@@ -619,6 +623,9 @@ function LiveTab({
     [log.events],
   );
   const longEventRows = eventRows.filter((row) => row.metrics.long);
+  const hiddenEarlierCount = Math.max(0, eventRows.length - renderLimit);
+  const visibleEventRows =
+    hiddenEarlierCount > 0 ? eventRows.slice(-renderLimit) : eventRows;
   const allLongEventsExpanded =
     longEventRows.length > 0 &&
     longEventRows.every((row) => expandedEventKeys.has(row.eventId));
@@ -736,27 +743,44 @@ function LiveTab({
         onScroll={onLogScroll}
       >
         {log.events.length ? (
-          eventRows.map((row, index) => (
-            <EventRow
-              key={`${row.eventId}-${index}`}
-              event={row.event}
-              eventId={row.eventId}
-              expanded={
-                !row.metrics.long || expandedEventKeys.has(row.eventId)
-              }
-              onToggle={() =>
-                setExpandedEventKeys((current) => {
-                  const next = new Set(current);
-                  if (next.has(row.eventId)) {
-                    next.delete(row.eventId);
-                  } else {
-                    next.add(row.eventId);
+          <>
+            {hiddenEarlierCount > 0 ? (
+              <div className="px-1 py-1.5 text-center">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  data-live-load-earlier
+                  onClick={() =>
+                    setRenderLimit((prev) => prev + LIVE_DOM_WINDOW_STEP)
                   }
-                  return next;
-                })
-              }
-            />
-          ))
+                >
+                  显示更早的 {Math.min(hiddenEarlierCount, LIVE_DOM_WINDOW_STEP)} /{" "}
+                  {hiddenEarlierCount} 条事件
+                </Button>
+              </div>
+            ) : null}
+            {visibleEventRows.map((row, index) => (
+              <EventRow
+                key={`${row.eventId}-${hiddenEarlierCount + index}`}
+                event={row.event}
+                eventId={row.eventId}
+                expanded={
+                  !row.metrics.long || expandedEventKeys.has(row.eventId)
+                }
+                onToggle={() =>
+                  setExpandedEventKeys((current) => {
+                    const next = new Set(current);
+                    if (next.has(row.eventId)) {
+                      next.delete(row.eventId);
+                    } else {
+                      next.add(row.eventId);
+                    }
+                    return next;
+                  })
+                }
+              />
+            ))}
+          </>
         ) : (
           <EmptyState
             title="等待事件"

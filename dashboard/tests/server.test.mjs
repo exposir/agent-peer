@@ -749,6 +749,27 @@ test("overview SSE /api/events alias preserves the legacy /api/stream endpoint",
   }
 });
 
+test("overview SSE ?mode=patch emits full overview once then compact delta patches", async (t) => {
+  const context = await startServer(t, { overviewIntervalMs: 30 });
+  for (let i = 0; i < 12; i += 1) {
+    await createSimpleTopic(context.peerHome, `hist-${i}`);
+  }
+  const stream = await openSse(`${context.baseUrl}/api/events?mode=patch`);
+  t.after(() => stream.close());
+
+  const first = await stream.nextEvent();
+  assert.equal(first.event, "overview");
+  assert.equal(first.data.topics.length, 12);
+
+  await createSimpleTopic(context.peerHome, "live-new");
+  const second = await stream.nextEvent();
+  assert.equal(second.event, "patch");
+  assert.equal(second.data.baseRevision, first.data.revision);
+  assert.equal(second.data.upserts.length, 1);
+  assert.equal(second.data.upserts[0].name, "live-new");
+  assert.equal(second.data.stats.totalTopics, 13);
+});
+
 test("topic SSE resets when the log path is atomically rotated", async (t) => {
   const context = await startServer(t, { streamIntervalMs: 20 });
   const topicDir = await createSimpleTopic(context.peerHome, "rotate-topic");

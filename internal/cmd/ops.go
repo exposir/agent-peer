@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -91,40 +92,95 @@ func opsRealPath(p string) string {
 	return abs
 }
 
-// opsGitMainTop mirrors peer.sh git_main_top.
+// opsResolveCommonDir inspects a gitdir (e.g. .git or .git/worktrees/<name>)
+// for a commondir file and resolves the main repository root without forking git.
+func opsResolveCommonDir(gitDir, workTreeTop string) string {
+	commonFile := filepath.Join(gitDir, "commondir")
+	if b, err := os.ReadFile(commonFile); err == nil {
+		rel := strings.TrimSpace(string(b))
+		if rel != "" {
+			target := rel
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(gitDir, target)
+			}
+			realTarget := opsRealPath(target)
+			if filepath.Base(realTarget) == ".git" {
+				return filepath.Dir(realTarget)
+			}
+		}
+	}
+	if filepath.Base(gitDir) == ".git" {
+		return filepath.Dir(gitDir)
+	}
+	return workTreeTop
+}
+
+// opsGitMainTop resolves the main git repository root for d (handling normal repos,
+// linked git worktrees via .git/commondir, and submodules) in pure Go without
+// spawning git subprocesses, falling back to git rev-parse only on malformed layouts.
 func opsGitMainTop(d string) string {
 	if d == "" {
 		return d
 	}
-	if st, err := os.Stat(d); err != nil || !st.IsDir() {
+	fi, err := os.Stat(d)
+	if err != nil || !fi.IsDir() {
 		return d
 	}
-	out, err := exec.Command("git", "-C", d, "rev-parse", "--git-common-dir").Output()
-	cdir := ""
-	if err == nil {
-		cdir = strings.TrimSpace(string(out))
+	realD := opsRealPath(d)
+	cur := realD
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		if gfi, gerr := os.Stat(dotGit); gerr == nil {
+			if gfi.IsDir() {
+				return opsResolveCommonDir(opsRealPath(dotGit), cur)
+			}
+			// Linked worktree or submodule: .git is a text file with "gitdir: <path>"
+			if b, rerr := os.ReadFile(dotGit); rerr == nil {
+				line := strings.TrimSpace(string(b))
+				if idx := strings.IndexByte(line, '\n'); idx >= 0 {
+					line = strings.TrimSpace(line[:idx])
+				}
+				if strings.HasPrefix(line, "gitdir:") {
+					rawGitDir := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+					if rawGitDir != "" {
+						if !filepath.IsAbs(rawGitDir) {
+							rawGitDir = filepath.Join(cur, rawGitDir)
+						}
+						if st, serr := os.Stat(rawGitDir); serr == nil && st.IsDir() {
+							return opsResolveCommonDir(opsRealPath(rawGitDir), cur)
+						}
+					}
+				}
+			}
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			// Reached filesystem root without finding .git — not a git repo!
+			return realD
+		}
+		cur = parent
 	}
-	if cdir != "" {
-		absC := ""
-		p := cdir
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(d, p)
-		}
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			absC = real
-		}
-		if absC != "" && filepath.Base(absC) == ".git" {
-			return filepath.Dir(absC)
-		}
-		topOut, err2 := exec.Command("git", "-C", d, "rev-parse", "--show-toplevel").Output()
-		if err2 == nil {
-			top := strings.TrimSpace(string(topOut))
-			if top != "" {
-				return opsRealPath(top)
+
+	// Fallback to git CLI only if .git file was non-standard
+	out, err := exec.Command("git", "-C", d, "rev-parse", "--git-common-dir").Output()
+	if err == nil {
+		if cdir := strings.TrimSpace(string(out)); cdir != "" {
+			p := cdir
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(d, p)
+			}
+			if real, err := filepath.EvalSymlinks(p); err == nil && filepath.Base(real) == ".git" {
+				return filepath.Dir(real)
+			}
+			if topOut, err2 := exec.Command("git", "-C", d, "rev-parse", "--show-toplevel").Output(); err2 == nil {
+				if top := strings.TrimSpace(string(topOut)); top != "" {
+					return opsRealPath(top)
+				}
 			}
 		}
 	}
-	return opsRealPath(d)
+	return realD
 }
 
 // opsPyGitMain mirrors status_project's git_main() Python helper.
@@ -861,182 +917,221 @@ func opsStatusDirtyCount(dir string) int {
 func (a *App) opsStatusProject(projRoot string, asJSON, verbose bool) int {
 	projReal := opsRealPath(projRoot)
 	topicsDir := filepath.Join(a.Cfg.PeerHome, "topics")
-	var items []opsStatusItem
-	for _, name := range opsGlobNames(topicsDir) {
-		tdir := filepath.Join(topicsDir, name)
-		if !opsIsDir(tdir) {
-			continue
-		}
-		meta := opsReadKVNoTrim(filepath.Join(tdir, "meta"))
-		st := map[string]any{}
-		if b, err := os.ReadFile(filepath.Join(tdir, "state.json")); err == nil {
-			if err := json.Unmarshal(b, &st); err != nil || st == nil {
-				st = map[string]any{}
-			}
-		}
-		if len(meta) == 0 && len(st) == 0 {
-			continue
-		}
-		wt := opsReadKVNoTrim(filepath.Join(tdir, "worktree"))
-		wtCleaned := wt["cleaned"] != ""
-		proj := ""
-		if opsPyTruthy(st["project"]) {
-			proj = opsPyStrVal(st["project"])
-		}
-		if proj != "" {
-			if _, err := os.Stat(proj); err == nil {
-				proj = opsRealPath(proj)
-			}
-		}
-		if proj == "" {
-			baseDir := ""
-			if wt["repo"] != "" {
-				baseDir = wt["repo"]
-			} else if meta["cwd"] != "" {
-				baseDir = meta["cwd"]
-			} else if opsPyTruthy(st["cwd"]) {
-				baseDir = opsPyStrVal(st["cwd"])
-			}
-			proj = opsPyGitMain(baseDir)
-		}
-		if proj != projReal {
-			continue
-		}
-		pid := opsStatusLockPID(tdir)
-		mergedAt := opsReadTextTrim(filepath.Join(tdir, "merged"))
-		closedAt := opsReadTextTrim(filepath.Join(tdir, "closed"))
-		status := ""
-		if pid != nil {
-			status = "working"
-		} else {
-			s := opsPyStrVal(st["status"])
-			switch s {
-			case "needs_you", "merged", "closed", "waiting", "verified":
-				status = s
-			case "":
-				if closedAt != "" {
-					status = "closed"
-				} else if mergedAt != "" {
-					status = "merged"
-				} else {
-					status = "waiting"
-				}
-			default:
-				if closedAt != "" {
-					status = "closed"
-				} else if mergedAt != "" {
-					status = "merged"
-				} else {
-					status = "waiting"
-				}
-			}
-		}
+	names := opsGlobDirNames(topicsDir)
 
-		wtPath := ""
-		if !wtCleaned {
-			if wt["path"] != "" {
-				wtPath = wt["path"]
-			} else if opsPyTruthy(st["worktree"]) {
-				wtPath = opsPyStrVal(st["worktree"])
-			}
+	var gitMainCache sync.Map // baseDir -> resolved main repo root
+	var realPathCache sync.Map // proj -> resolved real path
+
+	cachedRealPath := func(p string) string {
+		if v, ok := realPathCache.Load(p); ok {
+			return v.(string)
 		}
-		wtBranch := ""
-		if !wtCleaned {
-			if wt["branch"] != "" {
-				wtBranch = wt["branch"]
-			} else if opsPyTruthy(st["branch"]) {
-				wtBranch = opsPyStrVal(st["branch"])
-			}
+		var resolved string
+		if _, err := os.Stat(p); err == nil {
+			resolved = opsRealPath(p)
+		} else {
+			resolved = p
 		}
-		wtRepo := wt["repo"]
-		if wtRepo == "" {
-			wtRepo = projReal
+		realPathCache.Store(p, resolved)
+		return resolved
+	}
+	cachedGitMain := func(baseDir string) string {
+		if baseDir == "" {
+			return ""
 		}
-		ahead, dirty := 0, 0
-		if wtPath != "" && opsIsDir(wtPath) {
-			dirty = opsStatusDirtyCount(wtPath)
-			if wtBranch != "" {
-				if out, err := exec.Command("git", "-C", wtRepo, "rev-list", "--count", "HEAD.."+wtBranch).Output(); err == nil {
-					s := strings.TrimSpace(string(out))
-					if s != "" && opsDigitsRe.MatchString(s) {
-						if n, err := strconv.Atoi(s); err == nil {
-							ahead = n
+		if v, ok := gitMainCache.Load(baseDir); ok {
+			return v.(string)
+		}
+		resolved := opsPyGitMain(baseDir)
+		gitMainCache.Store(baseDir, resolved)
+		return resolved
+	}
+
+	results := make([]*opsStatusItem, len(names))
+	workers := 16
+	if len(names) < workers {
+		workers = len(names)
+	}
+	if workers > 0 {
+		idxCh := make(chan int, len(names))
+		for i := range names {
+			idxCh <- i
+		}
+		close(idxCh)
+
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for idx := range idxCh {
+					name := names[idx]
+					tdir := filepath.Join(topicsDir, name)
+					meta := opsReadKVNoTrim(filepath.Join(tdir, "meta"))
+					st := map[string]any{}
+					if b, err := os.ReadFile(filepath.Join(tdir, "state.json")); err == nil {
+						if err := json.Unmarshal(b, &st); err != nil || st == nil {
+							st = map[string]any{}
 						}
 					}
-				}
-			}
-		}
-		turns := 0
-		rawDir := filepath.Join(tdir, "raw")
-		if opsIsDir(rawDir) {
-			if entries, err := os.ReadDir(rawDir); err == nil {
-				for _, e := range entries {
-					if strings.HasSuffix(e.Name(), ".log") {
-						turns++
+					if len(meta) == 0 && len(st) == 0 {
+						continue
 					}
-				}
-			}
-		} else if opsPyTruthy(st["turns"]) {
-			turns = opsPyInt(st["turns"])
-		}
-		mtimeFile := tdir
-		if opsIsFile(filepath.Join(tdir, "state.json")) {
-			mtimeFile = filepath.Join(tdir, "state.json")
-		} else if opsIsFile(filepath.Join(tdir, "transcript.md")) {
-			mtimeFile = filepath.Join(tdir, "transcript.md")
-		}
-		var mtime int64
-		if fi, err := os.Stat(mtimeFile); err == nil {
-			mtime = fi.ModTime().UnixNano()
-		}
+					wt := opsReadKVNoTrim(filepath.Join(tdir, "worktree"))
+					wtCleaned := wt["cleaned"] != ""
+					proj := ""
+					if opsPyTruthy(st["project"]) {
+						proj = cachedRealPath(opsPyStrVal(st["project"]))
+					}
+					if proj == "" {
+						baseDir := ""
+						if wt["repo"] != "" {
+							baseDir = wt["repo"]
+						} else if meta["cwd"] != "" {
+							baseDir = meta["cwd"]
+						} else if opsPyTruthy(st["cwd"]) {
+							baseDir = opsPyStrVal(st["cwd"])
+						}
+						proj = cachedGitMain(baseDir)
+					}
+					if proj != projReal {
+						continue
+					}
+					pid := opsStatusLockPID(tdir)
+					mergedAt := opsReadTextTrim(filepath.Join(tdir, "merged"))
+					closedAt := opsReadTextTrim(filepath.Join(tdir, "closed"))
+					status := ""
+					if pid != nil {
+						status = "working"
+					} else {
+						s := opsPyStrVal(st["status"])
+						switch s {
+						case "needs_you", "merged", "closed", "waiting", "verified":
+							status = s
+						default:
+							if closedAt != "" {
+								status = "closed"
+							} else if mergedAt != "" {
+								status = "merged"
+							} else {
+								status = "waiting"
+							}
+						}
+					}
 
-		agent := meta["agent"]
-		if agent == "" {
-			agent = opsPyStrVal(st["agent"])
+					wtPath := ""
+					if !wtCleaned {
+						if wt["path"] != "" {
+							wtPath = wt["path"]
+						} else if opsPyTruthy(st["worktree"]) {
+							wtPath = opsPyStrVal(st["worktree"])
+						}
+					}
+					wtBranch := ""
+					if !wtCleaned {
+						if wt["branch"] != "" {
+							wtBranch = wt["branch"]
+						} else if opsPyTruthy(st["branch"]) {
+							wtBranch = opsPyStrVal(st["branch"])
+						}
+					}
+					wtRepo := wt["repo"]
+					if wtRepo == "" {
+						wtRepo = projReal
+					}
+					ahead, dirty := 0, 0
+					if wtPath != "" && opsIsDir(wtPath) {
+						dirty = opsStatusDirtyCount(wtPath)
+						if wtBranch != "" {
+							if out, err := exec.Command("git", "-C", wtRepo, "rev-list", "--count", "HEAD.."+wtBranch).Output(); err == nil {
+								s := strings.TrimSpace(string(out))
+								if s != "" && opsDigitsRe.MatchString(s) {
+									if n, err := strconv.Atoi(s); err == nil {
+										ahead = n
+									}
+								}
+							}
+						}
+					}
+					turns := 0
+					rawDir := filepath.Join(tdir, "raw")
+					if entries, err := os.ReadDir(rawDir); err == nil {
+						for _, e := range entries {
+							if strings.HasSuffix(e.Name(), ".log") {
+								turns++
+							}
+						}
+					} else if opsPyTruthy(st["turns"]) {
+						turns = opsPyInt(st["turns"])
+					}
+					var mtime int64
+					if fi, err := os.Stat(filepath.Join(tdir, "state.json")); err == nil && !fi.IsDir() {
+						mtime = fi.ModTime().UnixNano()
+					} else if fi, err := os.Stat(filepath.Join(tdir, "transcript.md")); err == nil && !fi.IsDir() {
+						mtime = fi.ModTime().UnixNano()
+					} else if fi, err := os.Stat(tdir); err == nil {
+						mtime = fi.ModTime().UnixNano()
+					}
+
+					agent := meta["agent"]
+					if agent == "" {
+						agent = opsPyStrVal(st["agent"])
+					}
+					session := meta["session"]
+					if session == "" {
+						session = opsPyStrVal(st["session"])
+					}
+					cwd := meta["cwd"]
+					if cwd == "" {
+						cwd = opsPyStrVal(st["cwd"])
+					}
+					parent := opsReadTextTrim(filepath.Join(tdir, "parent"))
+					if parent == "" {
+						parent = opsPyStrVal(st["parent"])
+					}
+					goal := ""
+					if opsPyTruthy(st["goal"]) {
+						goal = opsPyStrVal(st["goal"])
+					} else {
+						taskTxt := opsReadTextTrim(filepath.Join(tdir, "task"))
+						goal = opsTruncateRunes(strings.Join(strings.Fields(taskTxt), " "), 160)
+					}
+					lastRC := any(0)
+					if v, ok := st["last_rc"]; ok {
+						lastRC = v
+					}
+					item := opsStatusItem{
+						topic:     name,
+						agent:     agent,
+						session:   session,
+						cwd:       cwd,
+						parent:    parent,
+						status:    status,
+						pid:       pid,
+						lastRC:    lastRC,
+						turns:     turns,
+						worktree:  wtPath,
+						branch:    wtBranch,
+						ahead:     ahead,
+						dirty:     dirty,
+						goal:      goal,
+						summary:   opsPyStrVal(st["summary"]),
+						updatedAt: opsPyStrVal(st["updated_at"]),
+						mtime:     mtime,
+						usage:     opsTopicUsage(tdir),
+					}
+					results[idx] = &item
+				}
+			}()
 		}
-		session := meta["session"]
-		if session == "" {
-			session = opsPyStrVal(st["session"])
+		wg.Wait()
+	}
+
+	items := make([]opsStatusItem, 0, len(names))
+	for _, it := range results {
+		if it != nil {
+			items = append(items, *it)
 		}
-		cwd := meta["cwd"]
-		if cwd == "" {
-			cwd = opsPyStrVal(st["cwd"])
-		}
-		parent := opsReadTextTrim(filepath.Join(tdir, "parent"))
-		if parent == "" {
-			parent = opsPyStrVal(st["parent"])
-		}
-		goal := ""
-		if opsPyTruthy(st["goal"]) {
-			goal = opsPyStrVal(st["goal"])
-		} else {
-			taskTxt := opsReadTextTrim(filepath.Join(tdir, "task"))
-			goal = opsTruncateRunes(strings.Join(strings.Fields(taskTxt), " "), 160)
-		}
-		lastRC := any(0)
-		if v, ok := st["last_rc"]; ok {
-			lastRC = v
-		}
-		items = append(items, opsStatusItem{
-			topic:     name,
-			agent:     agent,
-			session:   session,
-			cwd:       cwd,
-			parent:    parent,
-			status:    status,
-			pid:       pid,
-			lastRC:    lastRC,
-			turns:     turns,
-			worktree:  wtPath,
-			branch:    wtBranch,
-			ahead:     ahead,
-			dirty:     dirty,
-			goal:      goal,
-			summary:   opsPyStrVal(st["summary"]),
-			updatedAt: opsPyStrVal(st["updated_at"]),
-			mtime:     mtime,
-			usage:     opsTopicUsage(tdir),
-		})
 	}
 
 	order := map[string]int{"working": 0, "needs_you": 1, "waiting": 2, "verified": 3, "merged": 4, "closed": 5}

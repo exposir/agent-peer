@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/exposir/agent-peer/internal/adapter"
@@ -1022,16 +1023,45 @@ func (a *App) cmdList() int {
 	if err != nil {
 		return 0
 	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+	lines := make([]string, len(entries))
+	workers := 16
+	if len(entries) < workers {
+		workers = len(entries)
+	}
+	if workers > 0 {
+		idxCh := make(chan int, len(entries))
+		for i := range entries {
+			idxCh <- i
 		}
-		d := filepath.Join(topicsDir, e.Name())
-		if !coreFileExists(filepath.Join(d, "meta")) {
-			continue
+		close(idxCh)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for idx := range idxCh {
+					e := entries[idx]
+					if !e.IsDir() {
+						continue
+					}
+					d := filepath.Join(topicsDir, e.Name())
+					metaPath := filepath.Join(d, "meta")
+					if !coreFileExists(metaPath) {
+						continue
+					}
+					meta := store.ParseKV(metaPath)
+					lines[idx] = fmt.Sprintf("%-32s %-9s %-40s 轮次=%-3d %s",
+						e.Name(), meta["agent"], meta["session"], store.Turns(d),
+						coreMtimeCompact(filepath.Join(d, "transcript.md")))
+				}
+			}()
 		}
-		a.outf("%-32s %-9s %-40s 轮次=%-3d %s", e.Name(), store.MetaGet(d, "agent"),
-			store.MetaGet(d, "session"), store.Turns(d), coreMtimeCompact(filepath.Join(d, "transcript.md")))
+		wg.Wait()
+	}
+	for _, ln := range lines {
+		if ln != "" {
+			a.outf("%s", ln)
+		}
 	}
 	return 0
 }

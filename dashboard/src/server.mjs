@@ -230,8 +230,9 @@ function safeTimer(callback, milliseconds, sse) {
   return timer;
 }
 
-async function serveOverviewStream(req, res, store, options) {
+async function serveOverviewStream(req, res, store, options, requestUrl) {
   const sse = beginSse(req, res);
+  const patchMode = requestUrl?.searchParams?.get("mode") === "patch";
   let busy = false;
   let pending = false;
   let lastRevision = -1;
@@ -246,7 +247,22 @@ async function serveOverviewStream(req, res, store, options) {
     try {
       const snapshot = await store.getOverviewSnapshot();
       if (force || snapshot.revision !== lastRevision) {
+        const prevRev = lastRevision;
         lastRevision = snapshot.revision;
+        if (
+          !force &&
+          patchMode &&
+          prevRev > 0 &&
+          typeof store.getPatchFramesSince === "function"
+        ) {
+          const patchFrames = store.getPatchFramesSince(prevRev, snapshot.revision);
+          if (patchFrames && patchFrames.length > 0) {
+            for (const frame of patchFrames) {
+              sse.sendFrame(frame);
+            }
+            return;
+          }
+        }
         sse.sendFrame(snapshot.sseFrame);
       }
     } catch (error) {
@@ -610,7 +626,7 @@ async function handleApi(req, res, requestUrl, context) {
     segments.length === 2
   ) {
     assertGet(req);
-    await serveOverviewStream(req, res, context.store, context);
+    await serveOverviewStream(req, res, context.store, context, requestUrl);
     return;
   }
 

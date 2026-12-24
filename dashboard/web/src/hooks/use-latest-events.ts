@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { fetchLatestEvent } from "../lib/api";
 import type { RawEvent, TopicSummary } from "../types";
@@ -6,12 +6,29 @@ import type { RawEvent, TopicSummary } from "../types";
 export type LatestEventMap = Record<string, RawEvent | null>;
 
 export function useLatestEvents(topics: TopicSummary[]) {
-  const [events, setEvents] = useState<LatestEventMap>({});
-  const signature = topics
+  const [fallbackEvents, setFallbackEvents] = useState<LatestEventMap>({});
+
+  // Zero-HTTP fast path: PeerStore embeds incremental `latestEvent` directly on active topics.
+  const inlineEvents = useMemo(() => {
+    const map: LatestEventMap = {};
+    for (const topic of topics) {
+      if (
+        (topic.status === "running" || topic.status === "stalled") &&
+        topic.latestEvent !== undefined
+      ) {
+        map[topic.name] = topic.latestEvent;
+      }
+    }
+    return map;
+  }, [topics]);
+
+  // Legacy/mock fallback only for active topics where `latestEvent` was omitted (`undefined`).
+  const missingSignature = topics
     .filter(
       (topic) =>
         (topic.status === "running" || topic.status === "stalled") &&
-        topic.running?.latestLogFile,
+        topic.running?.latestLogFile &&
+        topic.latestEvent === undefined,
     )
     .map(
       (topic) =>
@@ -20,15 +37,16 @@ export function useLatestEvents(topics: TopicSummary[]) {
     .join("|");
 
   useEffect(() => {
+    if (!missingSignature) {
+      setFallbackEvents((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+      return;
+    }
     const candidates = topics.filter(
       (topic) =>
         (topic.status === "running" || topic.status === "stalled") &&
-        topic.running?.latestLogFile,
+        topic.running?.latestLogFile &&
+        topic.latestEvent === undefined,
     );
-    if (!candidates.length) {
-      setEvents({});
-      return;
-    }
     const controller = new AbortController();
     void Promise.all(
       candidates.slice(0, 24).map(async (topic) => {
@@ -46,10 +64,16 @@ export function useLatestEvents(topics: TopicSummary[]) {
       }),
     ).then((rows) => {
       if (controller.signal.aborted) return;
-      setEvents(Object.fromEntries(rows.filter((row) => row !== null)));
+      setFallbackEvents(Object.fromEntries(rows.filter((row) => row !== null)));
     });
     return () => controller.abort();
-  }, [signature]);
+  }, [missingSignature]);
 
-  return events;
+  return useMemo(
+    () =>
+      Object.keys(fallbackEvents).length > 0
+        ? { ...fallbackEvents, ...inlineEvents }
+        : inlineEvents,
+    [fallbackEvents, inlineEvents],
+  );
 }

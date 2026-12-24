@@ -207,6 +207,68 @@ export function CanvasView({
     [graph.nodes],
   );
 
+  // O(visible) Viewport Culling for dense canvases (>64 nodes): unmounts off-screen
+  // cards/clusters/edges outside a generous 450px screen overscan margin while
+  // keeping small graphs, selected nodes, and the full minimap 100% intact.
+  const { visibleClusters, visibleNodes, visibleEdges } = useMemo(() => {
+    const shouldCull =
+      graph.nodes.length > 64 &&
+      stageSize.width > 0 &&
+      stageSize.height > 0 &&
+      viewport.scale > 0;
+    if (!shouldCull) {
+      return {
+        visibleClusters: graph.clusters,
+        visibleNodes: graph.nodes,
+        visibleEdges: graph.edges,
+      };
+    }
+    const marginPx = 450;
+    const minX = (-viewport.x - marginPx) / viewport.scale;
+    const maxX = (stageSize.width - viewport.x + marginPx) / viewport.scale;
+    const minY = (-viewport.y - marginPx) / viewport.scale;
+    const maxY = (stageSize.height - viewport.y + marginPx) / viewport.scale;
+    const intersects = (box: {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }) =>
+      box.x + box.width >= minX &&
+      box.x <= maxX &&
+      box.y + box.height >= minY &&
+      box.y <= maxY;
+
+    const clusters = graph.clusters.filter(intersects);
+    const visibleNodeIds = new Set<string>();
+    const nodes = graph.nodes.filter((node) => {
+      const keep =
+        intersects(node) ||
+        (selectedTopic !== null && node.topic?.name === selectedTopic);
+      if (keep) visibleNodeIds.add(node.id);
+      return keep;
+    });
+    const edges = graph.edges.filter(
+      (edge) =>
+        visibleNodeIds.has(edge.fromId) || visibleNodeIds.has(edge.toId),
+    );
+    return {
+      visibleClusters: clusters,
+      visibleNodes: nodes,
+      visibleEdges: edges,
+    };
+  }, [
+    graph.clusters,
+    graph.edges,
+    graph.nodes,
+    selectedTopic,
+    stageSize.height,
+    stageSize.width,
+    viewport.scale,
+    viewport.x,
+    viewport.y,
+  ]);
+
   const fitView = useCallback(() => {
     const el = stageRef.current;
     const width = el?.clientWidth || stageSize.width;
@@ -676,7 +738,7 @@ export function CanvasView({
           }}
         >
           {/* Cluster Group Frames */}
-          {graph.clusters.map((cluster: CanvasCluster) => {
+          {visibleClusters.map((cluster: CanvasCluster) => {
             const tone = statusTone(cluster.rollup.effectiveStatus);
             const usage = cluster.rollup.usage;
             return (
@@ -739,7 +801,7 @@ export function CanvasView({
             overflow="visible"
             aria-hidden="true"
           >
-            {graph.edges.map((edge) => {
+            {visibleEdges.map((edge) => {
               const from = nodeMap.get(edge.fromId);
               const to = nodeMap.get(edge.toId);
               if (!from || !to) return null;
@@ -760,7 +822,7 @@ export function CanvasView({
           </svg>
 
           {/* Draggable Orchestration Nodes */}
-          {graph.nodes.map((node) => {
+          {visibleNodes.map((node) => {
             if (node.kind === "host" && node.topic && node.rollup) {
               const hostTopic = node.topic;
               const tone = statusTone(node.rollup.effectiveStatus);

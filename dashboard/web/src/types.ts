@@ -103,6 +103,7 @@ export interface TopicSummary {
     reason?: "owner-dead" | "pid-reused" | "no-owner-timeout" | string;
   } | null;
   running: RunningRound | null;
+  latestEvent?: RawEvent | null;
   project?: string | null;
   worktreeBranch?: string | null;
   worktreePath?: string | null;
@@ -143,6 +144,7 @@ export interface ScopeState {
 
 export interface Overview {
   generatedAt: string;
+  revision?: number;
   peerHome: string;
   concurrency: { running: number; limit: number };
   config: Record<string, string>;
@@ -159,6 +161,19 @@ export interface Overview {
   locks: ResourceLock[];
   scopes: ScopeState[];
   topics: TopicSummary[];
+}
+
+export interface OverviewPatch {
+  generatedAt: string;
+  revision: number;
+  baseRevision: number;
+  concurrency: Overview["concurrency"];
+  config: Overview["config"];
+  stats: Overview["stats"];
+  locks: Overview["locks"];
+  scopes: Overview["scopes"];
+  upserts: TopicSummary[];
+  removed: string[];
 }
 
 export interface RawEvent {

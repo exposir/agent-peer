@@ -2,32 +2,110 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { fetchOverview } from "../lib/api";
 import { errorMessage } from "../lib/utils";
-import type { Overview } from "../types";
+import type { Overview, OverviewPatch, TopicSummary } from "../types";
 
 export type ConnectionState = "connecting" | "live" | "reconnecting";
+
+function compareOverviewTopics(left: TopicSummary, right: TopicSummary): number {
+  const byTime =
+    new Date(right.updatedAt || 0).getTime() -
+    new Date(left.updatedAt || 0).getTime();
+  return byTime || left.name.localeCompare(right.name);
+}
+
+export function applyOverviewPatch(
+  current: Overview,
+  patch: OverviewPatch,
+): Overview {
+  let nextTopics = current.topics;
+  const hasRemoved = Array.isArray(patch.removed) && patch.removed.length > 0;
+  const hasUpserts = Array.isArray(patch.upserts) && patch.upserts.length > 0;
+
+  if (hasRemoved || hasUpserts) {
+    const removedSet = hasRemoved ? new Set(patch.removed) : null;
+    const upsertMap = new Map<string, TopicSummary>();
+    if (hasUpserts) {
+      for (const item of patch.upserts) {
+        upsertMap.set(item.name, item);
+      }
+    }
+
+    const merged: TopicSummary[] = [];
+    let orderMayChange = false;
+    for (let i = 0; i < current.topics.length; i += 1) {
+      const existing = current.topics[i];
+      if (removedSet?.has(existing.name)) {
+        continue;
+      }
+      const replacement = upsertMap.get(existing.name);
+      if (replacement) {
+        if (replacement.updatedAt !== existing.updatedAt) {
+          orderMayChange = true;
+        }
+        merged.push(replacement);
+        upsertMap.delete(existing.name);
+      } else {
+        // Keep exact object identity (`===`) for all untouched topics!
+        merged.push(existing);
+      }
+    }
+    if (upsertMap.size > 0) {
+      orderMayChange = true;
+      for (const added of upsertMap.values()) {
+        merged.push(added);
+      }
+    }
+    if (orderMayChange) {
+      merged.sort(compareOverviewTopics);
+    }
+    nextTopics = merged;
+  }
+
+  return {
+    generatedAt: patch.generatedAt,
+    revision: patch.revision,
+    peerHome: current.peerHome,
+    concurrency: patch.concurrency ?? current.concurrency,
+    config: patch.config ?? current.config,
+    stats: patch.stats ?? current.stats,
+    locks: patch.locks ?? current.locks,
+    scopes: patch.scopes ?? current.scopes,
+    topics: nextTopics,
+  };
+}
 
 export function useOverviewStream() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [error, setError] = useState<string | null>(null);
+  const overviewRef = useRef<Overview | null>(null);
+  const revisionRef = useRef<number | null>(null);
   const timestampRef = useRef(Number.NEGATIVE_INFINITY);
   const lastEventIdRef = useRef<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
 
   const acceptOverview = useCallback((value: Overview) => {
     const timestamp = Date.parse(value?.generatedAt || "");
-    if (Number.isFinite(timestamp) && timestamp < timestampRef.current) return;
     if (
-      Number.isFinite(timestamp) &&
-      timestamp === timestampRef.current &&
-      timestamp !== Number.NEGATIVE_INFINITY
+      typeof value?.revision === "number" &&
+      revisionRef.current !== null &&
+      value.revision < revisionRef.current
     ) {
-      setError(null);
+      return;
+    }
+    if (
+      typeof value?.revision !== "number" &&
+      Number.isFinite(timestamp) &&
+      timestamp < timestampRef.current
+    ) {
       return;
     }
     timestampRef.current = Number.isFinite(timestamp)
       ? timestamp
       : Number.NEGATIVE_INFINITY;
+    revisionRef.current =
+      typeof value?.revision === "number" ? value.revision : null;
+    overviewRef.current = value;
     setOverview(value);
     setError(null);
   }, []);
@@ -45,10 +123,16 @@ export function useOverviewStream() {
   }, [acceptOverview]);
 
   useEffect(() => {
-    void refresh();
-    const source = new EventSource("/api/events");
+    // `/api/events?mode=patch` immediately streams `event: overview` on open,
+    // followed by sub-kilobyte `event: patch` deltas (avoiding duplicate 700KB fetch on boot).
+    const source = new EventSource("/api/events?mode=patch");
     const onOpen = () => setConnection("live");
-    const onError = () => setConnection("reconnecting");
+    const onError = () => {
+      setConnection("reconnecting");
+      if (!overviewRef.current) {
+        void refresh();
+      }
+    };
     const onOverview = (event: MessageEvent) => {
       try {
         if (event.lastEventId && event.lastEventId === lastEventIdRef.current) {
@@ -62,9 +146,34 @@ export function useOverviewStream() {
         setError(errorMessage(parseError));
       }
     };
+    const onPatch = (event: MessageEvent) => {
+      try {
+        if (event.lastEventId && event.lastEventId === lastEventIdRef.current) {
+          setConnection("live");
+          return;
+        }
+        if (event.lastEventId) lastEventIdRef.current = event.lastEventId;
+        const patch = JSON.parse(event.data) as OverviewPatch;
+        const current = overviewRef.current;
+        if (
+          !current ||
+          (revisionRef.current !== null &&
+            patch.baseRevision !== revisionRef.current)
+        ) {
+          void refresh();
+          return;
+        }
+        acceptOverview(applyOverviewPatch(current, patch));
+        setConnection("live");
+      } catch (parseError) {
+        setError(errorMessage(parseError));
+      }
+    };
+
     source.addEventListener("open", onOpen);
     source.addEventListener("error", onError);
     source.addEventListener("overview", onOverview as EventListener);
+    source.addEventListener("patch", onPatch as EventListener);
     return () => {
       controllerRef.current?.abort();
       source.close();

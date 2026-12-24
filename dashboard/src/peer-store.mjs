@@ -400,11 +400,91 @@ async function listProcessTable() {
 
 export function createProcInspector(options = {}) {
   const lsofPath = options.lsofPath || (existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "lsof");
+  const pidVerifyTtlMs = options.pidVerifyTtlMs ?? 2000;
+  const tableTtlMs = options.tableTtlMs ?? 1500;
+  const lsofTtlMs = options.lsofTtlMs ?? 5000;
+
+  // Per-PID verified metadata cache: avoids forking `ps -p` 12x/sec during log streaming
+  // while still verifying liveness immediately via C-level kill(pid, 0) (~1µs).
+  const verifiedPids = new Map();
+  let cachedTable = null;
+  let cachedTableAtMs = 0;
+  let tableInFlight = null;
+  const lsofCache = new Map();
+
+  async function getSharedProcessTable() {
+    const now = Date.now();
+    if (cachedTable && now - cachedTableAtMs < tableTtlMs) {
+      return cachedTable;
+    }
+    if (tableInFlight) return tableInFlight;
+    tableInFlight = listProcessTable()
+      .then((rows) => {
+        cachedTable = rows;
+        cachedTableAtMs = Date.now();
+        return rows;
+      })
+      .finally(() => {
+        tableInFlight = null;
+      });
+    return tableInFlight;
+  }
+
+  async function getMarkerPidsCached(marker, token) {
+    const now = Date.now();
+    const hit = lsofCache.get(token);
+    if (hit && now - hit.atMs < lsofTtlMs) {
+      return hit.pids;
+    }
+    if (hit?.inFlight) return hit.inFlight;
+    const promise = execText(lsofPath, ["-t", "--", marker])
+      .then((output) => {
+        const pids = [];
+        for (const value of output.split(/\s+/)) {
+          const pid = integerOrNull(value);
+          if (pid) pids.push(pid);
+        }
+        lsofCache.set(token, { pids, atMs: Date.now(), inFlight: null });
+        if (lsofCache.size > 128) {
+          const oldest = lsofCache.keys().next().value;
+          if (oldest) lsofCache.delete(oldest);
+        }
+        return pids;
+      })
+      .catch(() => []);
+    lsofCache.set(token, { pids: hit?.pids || [], atMs: hit?.atMs || 0, inFlight: promise });
+    return promise;
+  }
 
   return {
     async inspectProcess(pid) {
       const numeric = integerOrNull(pid);
       if (!numeric) return null;
+
+      // Fast C-level existence check (~1µs): avoids forking `ps` on dead PIDs!
+      try {
+        process.kill(numeric, 0);
+      } catch (err) {
+        if (err && err.code === "ESRCH") {
+          verifiedPids.delete(numeric);
+          return null;
+        }
+        // EPERM means the PID exists under another user; fall through to ps.
+      }
+
+      const now = Date.now();
+      const cached = verifiedPids.get(numeric);
+      if (cached && now - cached.verifiedAtMs < pidVerifyTtlMs) {
+        const extraSec = Math.max(0, Math.floor((now - cached.verifiedAtMs) / 1000));
+        return {
+          ...cached.info,
+          elapsedSec:
+            cached.info.elapsedSec !== null
+              ? cached.info.elapsedSec + extraSec
+              : null,
+        };
+      }
+
       const psEnv = { ...process.env, LC_ALL: "C", LANG: "C", TZ: "UTC" };
       let stdout = "";
       try {
@@ -418,7 +498,7 @@ export function createProcInspector(options = {}) {
         if (error.stdout) {
           stdout = String(error.stdout);
         } else if (error.code === 1 && !error.killed) {
-          // Standard BSD/POSIX ps exit 1 with empty stdout means PID does not exist.
+          verifiedPids.delete(numeric);
           return null;
         } else {
           return normalizeInspection({
@@ -428,12 +508,15 @@ export function createProcInspector(options = {}) {
         }
       }
       const line = stdout.trim();
-      if (!line) return null;
+      if (!line) {
+        verifiedPids.delete(numeric);
+        return null;
+      }
+      let normalized = null;
       const match = line.match(
         /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/,
       );
       if (!match) {
-        // Re-query without lstart so non-standard lstart formats can never leak date tokens into command.
         const plain = (
           await execText(
             "ps",
@@ -444,8 +527,11 @@ export function createProcInspector(options = {}) {
         const fallback = plain.match(
           /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/,
         );
-        if (!fallback) return null;
-        return normalizeInspection({
+        if (!fallback) {
+          verifiedPids.delete(numeric);
+          return null;
+        }
+        normalized = normalizeInspection({
           pid: Number(fallback[1]),
           ppid: Number(fallback[2]),
           pgid: Number(fallback[3]),
@@ -454,20 +540,32 @@ export function createProcInspector(options = {}) {
           command: fallback[6],
           alive: true,
         });
+      } else {
+        normalized = normalizeInspection({
+          pid: Number(match[1]),
+          ppid: Number(match[2]),
+          pgid: Number(match[3]),
+          stat: match[4],
+          etime: match[5],
+          lstart: match[6],
+          command: match[7],
+          alive: true,
+        });
       }
-      return normalizeInspection({
-        pid: Number(match[1]),
-        ppid: Number(match[2]),
-        pgid: Number(match[3]),
-        stat: match[4],
-        etime: match[5],
-        lstart: match[6],
-        command: match[7],
-        alive: true,
-      });
+
+      if (normalized && !normalized.unknown && !normalized.zombie) {
+        verifiedPids.set(numeric, { info: normalized, verifiedAtMs: Date.now() });
+        if (verifiedPids.size > 256) {
+          const oldest = verifiedPids.keys().next().value;
+          if (oldest !== undefined) verifiedPids.delete(oldest);
+        }
+      } else {
+        verifiedPids.delete(numeric);
+      }
+      return normalized;
     },
 
-    async listChildren({ peerHome, sid, token, lockPid } = {}) {
+    async listChildren({ peerHome, sid, token, lockPid, fastOnly = false } = {}) {
       const numericSid = integerOrNull(sid);
       const numericLockPid = integerOrNull(lockPid);
       if (!token || !numericSid) return [];
@@ -479,64 +577,72 @@ export function createProcInspector(options = {}) {
         return [];
       }
 
-      const processes = await listProcessTable();
-      const byPid = new Map(processes.map((process) => [process.pid, process]));
-      const markerPids = new Set();
+      const processes = await getSharedProcessTable();
+      const selected = new Set();
 
-      if (existsSync("/proc/self/environ")) {
-        const needle = Buffer.from(`=${token}\0`);
-        await Promise.all(
-          processes.map(async (process) => {
-            try {
-              const environ = await fs.readFile(`/proc/${process.pid}/environ`);
-              if (environ.includes(needle)) markerPids.add(process.pid);
-            } catch {
-              // Processes can exit or belong to another user while scanning.
-            }
-          }),
-        );
-      }
-
-      const marker = path.join(peerHome, "rounds", token);
-      if (existsSync(marker)) {
-        const output = await execText(lsofPath, ["-t", "--", marker]);
-        for (const value of output.split(/\s+/)) {
-          const pid = integerOrNull(value);
-          if (pid) markerPids.add(pid);
+      // Primary fast path (~0.05ms, zero lsof!): every peer round runs in a dedicated
+      // POSIX session (`setsid`), so direct/group members share pgid === sid or descend
+      // via ppid from sid / lockPid.
+      for (const proc of processes) {
+        if (
+          proc.pid === numericSid ||
+          proc.pgid === numericSid ||
+          (numericLockPid && proc.pid === numericLockPid)
+        ) {
+          selected.add(proc.pid);
         }
       }
 
-      if (!markerPids.size) return [];
-
-      const selected = new Set(markerPids);
-      for (const process of processes) {
-        if (process.pgid === numericSid) selected.add(process.pid);
+      // Only pay for kernel FD/environ scans when explicitly inspecting a single topic detail
+      // (never on 80ms/1s overview ticks across N active topics!).
+      if (!fastOnly) {
+        if (existsSync("/proc/self/environ")) {
+          const needle = Buffer.from(`=${token}\0`);
+          await Promise.all(
+            processes.map(async (proc) => {
+              try {
+                const environ = await fs.readFile(`/proc/${proc.pid}/environ`);
+                if (environ.includes(needle)) selected.add(proc.pid);
+              } catch {
+                // ignore exited/foreign processes
+              }
+            }),
+          );
+        } else if (peerHome) {
+          const marker = path.join(peerHome, "rounds", token);
+          if (existsSync(marker)) {
+            const pids = await getMarkerPidsCached(marker, token);
+            for (const pid of pids) selected.add(pid);
+          }
+        }
       }
+
+      if (!selected.size) return [];
 
       let changed = true;
       while (changed) {
         changed = false;
-        for (const process of processes) {
-          if (selected.has(process.ppid) && !selected.has(process.pid)) {
-            selected.add(process.pid);
+        for (const proc of processes) {
+          if (selected.has(proc.ppid) && !selected.has(proc.pid)) {
+            selected.add(proc.pid);
             changed = true;
           }
         }
       }
 
       return processes
-        .filter((process) => {
-          if (!selected.has(process.pid)) return false;
-          if (process.pid === numericSid || process.pid === numericLockPid) return false;
-          if (process.pid === process.pgid && isPeerScriptCommand(process.command)) return false;
-          if (process.stat.startsWith("Z")) return false;
+        .filter((proc) => {
+          if (!selected.has(proc.pid)) return false;
+          if (proc.pid === numericSid || proc.pid === numericLockPid) return false;
+          if (proc.pid === proc.pgid && isPeerScriptCommand(proc.command)) return false;
+          if (proc.stat.startsWith("Z")) return false;
           return true;
         })
-        .map((process) => ({
-          pid: process.pid,
-          stat: process.stat,
-          etime: process.etime,
-          command: process.command.slice(0, 1000),
+        .map((proc) => ({
+          pid: proc.pid,
+          stat: proc.stat,
+          etime: proc.etime,
+          command: proc.command.slice(0, 1000),
         }))
         .sort((a, b) => a.pid - b.pid);
     },
@@ -874,6 +980,21 @@ export class PeerStore {
     this._cachedScopes = null;
     this._cachedLocks = null;
     this._lastContentBody = null;
+    this._lastMetaJson = null;
+    this._lastConfigJson = null;
+    this._lastLocksJson = null;
+    this._lastScopesJson = null;
+    this._prevConfigRef = undefined;
+    this._prevLocksRef = undefined;
+    this._prevScopesRef = undefined;
+    this._topicJsonByName = new Map();
+    this._prevTopicObjByName = new Map();
+    this._patchHistory = [];
+    this._latestEventCache = new Map();
+    this._diskIndexLoaded = false;
+    this._diskIndexEntries = null;
+    this._diskIndexSummariesDirMtimeMs = 0;
+    this._diskIndexSaveTimer = null;
     this._overviewSnapshot = null;
     this._overviewInFlight = null;
     this._lastReconcileMs = 0;
@@ -933,6 +1054,18 @@ export class PeerStore {
         this._orchCache.clear();
         this._scheduleNotify();
         return;
+      }
+      if (rel.startsWith("cache/overview-index")) {
+        return;
+      }
+      if (rel.startsWith("cache/summaries/")) {
+        const base = path.basename(rel);
+        const topic = base.endsWith(".json") ? base.slice(0, -5) : "";
+        if (topic && validTopicName(topic)) {
+          this._dirtyTopics.add(topic);
+          this._scheduleNotify();
+          return;
+        }
       }
       if (rel === "topics" || rel.startsWith("topics/")) {
         const rest = rel.slice("topics/".length);
@@ -997,6 +1130,10 @@ export class PeerStore {
     if (this._notifyTimer) {
       clearTimeout(this._notifyTimer);
       this._notifyTimer = null;
+    }
+    if (this._diskIndexSaveTimer) {
+      clearTimeout(this._diskIndexSaveTimer);
+      this._diskIndexSaveTimer = null;
     }
     for (const watcher of this._watchers) {
       try {
@@ -1301,6 +1438,7 @@ export class PeerStore {
           token,
           lockPid,
           agent,
+          fastOnly: !options.details,
         });
       } catch {
         children = [];
@@ -1472,6 +1610,21 @@ export class PeerStore {
         ? compactPreview(stateSummary, 240)
         : stateSummary;
 
+    let latestEvent = null;
+    if (running?.latestLogFile) {
+      const logStatForEvent =
+        running.latestLogFile === latestLogName
+          ? latestLogStat
+          : await statOrNull(path.join(dir, "raw", running.latestLogFile));
+      if (logStatForEvent?.isFile()) {
+        latestEvent = await this._readLatestEventFast(
+          topic,
+          running.latestLogFile,
+          logStatForEvent,
+        );
+      }
+    }
+
     const summary = {
       name: topic,
       metaMissing,
@@ -1497,6 +1650,7 @@ export class PeerStore {
       lastRc: stateLastRc,
       deadlock,
       running,
+      latestEvent,
       project,
       worktreeBranch,
       worktreePath,
@@ -1563,11 +1717,246 @@ export class PeerStore {
     return record;
   }
 
+  async _readLatestEventFast(topic, file, logStat) {
+    if (!logStat || logStat.size <= 0) return null;
+    const cacheKey = `${topic}/${file}`;
+    const cached = this._latestEventCache.get(cacheKey);
+    const ino = logStat.ino || 0;
+
+    if (cached && cached.ino === ino && cached.size === logStat.size) {
+      return cached.event;
+    }
+
+    // Fast incremental append path: only read & parse newly appended bytes!
+    if (
+      cached &&
+      cached.ino === ino &&
+      logStat.size > cached.size &&
+      logStat.size - cached.size <= 256 * 1024
+    ) {
+      try {
+        const chunk = await this.readRawRange(
+          topic,
+          file,
+          cached.size,
+          logStat.size,
+        );
+        if (chunk.length > 0) {
+          const parsed = cached.parser.push(chunk);
+          let lastEv = parsed.events.at(-1) || null;
+          if (!lastEv && cached.parser.remainder.length > 0) {
+            const flush = new IncrementalLogParser({
+              agent: cached.agent,
+              file,
+              offset: parsed.nextOffset,
+              seqStart: cached.parser.nextSeq,
+            }).push(Buffer.concat([cached.parser.remainder, Buffer.from("\n")]));
+            lastEv = flush.events.at(-1) || null;
+          }
+          if (lastEv) cached.event = lastEv;
+          cached.size = cached.size + chunk.length;
+        }
+        return cached.event;
+      } catch {
+        // Fall through to fresh tail parse
+      }
+    }
+
+    // Cold tail scan: read last 32KB (expanding to 256KB once only if a giant line yielded 0 events)
+    const filePath = this.rawFile(topic, file);
+    const agent = detectAgent(file);
+    for (const windowBytes of [32 * 1024, 256 * 1024]) {
+      try {
+        let buffer;
+        let startOffset = 0;
+        if (logStat.size > windowBytes) {
+          const fh = await fs.open(filePath, "r");
+          try {
+            const tmp = Buffer.allocUnsafe(windowBytes);
+            const { bytesRead } = await fh.read(
+              tmp,
+              0,
+              windowBytes,
+              logStat.size - windowBytes,
+            );
+            const slice = tmp.subarray(0, bytesRead);
+            const firstNl = slice.indexOf(0x0a);
+            buffer = firstNl >= 0 ? slice.subarray(firstNl + 1) : slice;
+            startOffset = logStat.size - buffer.length;
+          } finally {
+            await fh.close();
+          }
+        } else {
+          buffer = await fs.readFile(filePath);
+        }
+        const parser = new IncrementalLogParser({
+          agent,
+          file,
+          offset: startOffset,
+        });
+        const parsed = parser.push(buffer);
+        let events = parsed.events;
+        if (parser.remainder.length > 0) {
+          const flush = new IncrementalLogParser({
+            agent,
+            file,
+            offset: parsed.nextOffset,
+            seqStart: parser.nextSeq,
+          }).push(Buffer.concat([parser.remainder, Buffer.from("\n")]));
+          if (flush.events.length > 0) {
+            events = [...events, ...flush.events];
+          }
+        }
+        if (events.length === 0 && logStat.size > windowBytes && windowBytes < 256 * 1024) {
+          continue;
+        }
+        const event = events.at(-1) || null;
+        this._latestEventCache.set(cacheKey, {
+          ino,
+          size: logStat.size,
+          agent,
+          parser,
+          event,
+        });
+        if (this._latestEventCache.size > 128) {
+          const oldest = this._latestEventCache.keys().next().value;
+          if (oldest) this._latestEventCache.delete(oldest);
+        }
+        return event;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  _diskIndexPath() {
+    return path.join(this.peerHome, "cache", "overview-index-v2.json");
+  }
+
+  async _loadDiskIndexOnce() {
+    if (this._diskIndexLoaded || !this._watching) return;
+    this._diskIndexLoaded = true;
+    try {
+      const raw = await fs.readFile(this._diskIndexPath(), "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.version === 2 && parsed.entries && typeof parsed.entries === "object") {
+        this._diskIndexEntries = parsed.entries;
+        this._diskIndexSummariesDirMtimeMs = Number(parsed.summariesDirMtimeMs) || 0;
+      }
+    } catch {
+      this._diskIndexEntries = null;
+    }
+  }
+
+  _scheduleSaveDiskIndex(entriesObj, summariesDirMtimeMs) {
+    if (!this._watching) return;
+    if (this._diskIndexSaveTimer) clearTimeout(this._diskIndexSaveTimer);
+    this._diskIndexSaveTimer = setTimeout(async () => {
+      this._diskIndexSaveTimer = null;
+      if (!this._watching) return;
+      try {
+        const target = this._diskIndexPath();
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        const tmp = `${target}.tmp.${process.pid}`;
+        await fs.writeFile(
+          tmp,
+          JSON.stringify({
+            version: 2,
+            summariesDirMtimeMs,
+            entries: entriesObj,
+          }),
+        );
+        await fs.rename(tmp, target);
+      } catch {
+        // Best-effort cache write; never fail live operations
+      }
+    }, 1500);
+    this._diskIndexSaveTimer.unref?.();
+  }
+
+  async _collectTopicWithDiskCache(topic, summariesSame) {
+    const cached = this._diskIndexEntries?.[topic];
+    if (cached && cached.summary) {
+      const s = cached.summary.status;
+      if (s !== "running" && s !== "stalled" && s !== "deadlock") {
+        const dir = this.topicDir(topic);
+        const [dirStat, rawStat, aiStat] = await Promise.all([
+          statOrNull(dir),
+          statOrNull(path.join(dir, "raw")),
+          summariesSame
+            ? Promise.resolve(null)
+            : statOrNull(path.join(this.peerHome, "cache", "summaries", `${topic}.json`)),
+        ]);
+        if (!dirStat?.isDirectory()) {
+          throw new PeerStoreError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
+        }
+        const rawMtimeMs = rawStat?.mtimeMs || 0;
+        const aiMtimeMs = summariesSame
+          ? cached.aiMtimeMs || 0
+          : (aiStat?.mtimeMs || 0);
+        if (
+          Math.abs(dirStat.mtimeMs - cached.dirMtimeMs) < 1 &&
+          Math.abs(rawMtimeMs - (cached.rawMtimeMs || 0)) < 1 &&
+          Math.abs(aiMtimeMs - (cached.aiMtimeMs || 0)) < 1
+        ) {
+          return {
+            summary: cached.summary,
+            dirMtimeMs: dirStat.mtimeMs,
+            rawMtimeMs,
+            aiMtimeMs,
+            fromCache: true,
+          };
+        }
+      }
+    }
+    const record = await this._collectTopic(topic);
+    const dir = record.dir;
+    const [dirStat, rawStat, aiStat] = await Promise.all([
+      statOrNull(dir),
+      statOrNull(path.join(dir, "raw")),
+      statOrNull(path.join(this.peerHome, "cache", "summaries", `${topic}.json`)),
+    ]);
+    return {
+      summary: record.summary,
+      dirMtimeMs: dirStat?.mtimeMs || 0,
+      rawMtimeMs: rawStat?.mtimeMs || 0,
+      aiMtimeMs: aiStat?.mtimeMs || 0,
+      fromCache: false,
+    };
+  }
+
+  getPatchFramesSince(fromRevision, toRevision) {
+    if (
+      !Number.isInteger(fromRevision) ||
+      fromRevision <= 0 ||
+      fromRevision >= toRevision
+    ) {
+      return null;
+    }
+    const frames = [];
+    let cursor = fromRevision;
+    let totalBytes = 0;
+    for (const item of this._patchHistory) {
+      if (item.baseRevision === cursor) {
+        frames.push(item.ssePatchFrame);
+        totalBytes += item.ssePatchFrame.length;
+        cursor = item.revision;
+        if (cursor === toRevision) break;
+      }
+    }
+    if (cursor !== toRevision || totalBytes > 128 * 1024) {
+      return null;
+    }
+    return frames;
+  }
+
   _buildOverviewSnapshot(topics, config, locks, scopes) {
     topics.sort((left, right) => {
-      const byTime =
-        new Date(right.updatedAt || 0) - new Date(left.updatedAt || 0);
-      return byTime || left.name.localeCompare(right.name);
+      const lu = left.updatedAt || "";
+      const ru = right.updatedAt || "";
+      if (ru !== lu) return ru > lu ? 1 : -1;
+      return left.name.localeCompare(right.name);
     });
 
     let runningAndStalled = 0;
@@ -1579,7 +1968,12 @@ export class PeerStore {
     const byAgent = {};
     this._activeTopics.clear();
 
+    const currentNames = new Set();
+    const upserts = [];
+    const removed = [];
+
     for (const topic of topics) {
+      currentNames.add(topic.name);
       if (topic.status === "running") {
         runningCount += 1;
         runningAndStalled += 1;
@@ -1598,55 +1992,173 @@ export class PeerStore {
       if (topic.agent) {
         byAgent[topic.agent] = (byAgent[topic.agent] || 0) + 1;
       }
+
+      // Per-topic memoized JSON: only stringify topics whose object reference actually changed!
+      const prevObj = this._prevTopicObjByName.get(topic.name);
+      if (prevObj !== topic) {
+        const nextJson = JSON.stringify(topic);
+        const prevJson = this._topicJsonByName.get(topic.name);
+        this._prevTopicObjByName.set(topic.name, topic);
+        if (nextJson !== prevJson) {
+          this._topicJsonByName.set(topic.name, nextJson);
+          upserts.push(topic);
+        }
+      }
     }
 
-    const core = {
+    for (const oldName of [...this._topicJsonByName.keys()]) {
+      if (!currentNames.has(oldName)) {
+        this._topicJsonByName.delete(oldName);
+        this._prevTopicObjByName.delete(oldName);
+        removed.push(oldName);
+      }
+    }
+
+    const concurrency = {
+      running: runningAndStalled,
+      limit: this.maxParallel,
+    };
+    const stats = {
+      totalTopics: topics.length,
+      running: runningCount,
+      stalled: stalledCount,
+      deadlocks: deadlocksCount,
+      unmergedBranches: unmergedCount,
+      quotaFallbacks,
+      byAgent,
+      usage: aggregateUsage(topics),
+    };
+    const configJson =
+      config === this._prevConfigRef && this._lastConfigJson !== null
+        ? this._lastConfigJson
+        : JSON.stringify(config);
+    const locksJson =
+      locks === this._prevLocksRef && this._lastLocksJson !== null
+        ? this._lastLocksJson
+        : JSON.stringify(locks);
+    const scopesJson =
+      scopes === this._prevScopesRef && this._lastScopesJson !== null
+        ? this._lastScopesJson
+        : JSON.stringify(scopes);
+    const configChanged = configJson !== this._lastConfigJson;
+    const locksChanged = locksJson !== this._lastLocksJson;
+    const scopesChanged = scopesJson !== this._lastScopesJson;
+    this._prevConfigRef = config;
+    this._prevLocksRef = locks;
+    this._prevScopesRef = scopes;
+
+    const headMetaJson = JSON.stringify({
       peerHome: this.peerHome,
-      concurrency: {
-        running: runningAndStalled,
-        limit: this.maxParallel,
-      },
+      concurrency,
+      stats,
+    });
+
+    if (
+      this._overviewSnapshot &&
+      upserts.length === 0 &&
+      removed.length === 0 &&
+      !configChanged &&
+      !locksChanged &&
+      !scopesChanged &&
+      this._lastMetaJson === headMetaJson
+    ) {
+      return this._overviewSnapshot;
+    }
+
+    const baseRevision = this._revision;
+    this._revision += 1;
+    const revision = this._revision;
+    this._lastMetaJson = headMetaJson;
+    this._lastConfigJson = configJson;
+    this._lastLocksJson = locksJson;
+    this._lastScopesJson = scopesJson;
+    const generatedAt = this.nowIso();
+
+    const payload = {
+      generatedAt,
+      revision,
+      peerHome: this.peerHome,
+      concurrency,
       config,
-      stats: {
-        totalTopics: topics.length,
-        running: runningCount,
-        stalled: stalledCount,
-        deadlocks: deadlocksCount,
-        unmergedBranches: unmergedCount,
-        quotaFallbacks,
-        byAgent,
-        usage: aggregateUsage(topics),
-      },
+      stats,
       locks,
       scopes,
       topics,
     };
 
-    const contentBody = JSON.stringify(core);
-    if (
-      this._overviewSnapshot &&
-      this._lastContentBody === contentBody
-    ) {
-      return this._overviewSnapshot;
+    if (baseRevision > 0) {
+      const patchPayload = {
+        generatedAt,
+        revision,
+        baseRevision,
+        concurrency,
+        stats,
+        upserts,
+        removed,
+      };
+      if (configChanged) patchPayload.config = config;
+      if (locksChanged) patchPayload.locks = locks;
+      if (scopesChanged) patchPayload.scopes = scopes;
+      const ssePatchFrame = Buffer.from(
+        `id: ${revision}\nevent: patch\ndata: ${JSON.stringify(patchPayload)}\n\n`,
+      );
+      this._patchHistory.push({
+        baseRevision,
+        revision,
+        ssePatchFrame,
+      });
+      if (this._patchHistory.length > 32) {
+        this._patchHistory.shift();
+      }
     }
 
-    this._revision += 1;
-    this._lastContentBody = contentBody;
-    const payload = {
-      generatedAt: this.nowIso(),
-      ...core,
+    // Lazily materialize the full 600KB+ jsonBuffer / sseFrame ONLY when requested
+    // by a full-snapshot consumer (GET /api/overview, first SSE frame, or legacy stream).
+    // Live `?mode=patch` ticks pay 0 bytes of full-array JSON serialization!
+    let cachedJsonBuffer = null;
+    let cachedSseFrame = null;
+    let topicJsonSnapshot = null;
+    const captureTopicJsons = () => {
+      if (!topicJsonSnapshot) {
+        topicJsonSnapshot = topics.map((topic) => JSON.stringify(topic));
+      }
+      return topicJsonSnapshot;
     };
-    const jsonBuffer = Buffer.from(JSON.stringify(payload));
-    const sseFrame = Buffer.concat([
-      Buffer.from(`id: ${this._revision}\nevent: overview\ndata: `),
-      jsonBuffer,
-      Buffer.from("\n\n"),
-    ]);
+    const buildFullJsonBuffer = () => {
+      if (!cachedJsonBuffer) {
+        const headerObj = {
+          generatedAt,
+          revision,
+          peerHome: this.peerHome,
+          concurrency,
+          config,
+          stats,
+          locks,
+          scopes,
+        };
+        const headerStr = JSON.stringify(headerObj);
+        const fullJson = `${headerStr.slice(0, -1)},"topics":[${captureTopicJsons().join(",")}]}`;
+        cachedJsonBuffer = Buffer.from(fullJson);
+      }
+      return cachedJsonBuffer;
+    };
+
     this._overviewSnapshot = {
-      revision: this._revision,
+      revision,
       payload,
-      jsonBuffer,
-      sseFrame,
+      get jsonBuffer() {
+        return buildFullJsonBuffer();
+      },
+      get sseFrame() {
+        if (!cachedSseFrame) {
+          cachedSseFrame = Buffer.concat([
+            Buffer.from(`id: ${revision}\nevent: overview\ndata: `),
+            buildFullJsonBuffer(),
+            Buffer.from("\n\n"),
+          ]);
+        }
+        return cachedSseFrame;
+      },
     };
     return this._overviewSnapshot;
   }
@@ -1755,21 +2267,56 @@ export class PeerStore {
       );
     }
 
-    // Cold start or unwatched mode: full scan
+    // Cold start or unwatched mode: full scan (accelerated by validated disk index when watching)
+    await this._loadDiskIndexOnce();
     const entries = await readdirOrEmpty(topicsRoot);
     const topicNames = entries
       .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
       .map((entry) => entry.name);
+
+    const summariesDirStat = this._watching
+      ? await statOrNull(path.join(this.peerHome, "cache", "summaries"))
+      : null;
+    const summariesDirMtimeMs = summariesDirStat?.mtimeMs || 0;
+    const summariesSame =
+      Boolean(this._diskIndexEntries) &&
+      Math.abs(summariesDirMtimeMs - this._diskIndexSummariesDirMtimeMs) < 1;
+
     const [records, config, locks, scopes] = await Promise.all([
-      Promise.all(topicNames.map((name) => this._collectTopic(name))),
+      this._watching
+        ? Promise.all(
+            topicNames.map((name) =>
+              this._collectTopicWithDiskCache(name, summariesSame),
+            ),
+          )
+        : Promise.all(topicNames.map((name) => this._collectTopic(name))),
       this.getConfig(),
       this.getResourceLocks(),
       this.getScopes(),
     ]);
 
     this._topicSummaries.clear();
+    const nextDiskEntries = this._watching ? {} : null;
+    let anyColdMiss = false;
     for (const record of records) {
       this._topicSummaries.set(record.summary.name, record.summary);
+      if (nextDiskEntries) {
+        if (!record.fromCache) anyColdMiss = true;
+        const s = record.summary.status;
+        if (s !== "running" && s !== "stalled" && s !== "deadlock") {
+          nextDiskEntries[record.summary.name] = {
+            dirMtimeMs: record.dirMtimeMs || 0,
+            rawMtimeMs: record.rawMtimeMs || 0,
+            aiMtimeMs: record.aiMtimeMs || 0,
+            summary: record.summary,
+          };
+        }
+      }
+    }
+    if (nextDiskEntries && (anyColdMiss || !this._diskIndexEntries)) {
+      this._diskIndexEntries = nextDiskEntries;
+      this._diskIndexSummariesDirMtimeMs = summariesDirMtimeMs;
+      this._scheduleSaveDiskIndex(nextDiskEntries, summariesDirMtimeMs);
     }
     this._cachedConfig = config;
     this._cachedLocks = locks;
@@ -1833,25 +2380,40 @@ export class PeerStore {
   }
 
   async collectFamilyNames(rootTopic, rootSummary) {
-    const topicsRoot = path.join(this.peerHome, "topics");
-    const entries = await readdirOrEmpty(topicsRoot);
-    const names = entries
-      .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
-      .map((entry) => entry.name);
-    const nameSet = new Set(names);
+    let nameSet;
     const parentByName = new Map();
-    await Promise.all(
-      names.map(async (name) => {
+
+    // O(1)-syscall fast path: reuse in-memory _topicSummaries when populated & clean!
+    if (this._topicSummaries.size > 0 && !this._topicsDirDirty) {
+      nameSet = new Set(this._topicSummaries.keys());
+      for (const [name, item] of this._topicSummaries.entries()) {
         if (name === rootTopic) {
           parentByName.set(name, null);
-          return;
+        } else {
+          const p = item.parent;
+          parentByName.set(name, p && validTopicName(p) ? p : null);
         }
-        const parent = trimOrNull(
-          await readText(path.join(this.topicDir(name), "parent")),
-        );
-        parentByName.set(name, parent && validTopicName(parent) ? parent : null);
-      }),
-    );
+      }
+    } else {
+      const topicsRoot = path.join(this.peerHome, "topics");
+      const entries = await readdirOrEmpty(topicsRoot);
+      const names = entries
+        .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
+        .map((entry) => entry.name);
+      nameSet = new Set(names);
+      await Promise.all(
+        names.map(async (name) => {
+          if (name === rootTopic) {
+            parentByName.set(name, null);
+            return;
+          }
+          const parent = trimOrNull(
+            await readText(path.join(this.topicDir(name), "parent")),
+          );
+          parentByName.set(name, parent && validTopicName(parent) ? parent : null);
+        }),
+      );
+    }
     const childrenByParent = new Map();
     const addChild = (parent, child) => {
       if (!parent || !child || parent === child) return;
@@ -2698,47 +3260,65 @@ export class PeerStore {
       throw new PeerStoreError(`raw file not found: ${file}`, 404, "FILE_NOT_FOUND");
     }
 
-    const MAX_RAW_PARSE_BYTES = 2 * 1024 * 1024;
-    let buffer;
-    let slicedHead = false;
-    if (stat.size > MAX_RAW_PARSE_BYTES) {
-      const fh = await fs.open(filePath, "r");
-      try {
-        const len = MAX_RAW_PARSE_BYTES;
-        const tmp = Buffer.allocUnsafe(len);
-        const { bytesRead } = await fh.read(tmp, 0, len, stat.size - len);
-        const rawSlice = tmp.subarray(0, bytesRead);
-        const firstNl = rawSlice.indexOf(0x0a);
-        buffer = firstNl >= 0 ? rawSlice.subarray(firstNl + 1) : rawSlice;
-        slicedHead = true;
-      } finally {
-        await fh.close();
-      }
-    } else {
-      buffer = await fs.readFile(filePath);
-    }
-
-    const agent = detectAgent(file);
-    const parser = new IncrementalLogParser({
-      agent,
-      file,
-      offset: stat.size - buffer.length,
-    });
-    const parsed = parser.push(buffer);
-    let flushedEvents = parsed.events;
-    if (parser.remainder.length > 0) {
-      const tailFlush = new IncrementalLogParser({
-        agent,
-        file,
-        offset: parsed.nextOffset,
-        seqStart: parser.nextSeq,
-      }).push(Buffer.concat([parser.remainder, Buffer.from("\n")]));
-      if (tailFlush.events.length > 0) {
-        flushedEvents = [...parsed.events, ...tailFlush.events];
-      }
-    }
     const mode = options.mode === "raw" ? "raw" : "parsed";
     const limit = Math.max(0, Math.min(5000, Number(options.limit ?? 400) || 0));
+    const agent = detectAgent(file);
+
+    // Small-tail fast path: for small `limit` queries (e.g. limit=1..10), read only
+    // the trailing 64KB first instead of parsing 2MB of historical NDJSON!
+    const windows =
+      mode === "parsed" && limit > 0 && limit <= 10 && stat.size > 64 * 1024
+        ? [64 * 1024, 2 * 1024 * 1024]
+        : [2 * 1024 * 1024];
+
+    let buffer;
+    let slicedHead = false;
+    let parser;
+    let parsed;
+    let flushedEvents = [];
+
+    for (let wIdx = 0; wIdx < windows.length; wIdx += 1) {
+      const maxWindow = windows[wIdx];
+      slicedHead = false;
+      if (stat.size > maxWindow) {
+        const fh = await fs.open(filePath, "r");
+        try {
+          const tmp = Buffer.allocUnsafe(maxWindow);
+          const { bytesRead } = await fh.read(tmp, 0, maxWindow, stat.size - maxWindow);
+          const rawSlice = tmp.subarray(0, bytesRead);
+          const firstNl = rawSlice.indexOf(0x0a);
+          buffer = firstNl >= 0 ? rawSlice.subarray(firstNl + 1) : rawSlice;
+          slicedHead = true;
+        } finally {
+          await fh.close();
+        }
+      } else {
+        buffer = await fs.readFile(filePath);
+      }
+
+      parser = new IncrementalLogParser({
+        agent,
+        file,
+        offset: stat.size - buffer.length,
+      });
+      parsed = parser.push(buffer);
+      flushedEvents = parsed.events;
+      if (parser.remainder.length > 0) {
+        const tailFlush = new IncrementalLogParser({
+          agent,
+          file,
+          offset: parsed.nextOffset,
+          seqStart: parser.nextSeq,
+        }).push(Buffer.concat([parser.remainder, Buffer.from("\n")]));
+        if (tailFlush.events.length > 0) {
+          flushedEvents = [...parsed.events, ...tailFlush.events];
+        }
+      }
+      if (flushedEvents.length >= limit || wIdx === windows.length - 1) {
+        break;
+      }
+    }
+
     const allEvents = mode === "parsed" ? flushedEvents : [];
     const events = limit === 0 ? [] : allEvents.slice(-limit);
 
