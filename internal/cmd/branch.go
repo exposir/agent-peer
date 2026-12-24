@@ -459,6 +459,125 @@ func brBatchMergeMsg(nBranches int, summaryList, batchBody, notes string, digest
 	return msg
 }
 
+func brWorkspaceKey(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	if top := store.GitMainTop(dir); top != "" {
+		if real, err := filepath.EvalSymlinks(top); err == nil {
+			return real
+		}
+		return filepath.Clean(top)
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
+	}
+	return filepath.Clean(dir)
+}
+
+func brValidRootTopic(a *App, topic string) bool {
+	if topic == "" || !brTopicRe.MatchString(topic) {
+		return false
+	}
+	dir := a.topicDir(topic)
+	return brFileExists(filepath.Join(dir, "meta")) && !brFileExists(filepath.Join(dir, "parent"))
+}
+
+func brResolveExistingScopeRoot(a *App, scope, agent string) string {
+	if agent != "" {
+		if t := a.readCurrent(scope, agent); brValidRootTopic(a, t) {
+			return t
+		}
+	}
+	if t := a.Cfg.ScopeActiveMainTopic(scope); brValidRootTopic(a, t) {
+		return t
+	}
+	return ""
+}
+
+// brEnsureForkRoot resolves an active root topic in scope, or atomically creates
+// a shared session=anchor root so concurrent cold-start `peer fork` calls in the
+// same scope/workspace all group under a single coordinator parent without
+// polluting current/<scope>/<agent> (preserving `peer say` semantics).
+func brEnsureForkRoot(a *App, scope, agent, cwd string) (string, string, int) {
+	if existing := brResolveExistingScopeRoot(a, scope, agent); existing != "" {
+		return existing, agent, 0
+	}
+
+	var from string
+	resolvedAgent := agent
+	rc := 0
+	guardKey := filepath.Join(a.Cfg.PeerHome, "scope-anchor-"+scope)
+	store.WithLockGuard(guardKey, func() bool {
+		if existing := brResolveExistingScopeRoot(a, scope, agent); existing != "" {
+			from = existing
+			return true
+		}
+
+		if anc := a.readCurrent(scope, ".anchor"); brValidRootTopic(a, anc) {
+			if cwd == "" || brWorkspaceKey(cwd) == brWorkspaceKey(store.MetaGet(a.topicDir(anc), "cwd")) {
+				from = anc
+				return true
+			}
+		}
+
+		anchorAgent := agent
+		if anchorAgent == "" {
+			for _, cand := range store.AgentOrder {
+				if _, err := exec.LookPath(store.AgentCLI(cand)); err == nil {
+					anchorAgent = cand
+					break
+				}
+			}
+			if anchorAgent == "" {
+				rc = brFail(a, "没有可用的 agent 命令行（%s 都没装）", strings.Join(store.AgentOrder, " "))
+				return false
+			}
+			a.errf("[peer] 未指定 agent，按优先顺序用 %s", anchorAgent)
+		}
+		if !brCheckCLI(a, anchorAgent) {
+			rc = 1
+			return false
+		}
+		anchorCWD := cwd
+		if anchorCWD == "" {
+			anchorCWD = corePwd()
+		}
+		if !brCheckCWD(a, anchorCWD) {
+			rc = 1
+			return false
+		}
+
+		_ = os.MkdirAll(filepath.Join(a.Cfg.PeerHome, "topics"), 0o755)
+		base := "fork-" + time.Now().Format("20060102-150405")
+		cand := base
+		for idx := 2; ; idx++ {
+			pdir := a.topicDir(cand)
+			if err := os.Mkdir(pdir, 0o755); err == nil {
+				_ = os.MkdirAll(filepath.Join(pdir, "raw"), 0o755)
+				_ = store.MetaWrite(pdir, anchorAgent, "anchor", anchorCWD)
+				_ = store.AppendTranscript(pdir, brPeerFrom()+" → fork",
+					fmt.Sprintf("[并行分支] 自动新建主锚点 %s（作用域 %s）", cand, scope))
+				_ = store.StateWrite(pdir, "waiting", 0, "主 Agent 并行编排锚点", "")
+				cd := a.currentDir(scope)
+				_ = os.MkdirAll(cd, 0o755)
+				_ = store.AtomicWriteFile(filepath.Join(cd, ".anchor"), []byte(cand+"\n"), 0o644)
+				_ = store.AppendUniqueLine(filepath.Join(cd, ".topics"), cand)
+				a.errf("[peer] 作用域 %s 无主话题，自动新建主锚点 %s（同作用域并行 fork 自动归集到此主任务）", scope, cand)
+				from = cand
+				resolvedAgent = anchorAgent
+				return true
+			} else if !os.IsExist(err) {
+				rc = brFail(a, "创建主锚点目录失败：%v", err)
+				return false
+			}
+			cand = fmt.Sprintf("%s-%d", base, idx)
+		}
+	})
+	return from, resolvedAgent, rc
+}
+
 // ---------- fork ----------
 
 func (a *App) cmdFork(args []string) int {
@@ -584,29 +703,13 @@ func (a *App) cmdFork(args []string) int {
 		}
 	}
 	if from == "" {
-		if agent != "" {
-			from = a.readCurrent(scope, agent)
-			if from == "" {
-				return brFail(a, "作用域 %s 里 %s 没有当前话题：先用 say 建主话题，或用 --from 指定", scope, agent)
-			}
-		} else {
-			ag := a.readLastAgent(scope)
-			candFile := ".none"
-			if ag != "" {
-				candFile = ag
-			}
-			from = a.readCurrent(scope, candFile)
-			if from == "" {
-				for _, cand := range store.AgentOrder {
-					if t := a.readCurrent(scope, cand); t != "" {
-						from = t
-						break
-					}
-				}
-			}
-			if from == "" {
-				return brFail(a, "作用域 %s 里没有当前话题：先用 say 建主话题，或用 --from 指定", scope)
-			}
+		resolvedFrom, resolvedAgent, rc := brEnsureForkRoot(a, scope, agent, cwd)
+		if rc != 0 {
+			return rc
+		}
+		from = resolvedFrom
+		if agent == "" && resolvedAgent != "" {
+			agent = resolvedAgent
 		}
 	}
 	if !brCheckTopic(a, from) {

@@ -618,7 +618,13 @@ expect 'grep -q "\[并行分支\].*$m30" "$PEER_HOME/topics/$b31/transcript.md" 
 expect 'grep -qxF "$b31" "$PEER_HOME/current/S30/.topics"' "分支登记进作用域，status/running 可见"
 "$PEER" fork --scope S30 --from "$b31" <<<"x" >/dev/null 2>&1; expect '[[ $? -eq 1 ]]' "不能从分支再分支"
 "$PEER" fork --scope S30 --name "bad name" <<<"x" >/dev/null 2>&1; expect '[[ $? -eq 1 ]]' "非法分支标签应退出 1"
-"$PEER" fork --scope S31none <<<"x" >/dev/null 2>&1; expect '[[ $? -eq 1 ]]' "没有主话题时 fork 应退出 1"
+# 31a. 无主话题冷启动并发 fork：自动建单一共享 fork-* 锚点，不污染 current/<scope>/<agent>
+"$PEER" fork qoder --scope S31none --name coldA <<<"冷启动并行A" >/dev/null 2>"$T/e31a" & p31a=$!
+"$PEER" fork qoder --scope S31none --name coldB <<<"冷启动并行B" >/dev/null 2>"$T/e31b" & p31b=$!
+wait "$p31a"; r31a=$?; wait "$p31b"; r31b=$?
+anc31="$(cat "$PEER_HOME/current/S31none/.anchor" 2>/dev/null)"
+expect '[[ $r31a -eq 0 && $r31b -eq 0 && "$anc31" == fork-* && "$(sed -n "s/^session=//p" "$PEER_HOME/topics/$anc31/meta")" == "anchor" ]]' "无主话题并发 fork 自动建单一 fork-* 锚点（rc=$r31a/$r31b anc=$anc31）"
+expect '[[ ! -f "$PEER_HOME/current/S31none/qoder" && $(wc -l < "$PEER_HOME/topics/$anc31/branches") -eq 2 ]]' "冷启动并发 fork 两路均挂同一锚点且不污染 current/qoder"
 "$PEER" ask "$b31" <<<"分支追问" >/dev/null 2>&1
 expect 'grep -q "^qodercli -p 分支追问 -r $bq " "$CALLS"' "分支续聊用分支自己的会话"
 # 31b. fork 中文截断不得劈开多字节 UTF-8 字符

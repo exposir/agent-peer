@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -173,9 +174,6 @@ func TestForkValidationErrors(t *testing.T) {
 		{"bad-scope", []string{"--scope", "bad scope"}, "x", "作用域只能用字母、数字、点、下划线、连字符（不能是 . 或 ..）：bad scope"},
 		{"bad-uses", []string{"--scope", "S", "--uses", "Phone!"}, "x", "--uses 只能是逗号分隔的小写资源名（如 phone,deploy）：Phone!"},
 		{"bad-agent", []string{"nope", "--scope", "S"}, "x", "不支持的 agent：nope"},
-		{"no-current-topic", []string{"--scope", "S2"}, "x", "作用域 S2 里没有当前话题：先用 say 建主话题，或用 --from 指定"},
-		{"agent-no-current", []string{"claude", "--scope", "S2"}, "x", "作用域 S2 里 claude 没有当前话题：先用 say 建主话题，或用 --from 指定"},
-		{"agent-after-flags", []string{"--scope", "S2", "claude"}, "x", "作用域 S2 里 claude 没有当前话题：先用 say 建主话题，或用 --from 指定"},
 		{"main-missing", []string{"--scope", "S", "--from", "ghost"}, "x", "主话题不存在：ghost"},
 		{"from-branch", []string{"--scope", "S", "--from", "main1.b1-old"}, "x", "main1.b1-old 本身是分支，从主话题分出：--from main1（或用 --inherit main1.b1-old 继承其上下文）"},
 		{"inherit-missing", []string{"--scope", "S", "--inherit", "ghost"}, "x", "待继承的源话题不存在：ghost"},
@@ -201,6 +199,18 @@ func TestForkValidationErrors(t *testing.T) {
 		rc := a.cmdFork([]string{"--from", "main2", "--scope", "S"})
 		if rc != 1 || !strings.Contains(errb.String(), "claude 的命令行 claude 没装") {
 			t.Fatalf("rc=%d stderr=%s", rc, errb.String())
+		}
+	})
+
+	t.Run("cold-start-cli-missing-leaves-no-anchor", func(t *testing.T) {
+		a, _, errb := btNewApp(t, "x")
+		t.Setenv("PATH", t.TempDir())
+		rc := a.cmdFork([]string{"claude", "--scope", "S_NOCLI"})
+		if rc != 1 || !strings.Contains(errb.String(), "claude 的命令行 claude 没装") {
+			t.Fatalf("rc=%d stderr=%s", rc, errb.String())
+		}
+		if anc := a.readCurrent("S_NOCLI", ".anchor"); anc != "" {
+			t.Fatalf("unexpected orphan anchor %q when CLI missing", anc)
 		}
 	})
 
@@ -1348,6 +1358,107 @@ func TestWaitScopeProjectAndWorktreeDesc(t *testing.T) {
 		if rc := a.cmdWait(tc.args); rc != 1 || !strings.Contains(errb.String(), tc.want) {
 			t.Fatalf("wait %v rc=%d stderr=%q want %q", tc.args, rc, errb.String(), tc.want)
 		}
+	}
+}
+
+func TestForkAutoAnchorColdStartAndConcurrency(t *testing.T) {
+	home := btSetupHome(t)
+	btFakeClaude(t)
+	repoA := btSetupRepo(t)
+	repoB := btSetupRepo(t)
+
+	// Reproduces 4 concurrent cold-start `peer fork` calls in the same scope (no prior `say` topic).
+	names := []string{"core", "ai", "builder", "platform"}
+	type forkResult struct {
+		name   string
+		rc     int
+		stderr string
+	}
+	results := make([]forkResult, len(names))
+	var wg sync.WaitGroup
+	for i, tag := range names {
+		wg.Add(1)
+		go func(idx int, name string) {
+			defer wg.Done()
+			cfg := store.LoadConfig()
+			var out, errb bytes.Buffer
+			a := &App{
+				Cfg:    cfg,
+				Stdin:  strings.NewReader("并行逆向子任务 " + name),
+				Stdout: &out,
+				Stderr: &errb,
+				LM:     store.NewLockManager(),
+			}
+			defer a.LM.ReleaseAll()
+			rc := a.cmdFork([]string{"claude", "--scope", "S_COLD4", "--cwd", repoA, "--name", name})
+			results[idx] = forkResult{name: name, rc: rc, stderr: errb.String()}
+		}(i, tag)
+	}
+	wg.Wait()
+
+	for _, r := range results {
+		if r.rc != 0 {
+			t.Fatalf("concurrent fork %s failed rc=%d stderr=%s", r.name, r.rc, r.stderr)
+		}
+	}
+
+	// Exactly ONE shared fork-* anchor must exist in scope S_COLD4.
+	anc := store.ReadTrim(filepath.Join(home, "current", "S_COLD4", ".anchor"))
+	if !strings.HasPrefix(anc, "fork-") {
+		t.Fatalf("expected fork-* anchor in .anchor, got %q", anc)
+	}
+	if store.ReadTrim(filepath.Join(home, "current", "S_COLD4", "claude")) != "" ||
+		store.ReadTrim(filepath.Join(home, "current", "S_COLD4", ".last")) != "" {
+		t.Fatalf("auto-anchor must not pollute current/<scope>/<agent> or .last")
+	}
+	ancDir := filepath.Join(home, "topics", anc)
+	if store.MetaGet(ancDir, "session") != "anchor" {
+		t.Fatalf("anchor session=%q want anchor", store.MetaGet(ancDir, "session"))
+	}
+	branches := store.ReadLines(filepath.Join(ancDir, "branches"))
+	if len(branches) != 4 {
+		t.Fatalf("expected all 4 concurrent forks attached to single anchor %s, got branches=%v", anc, branches)
+	}
+	for _, b := range branches {
+		p := store.ReadTrim(filepath.Join(home, "topics", b, "parent"))
+		if p != anc {
+			t.Fatalf("branch %s parent=%q want %q", b, p, anc)
+		}
+	}
+
+	// Board / root resolution finds the auto-anchor without explicit --topic.
+	aBoard, _, _ := btNewApp(t, "")
+	resolved, err := aBoard.resolveRootTopic("", "S_COLD4")
+	if err != nil || resolved != anc {
+		t.Fatalf("resolveRootTopic=(%q, %v) want %q", resolved, err, anc)
+	}
+	if got := bcScopeActiveMainTopic(aBoard, "S_COLD4"); got != anc {
+		t.Fatalf("bcScopeActiveMainTopic=%q want %q", got, anc)
+	}
+
+	// Batch archive via merge --unmerged --digest works cleanly on the fork-* anchor.
+	aMerge, outM, errM := btNewApp(t, "四路汇总结论")
+	if rc := aMerge.cmdMerge([]string{"--unmerged", "--digest", "--scope", "S_COLD4"}); rc != 0 {
+		t.Fatalf("merge --unmerged --digest rc=%d out=%s err=%s", rc, outM.String(), errM.String())
+	}
+	if !strings.Contains(outM.String(), "已归档 4 个分支回 "+anc) {
+		t.Fatalf("merge stdout=%q want 4 archived to %s", outM.String(), anc)
+	}
+
+	// Forking in a DIFFERENT git repo inside the same scope creates a fresh anchor without touching repoA's anchor.
+	aRepoB, _, errB := btNewApp(t, "另一仓库并行分支")
+	if rc := aRepoB.cmdFork([]string{"claude", "--scope", "S_COLD4", "--cwd", repoB, "--name", "other"}); rc != 0 {
+		t.Fatalf("repoB fork rc=%d err=%s", rc, errB.String())
+	}
+	ancB := store.ReadTrim(filepath.Join(home, "current", "S_COLD4", ".anchor"))
+	if ancB == "" || ancB == anc {
+		t.Fatalf("expected new anchor for repoB, got %q (same as %q)", ancB, anc)
+	}
+	if got := len(store.ReadLines(filepath.Join(ancDir, "branches"))); got != 4 {
+		t.Fatalf("repoA anchor branches mutated: %d", got)
+	}
+	if got := len(store.ReadLines(filepath.Join(home, "topics", ancB, "branches"))); got != 1 {
+		t.Fatalf("repoB anchor branches=%d want 1", got)
 	}
 }
 

@@ -1144,7 +1144,9 @@ export function Inspector({
               <Badge tone={statusTone(topic.status)} mono>
                 {statusLabel(topic.status)}
               </Badge>
-              {topic.metaMissing && <Badge tone="amber">meta 缺失</Badge>}
+              {topic.metaMissing && topic.status !== "running" && (
+                <Badge tone="amber">meta 缺失</Badge>
+              )}
               {topic.quotaFallbackCount > 0 && (
                 <Badge tone="amber" mono>
                   ↓ quota {topic.quotaFallbackCount}

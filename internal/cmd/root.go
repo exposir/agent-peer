@@ -281,6 +281,9 @@ func (a *App) resolveRootTopic(rawTopic, scope string) (string, error) {
 				}
 			}
 		}
+		if t == "" {
+			t = a.readCurrent(scope, ".anchor")
+		}
 	}
 	if t == "" {
 		return "", fmt.Errorf("未指定话题且当前作用域没有活跃话题，请传 --topic <话题>")

@@ -522,7 +522,7 @@ func (a *App) runAsk(opts AskOpts) int {
 		agent = ag
 		session = store.MetaGet(dir, "session")
 		if session == "anchor" {
-			errf("peer: 话题 %s 是 spawn 聚合锚点（无单一会话），请用 say 新开主线话题或用 merge --digest 归档", topic)
+			errf("peer: 话题 %s 是聚合锚点（无单一会话），请用 say 新开主线话题或用 merge --digest 归档", topic)
 			return 1
 		}
 		if cwd == "" {
@@ -1224,7 +1224,7 @@ func (a *App) cmdAttach(args []string) int {
 		return 1
 	}
 	if store.MetaGet(d, "session") == "anchor" {
-		a.errf("peer: 话题 %s 是 spawn 聚合锚点（无单一会话），不能 attach 为续聊话题", topic)
+		a.errf("peer: 话题 %s 是聚合锚点（无单一会话），不能 attach 为续聊话题", topic)
 		return 1
 	}
 	agent, err := coreNormalizeAgent(store.MetaGet(d, "agent"))

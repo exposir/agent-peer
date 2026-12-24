@@ -86,6 +86,9 @@ func bcScopeActiveMainTopic(a *App, scope string) string {
 			return t
 		}
 	}
+	if t := a.readCurrent(scope, ".anchor"); t != "" {
+		return t
+	}
 	return ""
 }
 

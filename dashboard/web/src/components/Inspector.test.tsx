@@ -909,4 +909,36 @@ describe("@partition inspector interactions", () => {
       "true",
     );
   });
+
+  it("hides amber meta-missing badge on Turn-1 running topics while preserving it on non-running topics", () => {
+    const turn1Running = makeTopic("turn1-running", "running", {
+      metaMissing: true,
+    });
+    mocks.detail = makeDetail(turn1Running);
+    const { rerender } = render(
+      <Inspector
+        topics={[turn1Running]}
+        selectedTopic="turn1-running"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("meta 缺失")).not.toBeInTheDocument();
+
+    const crashedNoMeta = makeTopic("crashed-no-meta", "failed", {
+      metaMissing: true,
+    });
+    mocks.detail = makeDetail(crashedNoMeta);
+    rerender(
+      <Inspector
+        topics={[crashedNoMeta]}
+        selectedTopic="crashed-no-meta"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("meta 缺失")).toBeVisible();
+  });
 });
