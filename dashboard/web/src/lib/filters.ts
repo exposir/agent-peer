@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../types 的 TopicSummary
+// [OUTPUT]: 导出 DashboardFilters、EMPTY_FILTERS、isAttentionStatus、matchesTopicFilters、filterTopics 及 Agent/Repo 选项提取器
+// [POS]: dashboard/web/src/lib 的多维筛选判定真源，被 Board、Tree、Canvas 与 TopBar 统一调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { TopicSummary } from "../types";
 
 export interface DashboardFilters {

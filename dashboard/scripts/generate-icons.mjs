@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// [INPUT]: 依赖 node:zlib、node:fs/promises 与 macOS iconutil/sips 系统工具
+// [OUTPUT]: 以纯代码光栅化生成高分辨率应用图标（icon.png/icon.icns）与状态栏模板图标（trayTemplate.png/@2x）
+// [POS]: dashboard/scripts 的桌面视觉资产生成器，离线产出 dashboard/assets/ 下的全部图标文件
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";

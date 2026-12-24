@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 internal/proc、internal/store 与同包全部子命令控制器
+// [OUTPUT]: 提供 App 运行时容器、AskOpts、Run/Dispatch 顶层命令分发器及作用域当前话题指针读写辅助
+// [POS]: internal/cmd 的 CLI 路由总入口，由 cmd/peer/main.go 直接调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package cmd
 
 import (

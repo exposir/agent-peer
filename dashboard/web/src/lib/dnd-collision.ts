@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 @dnd-kit/core 的 pointerWithin、closestCenter 与 closestCorners 碰撞算子
+// [OUTPUT]: 导出 boardCollisionDetection，严格隔离列级拖拽目标与卡片级拖拽目标以消除嵌套容器碰撞抖动
+// [POS]: dashboard/web/src/lib 的看板拖拽碰撞检测策略，注入 BoardView 的 DndContext
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import {
   closestCenter,
   closestCorners,

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../hooks/use-virtual-window、../lib/tree、../lib/format 与 ../store/use-dashboard-store
+// [OUTPUT]: 导出 TreeView 虚拟化层级树视图（支持多级父子话题折叠展开、家族状态徽章与更新时间对齐展示）
+// [POS]: dashboard/web/src/components 的树形拓扑主视图，适合深层嵌套分支与全量话题线性巡检
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { memo, useCallback, useMemo, useState } from "react";
 import {
   ChevronDown,

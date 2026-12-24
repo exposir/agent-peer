@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../src/formatters.mjs 的时长与相对时间格式化器
+// [OUTPUT]: 导出 summarizePeerOverview 与 buildPeerMenuTemplate，计算活跃/异常计数并生成 macOS 托盘菜单模板
+// [POS]: dashboard/electron 的托盘与 Dock 状态派生纯函数层，区分活跃异常与历史失败以免误报打扰
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import {
   formatDuration,
   formatRelativeTime,

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 react、../lib/api 的 fetchRaw 与 ../lib/log-state 的有界增量日志状态机
+// [OUTPUT]: 导出 useLogStream，建立单话题原始日志 SSE 流（snapshot/append/reset）并维护连接健康态
+// [POS]: dashboard/web/src/hooks 的 Live 标签实时日志订阅钩子，由 InspectorLiveTab 调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useEffect, useState } from "react";
 
 import { fetchRaw } from "../lib/api";

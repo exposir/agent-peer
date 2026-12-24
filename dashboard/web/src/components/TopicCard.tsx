@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 @dnd-kit/sortable、lucide-react、../lib/format、../lib/hierarchy 与 ./ui/primitives
+// [OUTPUT]: 导出 memo 化的 TopicCard 话题卡片（展示 AI 标题摘要、主从聚合计数、内联实时尾事件、子分支折叠列表与快捷操作）
+// [POS]: dashboard/web/src/components 的高频看板卡片单元，通过浅比较精细备忘避免无关话题更新触发重绘
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {

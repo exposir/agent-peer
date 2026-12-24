@@ -1,3 +1,8 @@
+// [INPUT]: 依赖浏览器原生 fetch 与 ../types 全部接口响应类型
+// [OUTPUT]: 导出 ApiError、OPS_HEADERS（CSRF 防护头）及概览、详情、编排、原始日志、AI 摘要预取与运维 POST 全部请求函数
+// [POS]: dashboard/web/src/lib 的唯一后端通信客户端封装，统一收口端点路径、错误码解析与安全请求头
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type {
   ClearDeadlockResult,
   ClearDeadlocksResult,

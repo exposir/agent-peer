@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ./board 的列映射与数组重排工具及 ../types 的 TopicStatus
+// [OUTPUT]: 导出 planTopicDrop 纯函数，裁决置顶移入移出、同列手动排序与跨只读状态列非法拖拽拦截提示
+// [POS]: dashboard/web/src/lib 的看板卡片拖拽落点规划器，将拖拽手势转化为确定性 Store 状态变更指令
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { TopicStatus } from "../types";
 import {
   moveItem,

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ./filters 与 ../types 的编排节点/黑板任务/帖子类型
+// [OUTPUT]: 导出 resolveRootTopic、orchestrationModeLabel、isStragglerNode、computeSpanGeometry、buildTaskTree、buildReplyThreads 与 Token/美元格式化器
+// [POS]: dashboard/web/src/lib 的编排流业务计算层，支撑慢分支检测、甘特条几何投影、任务树及回复线程组装
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { matchesTopicFilters, type DashboardFilters } from "./filters";
 import type {
   BoardEntry,

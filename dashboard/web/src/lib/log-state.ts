@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../types 的 RawEvent
+// [OUTPUT]: 导出 createLogState、applySnapshot、applyAppend 与 resetLogState，基于 O(1) Set 去重与 1200 条滑窗裁剪增量日志
+// [POS]: dashboard/web/src/lib 的流式日志有界状态机，保障长时间运行话题的 Live 内存与帧率恒定
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { RawEvent } from "../types";
 
 export const MAX_LIVE_EVENTS = 1200;

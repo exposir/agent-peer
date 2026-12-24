@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ./filters 与 ../types 的 TopicSummary/UsageStats
+// [OUTPUT]: 导出 buildTopicHierarchy 多级家族树构建器（含全路径、状态优先级上浮、用量汇总）及 hasPeerCollaboration/shortChildLabel
+// [POS]: dashboard/web/src/lib 的主从话题拓扑聚合核心，为 Board、Tree、Canvas 与 Live 提供一致的家族视图
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { TopicStatus, TopicSummary, UsageStats } from "../types";
 import { isAttentionStatus, matchesTopicFilters, type DashboardFilters } from "./filters";
 

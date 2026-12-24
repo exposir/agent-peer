@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ./filters 与 ./hierarchy 的 buildTopicHierarchy
+// [OUTPUT]: 导出 buildTopicTree、filterTopicTree 与 countTreeNodes，将家族拓扑映射为保留命中子孙祖先链的递归树节点
+// [POS]: dashboard/web/src/lib 的 TreeView 数据适配层，复用 hierarchy 真源构建可折叠过滤树
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { TopicSummary } from "../types";
 import { matchesTopicFilters, type DashboardFilters } from "./filters";
 import { buildTopicHierarchy, type TopicFamilyRollup } from "./hierarchy";

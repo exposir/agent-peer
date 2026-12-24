@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 encoding/json、bufio 与 path/filepath
+// [OUTPUT]: 提供 UsageRecord、UsageSummary、AppendUsage 与 SummarizeUsage 多轮次 token/费用累加器
+// [POS]: internal/store 的会话成本与 Token 计量持久化层，写入 usage.jsonl 并汇总至 state.json
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package store
 
 import (

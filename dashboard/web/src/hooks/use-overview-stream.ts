@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 react 状态钩子、../lib/api 的 fetchOverview 与 ../types 的 Overview/OverviewPatch
+// [OUTPUT]: 导出 useOverviewStream 与 applyOverviewPatch，订阅 /api/events?mode=patch 增量 SSE 流并在断线时自动回退重连
+// [POS]: dashboard/web/src/hooks 的全局概览实时数据泵，以 2KB 级差量补丁驱动整座看板零轮询刷新
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { fetchOverview } from "../lib/api";

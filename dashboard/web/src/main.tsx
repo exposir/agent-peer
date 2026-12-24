@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 react-dom/client、motion/react、./components/Dashboard、./store/use-dashboard-store 与 ./index.css
+// [OUTPUT]: 挂载 React 19 根应用、顶层错误边界 AppErrorBoundary、全局异常采集器与 Electron IPC 话题跳转订阅
+// [POS]: dashboard/web/src 的浏览器渲染进程启动入口，被 web/index.html 直接加载
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import React, { Component, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";

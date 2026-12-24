@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 os/exec、internal/store 与同包 adapter.go 执行底座
+// [OUTPUT]: 提供 runOpencode 适配器与 opencodeSessionExists 校验器，执行会话存在性预检与 JSON 事件提取
+// [POS]: internal/adapter 的 OpenCode CLI 专用适配实现，由 Dispatch 按 agent=opencode 路由调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package adapter
 
 import (

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖标准库 context/io 与 internal/store.Config
+// [OUTPUT]: 定义 RunOpts（单轮 Agent 调用输入配置）与 RunResult（会话号、退出码、超时状态统一回执）
+// [POS]: internal/adapter 的跨 Agent 调用数据契约层，供各 CLI 适配器与 internal/cmd 共享
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package adapter
 
 import (

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 react 与 ../../lib/utils 的 cn 类名合并器
+// [OUTPUT]: 导出 Badge、Button、IconButton、MicroLabel、SegmentedControl 与 EmptyState 原子设计系统原语
+// [POS]: dashboard/web/src/components/ui 的 Nova 风格基础控件库，供全前端组件统一复用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import React from "react";
 
 import { cn } from "../../lib/utils";

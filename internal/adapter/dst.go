@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 encoding/json、internal/store 与同包 adapter.go 执行底座
+// [OUTPUT]: 提供 runDst 适配器，生成临时 profile JSON 补丁、注入模型/推理强度并解析 dst/dsh 会话输出
+// [POS]: internal/adapter 的 DeepSeek Harness CLI 专用适配实现，由 Dispatch 按 agent=dst 路由调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package adapter
 
 import (

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 node:child_process、node:fs/promises、./peer-store.mjs 的 PeerStore 与 isPeerScriptCommand
+// [OUTPUT]: 导出 OpsError、detectPeerSh、clearDeadlock、clearDeadlocks、stopRound、killChild、runGcPreview 与 runGcExecute
+// [POS]: dashboard/src 的受控运维写操作执行层，在校验锁归属与进程命令行指纹后执行解锁、停轮次、杀子进程与 GC
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import { statSync } from "node:fs";

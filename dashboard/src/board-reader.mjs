@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 node:fs/promises、node:path 与 Node 内置 node:sqlite（DatabaseSync 只读连接，自动降级 JSONL/JSON）
+// [OUTPUT]: 导出 readBoard、readBoardSummaryFast、parseUsageEntries 与 isConvergePost 黑板/任务池/DAG 依赖读取器
+// [POS]: dashboard/src 的黑板存储只读访问层，优先直读 board.db SQLite 并在缺失或损坏时回退镜像文件
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import fs from "node:fs/promises";
 import path from "node:path";
 

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 vite/vitest、@vitejs/plugin-react 与 @tailwindcss/vite
+// [OUTPUT]: 导出 Vite 构建配置（相对路径资产、../public 产物输出、vendor 分包）与 Vitest JSDOM 测试环境配置
+// [POS]: dashboard/web 的前端工程构建与单测配置入口
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { fileURLToPath } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";

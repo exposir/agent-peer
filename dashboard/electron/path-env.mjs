@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 node:os 与 node:path
+// [OUTPUT]: 导出 buildGuiPath 与 installGuiPath，为 macOS GUI 启动的 Electron 进程补齐 Homebrew/系统与 ~/.local/bin PATH
+// [POS]: dashboard/electron 的环境变量自举层，确保主进程与子命令能定位 peer-bin、git、ps 与 lsof
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import os from "node:os";
 import path from "node:path";
 

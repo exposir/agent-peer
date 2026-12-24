@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 encoding/json、os/exec Git 仓库探测与同包 UsageSummary/ParseKV
+// [OUTPUT]: 提供 TopicState（state.json 原子落盘）、ParseKV、meta 读写、transcript 追加与分支列表维护接口
+// [POS]: internal/store 的单话题磁盘持久化核心，定义 Go CLI 与 Dashboard 共享的磁盘状态契约
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package store
 
 import (

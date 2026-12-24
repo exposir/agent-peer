@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 lucide-react、../lib/format、../store/use-dashboard-store 路由动作与 ./Inspector
+// [OUTPUT]: 导出 InspectorDock 单抽屉路由容器（渲染左侧悬浮前后步进胶囊、悬停历史层级浮层与单实例 Inspector 面板）
+// [POS]: dashboard/web/src/components 的飞书式无极钻取路由外壳，在不挤压主舞台宽度的前提下承载任意深度子话题跳转
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 

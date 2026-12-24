@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../types 的 TopicDetail 与 TopicSummary
+// [OUTPUT]: 导出 InspectorTab 类型、DEFAULT_INSPECTOR_TAB_ORDER、orderInspectorTabs 与 defaultInspectorTab 智能默认标签推导器
+// [POS]: dashboard/web/src/lib 的详情抽屉标签策略层，按话题活跃态与编排家族规模选择初始激活标签
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { TopicDetail, TopicSummary } from "../types";
 
 export type InspectorTab = "live" | "flow" | "transcript" | "plan" | "branches";

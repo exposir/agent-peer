@@ -1,3 +1,8 @@
+// [INPUT]: 依赖标准库 os/filepath/strings 与同包 setEnv 环境变量写入辅助
+// [OUTPUT]: 提供 EnvOpts、EnsureOfflineBin、BuildChildEnv 与 VerifyEnv 子进程环境构造器
+// [POS]: internal/proc 的子进程环境变量与离线网络隔离层，被 internal/cmd 与 internal/board 调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package proc
 
 import (
@@ -112,4 +117,10 @@ func BuildChildEnv(base []string, opts EnvOpts) []string {
 	env = setEnv(env, "PEER_TOPIC", opts.Topic)
 	env = setEnv(env, "PEER_READONLY", readonly)
 	return env
+}
+
+// VerifyEnv builds a clean subprocess environment for verify commands, suppressing
+// Python bytecode artifacts so git worktree dirty checks stay deterministic.
+func VerifyEnv() []string {
+	return setEnv(os.Environ(), "PYTHONDONTWRITEBYTECODE", "1")
 }

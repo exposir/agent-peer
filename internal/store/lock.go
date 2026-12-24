@@ -1,3 +1,8 @@
+// [INPUT]: 依赖系统原子 mkdir 互斥、syscall.Kill(pid,0) 存活探测与可选 StaleReaper 钩子
+// [OUTPUT]: 提供 LockManager（LIFO 自动解锁）、AcquireTopicLock、AcquireResourceLock 与并发槽位排队原语
+// [POS]: internal/store 的跨进程文件锁与并发配额同步层，保障多 Agent 并发写话题与独占资源安全
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package store
 
 import (

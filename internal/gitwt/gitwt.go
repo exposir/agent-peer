@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 os/exec Git 命令调用与 internal/store.ParseKV 键值解析器
+// [OUTPUT]: 提供 Create、Merge、Cleanup、ReadInfo 等分支独立 Git Worktree 创建、三方合入、着陆与回收接口
+// [POS]: internal/gitwt 的 Git 工作树生命周期实现层，支撑 fork/spawn/discuss 隔离并发编码与 merge 合入
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package gitwt
 
 import (

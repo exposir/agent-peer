@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 internal/proc 限流监控器、internal/store 与同包 adapter.go 执行底座
+// [OUTPUT]: 提供 runCodex 适配器，支持 codex exec JSONL 解析、配额耗尽自动降级备选模型与会话恢复
+// [POS]: internal/adapter 的 OpenAI Codex CLI 专用适配实现，由 Dispatch 按 agent=codex 路由调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package adapter
 
 import (

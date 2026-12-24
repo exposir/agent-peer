@@ -10,7 +10,7 @@ test-go:
 	go test -race ./...
 
 test-dashboard:
-	cd dashboard && npm run test:node && npm run test:web
+	cd dashboard && npm test
 
 test-blackbox: build
 	bash tests/orphan.test.sh

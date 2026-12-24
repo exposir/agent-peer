@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../lib/api（previewGc/executeGc）、../store/use-toast-store 与 ./ui/dialogs 的 DialogFrame
+// [OUTPUT]: 导出 GcDialog 垃圾回收预览与确认执行模态框，展示待清理陈旧话题/孤儿锁预览输出并回传执行通知
+// [POS]: dashboard/web/src/components 的运维清理弹窗，由 TopBar 的 GC 按钮触发挂载
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useEffect, useState } from "react";
 import { LoaderCircle, TerminalSquare } from "lucide-react";
 

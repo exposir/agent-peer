@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ./filters、./hierarchy 与 ../types 的 TopicSummary/TopicStatus
+// [OUTPUT]: 导出 BOARD_COLUMNS 五列定义、naturalColumnForStatus、orderColumns、moveItem 与 buildBoardColumns 看板分列投影器
+// [POS]: dashboard/web/src/lib 的五列看板领域模型层，支持全部/主任务/含子Peer 三档范围与家族状态上浮
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { TopicStatus, TopicSummary } from "../types";
 import {
   isAttentionStatus,

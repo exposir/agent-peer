@@ -1,3 +1,8 @@
+// [INPUT]: 无运行时依赖，纯 TypeScript 类型声明模块
+// [OUTPUT]: 定义 TopicSummary、Overview、OverviewPatch、TopicDetail、RawEvent、BoardTask、OrchestrationPayload 等全量契约
+// [POS]: dashboard/web/src 的前后端 JSON 数据协议类型真源，被全部组件、Hooks、Store 与纯函数库引用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 export type TopicStatus =
   | "deadlock"
   | "stalled"
@@ -167,11 +172,11 @@ export interface OverviewPatch {
   generatedAt: string;
   revision: number;
   baseRevision: number;
-  concurrency: Overview["concurrency"];
-  config: Overview["config"];
-  stats: Overview["stats"];
-  locks: Overview["locks"];
-  scopes: Overview["scopes"];
+  concurrency?: Overview["concurrency"];
+  config?: Overview["config"];
+  stats?: Overview["stats"];
+  locks?: Overview["locks"];
+  scopes?: Overview["scopes"];
   upserts: TopicSummary[];
   removed: string[];
 }

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../../../src/formatters.mjs 共享时间字节格式化器与 ../types 状态枚举
+// [OUTPUT]: 重导出基础格式化函数，并导出 STATUS_META、topicStatusLabel、topicStatusTone、eventCategory 与 truncateMiddle
+// [POS]: dashboard/web/src/lib 的前端文案与语义色调映射中心，精确区分超时（琥珀）、中断、限流与错误（红）
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { FailureReason, RunningRound, TopicStatus } from "../types";
 
 export {

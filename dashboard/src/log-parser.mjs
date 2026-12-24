@@ -1,3 +1,8 @@
+// [INPUT]: 无外部依赖，内置 Claude/Codex/OpenCode/Dst/Pi/Qoder 多协议流式事件解析状态机
+// [OUTPUT]: 导出 IncrementalLogParser、detectAgent、completePrefixLength 与 parseLogChunk 原始日志结构化解析器
+// [POS]: dashboard/src 的异构 Agent 原始日志归一化层，将 NDJSON 与纯文本统一映射为 RawEvent 序列
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 const MAX_DETAIL_CHARS = 20_000;
 
 const ANSI_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;

@@ -1,0 +1,611 @@
+/*
+ * [INPUT]: 依赖 ./tokens-topbar.css 设计令牌
+ * [OUTPUT]: 提供同步并发泳道甘特图（.flow-timeline* / .flow-lane*）与共享黑板任务树/消息线程（.flow-board-*）样式
+ * [POS]: dashboard/web/src/styles 的编排流下半区时序与黑板协作样式层，服务 FlowTimelineBoard 与 FlowSubcomponents
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
+
+/* Timeline */
+
+.flow-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  padding: 8px 8px 10px;
+}
+
+.flow-timeline-ruler,
+.flow-lanes {
+  min-width: 400px;
+}
+
+.flow-timeline-ruler {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+}
+
+.flow-ruler-label {
+  width: 158px;
+  min-width: 158px;
+  flex: 0 0 158px;
+}
+
+.flow-ruler-track {
+  position: relative;
+  min-width: 0;
+  height: 38px;
+  flex: 1;
+  margin-right: 6px;
+}
+
+.flow-ruler-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  color: var(--subtle-foreground);
+  font-size: 8px;
+  pointer-events: none;
+}
+
+.flow-ruler-tick::after {
+  position: absolute;
+  top: 13px;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: var(--border);
+  content: "";
+}
+
+.flow-ruler-tick > span {
+  position: absolute;
+  top: 0;
+  left: 1px;
+  font-size: 8px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.flow-ruler-tick:first-child > span {
+  transform: none;
+}
+
+.flow-ruler-tick.is-last > span {
+  transform: translateX(-100%);
+}
+
+.flow-board-ticks {
+  position: absolute;
+  top: 17px;
+  right: 0;
+  left: 0;
+  height: 10px;
+  pointer-events: none;
+}
+
+.flow-board-tick {
+  position: absolute;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  border: 1px solid var(--background);
+  border-radius: 999px;
+  background: var(--muted-foreground);
+  padding: 0;
+  cursor: help;
+  pointer-events: auto;
+  transition: transform 0.12s ease;
+}
+
+.flow-board-tick:hover,
+.flow-board-tick:focus-visible {
+  z-index: 2;
+  transform: scale(1.35);
+}
+
+.flow-board-tick.kind-contract {
+  background: var(--foreground);
+}
+
+.flow-board-tick.kind-fork,
+.flow-board-tick.kind-verify {
+  background: var(--blue);
+}
+
+.flow-board-tick.kind-finding,
+.flow-board-tick.kind-converge {
+  background: var(--green);
+}
+
+.flow-board-tick.kind-critique {
+  background: var(--amber);
+}
+
+.flow-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.flow-lane {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 1px 0;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease;
+}
+
+.flow-lane.is-hovered {
+  background: var(--surface-hover);
+}
+
+.flow-lane.is-selected {
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+}
+
+.flow-lane.is-straggler .flow-lane-track {
+  background: color-mix(in srgb, var(--amber-bg) 38%, transparent);
+}
+
+.flow-lane-label {
+  display: flex;
+  width: 158px;
+  min-width: 158px;
+  height: 30px;
+  flex: 0 0 158px;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  padding: 0 5px;
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+}
+
+.flow-lane-label:hover {
+  background: var(--surface-hover);
+}
+
+.flow-lane-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-lane-agent {
+  max-width: 40px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  color: var(--subtle-foreground);
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-lane-track {
+  position: relative;
+  min-width: 0;
+  height: 26px;
+  flex: 1;
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+}
+
+.flow-lane-tail {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  z-index: 3;
+  border: 1px solid var(--amber-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  padding: 0 3px;
+  color: var(--amber);
+  font-size: 7.5px;
+  line-height: 14px;
+  transform: translateY(-50%);
+}
+
+.flow-span {
+  position: absolute;
+  top: 50%;
+  display: block;
+  height: 14px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.flow-span-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--subtle-foreground);
+  opacity: 0.85;
+  transition: filter 0.12s ease;
+}
+
+.flow-span.is-running .flow-span-fill {
+  background: var(--blue);
+}
+
+.flow-span.is-done .flow-span-fill {
+  background: var(--green);
+}
+
+.flow-span.is-error .flow-span-fill {
+  background: var(--red);
+}
+
+.flow-span.is-fallback .flow-span-fill {
+  background: var(--amber);
+}
+
+.flow-span.is-estimated .flow-span-fill {
+  opacity: 0.42;
+}
+
+.flow-span:hover .flow-span-fill,
+.flow-span:focus-visible .flow-span-fill {
+  filter: brightness(1.15);
+}
+
+.flow-span-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--blue) 60%, transparent);
+  animation: flow-span-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes flow-span-pulse {
+  50% {
+    opacity: 0.2;
+  }
+}
+
+.flow-span-label {
+  position: relative;
+  z-index: 1;
+  display: block;
+  overflow: hidden;
+  padding: 0 3px;
+  color: var(--background);
+  font-size: 7.5px;
+  font-weight: 600;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-empty-note {
+  padding: 10px 6px;
+  color: var(--subtle-foreground);
+  font-size: 10px;
+  text-align: center;
+}
+
+/* Board collaboration */
+
+.flow-board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.flow-board-panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  padding: 8px;
+}
+
+.flow-board-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+}
+
+.flow-board-panel-head h4 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.flow-task-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.flow-task-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.flow-task-row {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 5px 7px;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease;
+}
+
+.flow-task-row.is-active {
+  border-color: var(--blue-border);
+  background: color-mix(in srgb, var(--blue-bg) 65%, var(--surface));
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.flow-task-main {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.flow-task-id {
+  color: var(--foreground);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.flow-task-title {
+  min-width: 0;
+  flex: 1 1 120px;
+  color: var(--muted-foreground);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.flow-task-owner {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--subtle-foreground);
+  font-size: 8.5px;
+}
+
+.flow-task-owner.is-link {
+  border-bottom: 1px dotted var(--blue-border);
+  color: var(--blue);
+  cursor: pointer;
+}
+
+.flow-task-owner.is-link:hover {
+  color: var(--foreground);
+}
+
+.flow-verify-cmd {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  padding: 1px 5px;
+  color: var(--subtle-foreground);
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-verify-cmd svg {
+  flex: 0 0 auto;
+  color: var(--green);
+}
+
+.flow-task-toggle {
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  padding: 0;
+  color: var(--blue);
+  font-size: 8.5px;
+  cursor: pointer;
+}
+
+.flow-task-toggle:hover {
+  border-bottom-color: var(--blue);
+  color: var(--foreground);
+}
+
+.flow-task-result {
+  overflow: auto;
+  max-height: 180px;
+  margin: 0;
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  padding: 6px 7px;
+  color: var(--code-fg);
+  font-size: 9px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.flow-kind-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.flow-kind-filter {
+  height: 20px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  padding: 0 6px;
+  color: var(--subtle-foreground);
+  font-size: 8px;
+  cursor: pointer;
+}
+
+.flow-kind-filter:hover {
+  border-color: var(--border-strong);
+  color: var(--foreground);
+}
+
+.flow-kind-filter.is-active {
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+  color: var(--foreground);
+}
+
+.flow-thread-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.flow-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.flow-post {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: 5px 7px;
+  transition:
+    border-color 0.12s ease,
+    background-color 0.12s ease;
+}
+
+.flow-post.is-reply {
+  background: var(--background);
+}
+
+.flow-post.is-active {
+  border-color: var(--blue-border);
+  background: color-mix(in srgb, var(--blue-bg) 55%, var(--surface));
+  box-shadow: inset 2px 0 0 var(--blue);
+}
+
+.flow-post-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--subtle-foreground);
+  font-size: 8.5px;
+}
+
+.flow-post-seq {
+  color: var(--foreground);
+  font-size: 9px;
+}
+
+.flow-post-author {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--foreground);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.flow-post-author.is-link {
+  color: var(--blue);
+  cursor: pointer;
+}
+
+.flow-post-author.is-link:hover {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+
+.flow-post-ref,
+.flow-post-time {
+  color: var(--subtle-foreground);
+  font-size: 8px;
+}
+
+.flow-post-time {
+  margin-left: auto;
+}
+
+.flow-post-text {
+  display: block;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  line-height: 1.5;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  cursor: pointer;
+}
+
+.flow-post-text.is-collapsed {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.flow-post-text:hover {
+  color: var(--foreground);
+}
+
+.flow-post.is-active .flow-post-text {
+  color: var(--foreground);
+}

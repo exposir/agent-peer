@@ -1,3 +1,8 @@
+// [INPUT]: 无外部依赖，纯同构 ES Module
+// [OUTPUT]: 导出 parseTimestamp、formatDuration、formatRelativeTime、formatDateTime、formatBytes 与 displayValue
+// [POS]: dashboard/src 的前后端共享格式化真源，同时被 Electron 托盘模块与前端 web/src/lib/format.ts 复用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 /**
  * Parse an ISO-like timestamp without throwing.
  *

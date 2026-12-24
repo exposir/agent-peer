@@ -1,3 +1,8 @@
+// [INPUT]: 依赖标准库 os/exec（ps 父进程链回溯）、regexp 与环境变量探测
+// [OUTPUT]: 提供 HostInfo 与 DetectHost 父进程链宿主 Agent（claude/codex/qoder/agy 等）及会话 ID 自动识别器
+// [POS]: internal/store 的宿主会话归属探测层，支撑默认作用域隔离与看板主从分组
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package store
 
 import (

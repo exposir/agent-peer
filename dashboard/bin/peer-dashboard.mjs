@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// [INPUT]: 依赖 node:path、node:url 与 ../src/server.mjs 的 createServer 工厂
+// [OUTPUT]: 解析 --host/--port/--peer-home/--public-dir/--peer-sh 命令行参数并启动本地 HTTP 看板服务
+// [POS]: dashboard/bin 的独立命令行启动入口（package.json bin），支持无 Electron 纯浏览器模式运行
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";

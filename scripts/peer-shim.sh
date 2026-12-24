@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# [INPUT]: 依赖本机已安装的 peer-bin（~/.local/bin/peer-bin）或在缺失时调用 scripts/build.sh 自举编译
+# [OUTPUT]: 解析符号链接真实路径并将全部 CLI 参数零开销 exec 转发至 peer-bin（含 --bin 自身路径注入）
+# [POS]: scripts 的 CLI 薄垫片入口，作为用户 PATH 与 harness skills/peer 的统一可执行外壳
+# [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 # peer：薄垫片，将调用直接委托给 Go 单二进制 peer-bin（repos/agent-peer）。
 # 保持 main "$@"; exit $? 同一行：确保运行中脚本被原地改写时不受影响，且兼容 bash "$PEER_BIN" 调用。
 main() {

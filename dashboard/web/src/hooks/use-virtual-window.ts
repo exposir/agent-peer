@@ -1,3 +1,8 @@
+// [INPUT]: 仅依赖 react 基础钩子，零第三方虚拟列表依赖
+// [OUTPUT]: 导出 useVirtualWindow，在列表超阈值时按滚动视口与 overscan 计算 O(1) 可见切片与上下占位高度
+// [POS]: dashboard/web/src/hooks 的轻量视口虚拟化引擎，支撑千级话题下的 Board 列与 Tree 流畅滚动
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface VirtualWindowOptions {

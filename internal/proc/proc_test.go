@@ -90,6 +90,22 @@ func TestStripANSIAndOfflineEnv(t *testing.T) {
 	if m["PEER_READONLY"] != "1" || m["PEER_ROOT_TOPIC"] != "r1" || m["PEER_TOPIC"] != "t1" {
 		t.Fatalf("unexpected PEER_* env: %v", m)
 	}
+
+	// VerifyEnv forces PYTHONDONTWRITEBYTECODE=1 even if caller had 0
+	t.Setenv("PYTHONDONTWRITEBYTECODE", "0")
+	venv := VerifyEnv()
+	count := 0
+	for _, kv := range venv {
+		if strings.HasPrefix(kv, "PYTHONDONTWRITEBYTECODE=") {
+			count++
+			if kv != "PYTHONDONTWRITEBYTECODE=1" {
+				t.Fatalf("VerifyEnv did not override PYTHONDONTWRITEBYTECODE: %q", kv)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 PYTHONDONTWRITEBYTECODE entry, got %d", count)
+	}
 }
 
 func TestExecWithTimeoutReapsChildren(t *testing.T) {

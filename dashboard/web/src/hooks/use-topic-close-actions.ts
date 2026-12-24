@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../lib/api（clearDeadlock/clearDeadlocks/stopRound）与 ../store/use-toast-store
+// [OUTPUT]: 导出 useTopicCloseActions，封装单卡清死锁、批量清异常锁与停止运行中轮次的确认框状态与异步提交
+// [POS]: dashboard/web/src/hooks 的话题止损动作状态机，被 BoardView 与 Inspector 共享复用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useState } from "react";
 
 import { clearDeadlock, clearDeadlocks, stopRound } from "../lib/api";

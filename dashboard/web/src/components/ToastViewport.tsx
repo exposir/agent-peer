@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 motion/react、lucide-react、../store/use-toast-store 与 ./ui/primitives
+// [OUTPUT]: 导出 ToastViewport 右下角浮动通知视口，带进出场动画展示操作成功、提示与错误反馈
+// [POS]: dashboard/web/src/components 的全局轻提示挂载点，位于 Dashboard 顶层门户
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { AnimatePresence, motion } from "motion/react";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
 

@@ -1,3 +1,8 @@
+// [INPUT]: 仅依赖标准库 errors
+// [OUTPUT]: 定义 ErrConflict/ErrVerifyFailed 哨兵错误及 Post、Task、SplitItem、ReadOpts、ReadResult、Stats 结构
+// [POS]: internal/board 的黑板与任务池领域模型层，不含 SQL 连接细节
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package board
 
 import "errors"

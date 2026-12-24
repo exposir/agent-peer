@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 node:fs/promises、本地 Magpie 网关接口与话题 meta/task/transcript/state 文件
+// [OUTPUT]: 导出 TopicSummarizer、extractFallbackSummary、buildSummaryFingerprint 与缓存文件读写辅助
+// [POS]: dashboard/src 的话题双层语义摘要引擎，提供零延迟本地规则兜底摘要与后台指纹驱动的 AI 标题/摘要生成
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

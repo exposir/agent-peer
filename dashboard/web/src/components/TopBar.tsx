@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 lucide-react、../lib/filters、../lib/hierarchy 与 ../store/use-dashboard-store
+// [OUTPUT]: 导出 TopBar 双层紧凑顶栏（品牌与实时连接态、Board/Tree/Canvas 视图切换、多维过滤条与并发/锁/模型遥测徽章）
+// [POS]: dashboard/web/src/components 的全局导航与筛选控制栏，固定挂载于 Dashboard 顶部
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import {
   Activity,
   Bot,

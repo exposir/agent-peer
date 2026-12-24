@@ -1,3 +1,11 @@
-bin/
+/bin/
 *.test
 .DS_Store
+**/node_modules/
+dashboard/dist/
+dashboard/web/coverage/
+dashboard/.electron-builder-cache/
+dashboard/.electron-cache/
+dashboard/.npm-cache/
+dashboard/.smoke-user-data/
+dashboard/.smoke-tmp/

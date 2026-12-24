@@ -1,3 +1,8 @@
+// [INPUT]: 依赖标准库 os/filepath/regexp/strconv 与 ~/.peer/config 键值文件
+// [OUTPUT]: 提供 AgentOrder 优先级真源、Config 运行时配置加载器、Agent 别名归一化与根话题追溯方法
+// [POS]: internal/store 的全局配置与路径命名规范底座，被全部业务包引用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package store
 
 import (

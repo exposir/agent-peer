@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 internal/proc 与同包 adapter.go 的 UUID 生成及纯文本落盘辅助
+// [OUTPUT]: 提供 runQoder 适配器，注入最大输出 token、UUIDv4 会话标识、只读开关与文本响应提取
+// [POS]: internal/adapter 的 Qoder CLI 专用适配实现，由 Dispatch 按 agent=qoder 路由调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package adapter
 
 import (

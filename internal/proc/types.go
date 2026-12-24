@@ -1,3 +1,8 @@
+// [INPUT]: 依赖标准库 context、io 与 time
+// [OUTPUT]: 定义 ExecOpts（超时、软超时重检回调 OnTimeoutCheck、锁标记与限流监视器）与 ExecResult 执行回执
+// [POS]: internal/proc 的子进程监管参数与结果契约层
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package proc
 
 import (

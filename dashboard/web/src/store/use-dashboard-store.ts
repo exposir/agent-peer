@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 zustand（含 persist JSON 存储中间件）及 ../lib/board、../lib/filters、../lib/inspector 类型与排序规范化函数
+// [OUTPUT]: 导出 useDashboardStore，集中持有主题、视图模式、筛选条件、置顶与列序、无极路由栈（drill/jump/back/forward）及抽屉折叠态
+// [POS]: dashboard/web/src/store 的全局客户端 UI 状态唯一真源，持久化用户偏好并在 JSDOM 无 localStorage 时无缝回退内存存储
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 

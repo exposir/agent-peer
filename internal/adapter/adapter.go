@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 internal/proc 子进程监管器、internal/store 状态/用量落盘器与同包各 Agent 适配器
+// [OUTPUT]: 提供 CheckCLI、Dispatch 统一调度入口、timeoutGracePolicy 软超时重检策略及日志/用量提取公共辅助
+// [POS]: internal/adapter 的多 Agent 适配中枢，屏蔽底层 CLI 参数、流式输出与用量格式差异
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package adapter
 
 import (

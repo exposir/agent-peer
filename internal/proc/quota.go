@@ -1,3 +1,8 @@
+// [INPUT]: 依赖标准库 os、regexp 与 strings
+// [OUTPUT]: 提供 StripANSI、DetectQuotaError 与 WatchLogQuotaStall 实时日志配额限流与静默卡死探测器
+// [POS]: internal/proc 的配额限流识别层，辅助 adapter 在第三方 CLI 触发 429/额度耗尽时及时熔断降级
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package proc
 
 import (

@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 ../types 的 RawEvent 与 Turn
+// [OUTPUT]: 导出 defaultTurnExpansion、reconcileTurnExpansion、summarizeTurn 与 eventDetailMetrics 长日志/长轮次折叠度量器
+// [POS]: dashboard/web/src/lib 的详情折叠降噪纯函数层，默认展开最近两轮并对超长工具输出按行数字数自动折叠
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import type { RawEvent, Turn } from "../types";
 
 export interface TextMetrics {

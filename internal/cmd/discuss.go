@@ -1,0 +1,588 @@
+// [INPUT]: 依赖 internal/board、internal/gitwt、internal/store 与同包 multi_common.go 及 discuss_async.go
+// [OUTPUT]: 提供 mvDiscussCtx 编排上下文、角色输入解析器、轮次提示词构造器与 cmdDiscuss 入口控制器
+// [POS]: internal/cmd 的黑板多角色协作编排入口，负责分支初始化、工作树隔离与同步/异步模式分发
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"github.com/exposir/agent-peer/internal/adapter"
+	"github.com/exposir/agent-peer/internal/board"
+	"github.com/exposir/agent-peer/internal/gitwt"
+	"github.com/exposir/agent-peer/internal/store"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---------- discuss ----------
+
+type mvRoleSpec struct {
+	tag     string
+	pinAg   string
+	body    string
+	safeTag string
+	agent   string
+}
+
+type mvDiscussCtx struct {
+	a              *App
+	sigCtx         context.Context
+	asyncDeadline  time.Time     // optional override for tests; defaults to start + optTimeout*optRounds
+	minAsyncRemain time.Duration // minimum remaining wall time to start a new async turn
+	from           string
+	pdir           string
+	cwd            string
+	scope          string
+	preamble       string
+	k              int
+	optRounds      int
+	optTimeout     int
+	effParallel    int
+	verifyCmd      string
+	model          string
+	readonly       bool
+	offline        bool
+	branches       []mvDiscBranch
+}
+
+type mvDiscBranch struct {
+	name   string
+	dir    string
+	cwd    string
+	tag    string
+	role   string
+	agent  string
+	wtNote string
+}
+
+type mvDiscussRun struct {
+	waveLog        string
+	convergedRound int
+	convergedLabel string
+	finalVerifyOut string
+	finalVerifyRC  *int
+}
+
+func mvParseDiscussInput(raw string, wantN int) (string, []mvRoleSpec, error) {
+	lines := mvSplitLines(raw)
+	hasBlocks := false
+	for _, ln := range lines {
+		if _, _, ok := mvParseHeader(ln); ok {
+			hasBlocks = true
+			break
+		}
+	}
+	var preambleParts []string
+	var roles []mvRoleSpec
+	if hasBlocks {
+		curTag := ""
+		curAg := ""
+		inBlock := false
+		var curLines []string
+		flush := func() {
+			if !inBlock {
+				return
+			}
+			body := strings.TrimSpace(strings.Join(curLines, "\n"))
+			if curTag == "preamble" {
+				if body != "" {
+					preambleParts = append(preambleParts, body)
+				}
+			} else if body != "" {
+				roles = append(roles, mvRoleSpec{tag: curTag, pinAg: curAg, body: body})
+			}
+			curTag, curAg, curLines, inBlock = "", "", nil, false
+		}
+		for _, line := range lines {
+			if tag, ag, ok := mvParseHeader(line); ok {
+				flush()
+				if strings.ToLower(tag) == "preamble" {
+					curTag, curAg = "preamble", ""
+				} else {
+					curTag, curAg = tag, ag
+				}
+				curLines = nil
+				inBlock = true
+				continue
+			}
+			if !inBlock {
+				if strings.TrimSpace(line) != "" {
+					preambleParts = append(preambleParts, strings.TrimSpace(line))
+				}
+			} else {
+				curLines = append(curLines, line)
+			}
+		}
+		flush()
+		if wantN > 0 {
+			if len(roles) > wantN {
+				return "", nil, fmt.Errorf("discuss 指定了 -n %d，但输入包含 %d 个 @角色块", wantN, len(roles))
+			}
+			idx := len(roles) + 1
+			for len(roles) < wantN {
+				roles = append(roles, mvRoleSpec{
+					tag:  fmt.Sprintf("p%02d", idx),
+					body: fmt.Sprintf("第 %d/%d 号独立成员。", idx, wantN),
+				})
+				idx++
+			}
+		} else if len(roles) == 0 {
+			wantN = 6
+			for idx := 1; idx <= wantN; idx++ {
+				roles = append(roles, mvRoleSpec{
+					tag:  fmt.Sprintf("p%02d", idx),
+					body: fmt.Sprintf("第 %d/%d 号独立成员。", idx, wantN),
+				})
+			}
+		}
+	} else {
+		preambleParts = append(preambleParts, strings.TrimSpace(raw))
+		total := wantN
+		if total <= 0 {
+			total = 6
+		}
+		for idx := 1; idx <= total; idx++ {
+			roles = append(roles, mvRoleSpec{
+				tag:  fmt.Sprintf("p%02d", idx),
+				body: fmt.Sprintf("第 %d/%d 号独立成员。", idx, total),
+			})
+		}
+	}
+	if len(roles) < 2 || len(roles) > 100 {
+		return "", nil, fmt.Errorf("discuss 路数需在 2-100 之间（当前 %d）", len(roles))
+	}
+	var preParts []string
+	for _, p := range preambleParts {
+		if p != "" {
+			preParts = append(preParts, p)
+		}
+	}
+	preamble := strings.TrimSpace(strings.Join(preParts, "\n\n"))
+	for i := range roles {
+		roles[i].safeTag = mvSafeTag(roles[i].tag, fmt.Sprintf("p%02d", i+1))
+	}
+	return preamble, roles, nil
+}
+
+func mvDiscussToolBlock(wtNote, tag string, timeout int, verifyCmd string) string {
+	note := wtNote
+	if note == "" {
+		note = fmt.Sprintf("共享目录写临时文件请用 `%s` 作前缀防撞车。", tag)
+	}
+	verifyLine := ""
+	if verifyCmd != "" {
+		verifyLine = fmt.Sprintf("- 硬验收门禁（不通过不予收敛）：`%s`", verifyCmd)
+	}
+	return fmt.Sprintf("- 共享看板（`PEER_BIN` / `PEER_ROOT_TOPIC` / `PEER_TOPIC` 已注入，无需传 `--topic`）：\n"+
+		"  - 读：`bash \"$PEER_BIN\" read --compact --tail 30` / `bash \"$PEER_BIN\" read --seq N`\n"+
+		"  - 写：`bash \"$PEER_BIN\" post --kind <类型> [--reply-to N] [--task T] <<'EOF' ... EOF`（目标完全达成时发 `--kind converge`）\n"+
+		"  - 任务池（原子抢单、支持 `--verify-cmd` 硬门禁）：`bash \"$PEER_BIN\" task list|add|claim|split|done|refute`\n"+
+		"- %s\n"+
+		"- 本轮硬超时 %d 秒；耗时子命令请设上限并提前把关键结果写入看板。\n"+
+		"%s", note, timeout, verifyLine)
+}
+
+// mvDiscussRound1 builds the first-round prompt with the exact anchor topic name.
+func mvDiscussRound1(idx, k, rounds int, from, b, tag, role, preamble, wtNote string, timeout int, verifyCmd string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[多路黑板协作 %d/%d · 第 1/%d 轮] 你是持久化成员 %s，与另外 %d 个独立 Agent 共享同一张 SQLite 看板（主话题：%s）。不要反问用户。\n\n", idx, k, rounds, b, k-1, from)
+	fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
+	fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+	sb.WriteString("## 可用工具与物理边界\n\n")
+	sb.WriteString(mvDiscussToolBlock(wtNote, tag, timeout, verifyCmd))
+	sb.WriteString("\n")
+	return sb.String()
+}
+
+func mvDiscussRoundN(round, rounds int, b, tag string, prevHead, curHead int, delta, taskSnap string, timeout int, verifyCmd string) string {
+	verifySuffix := ""
+	if verifyCmd != "" {
+		verifySuffix = fmt.Sprintf("硬验收门禁：`%s`（通过且目标达成时发 `--kind converge`）。", verifyCmd)
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[多路黑板协作 · 第 %d/%d 轮同步] 继续在持久化会话 %s（%s）中推进。以下为自 #%d 以来的新增看板动态（当前 head=#%d）与实时任务池；按需用 `bash \"$PEER_BIN\" read --seq N` 查看任意帖子全文。\n\n", round, rounds, b, tag, prevHead, curHead)
+	fmt.Fprintf(&sb, "## 新增看板动态\n\n%s\n\n", delta)
+	fmt.Fprintf(&sb, "## 当前任务池\n\n%s\n\n", taskSnap)
+	fmt.Fprintf(&sb, "本轮硬超时 %d 秒；自主决定下一步推进、质疑、认领、拆分或接力，并将可复核结果写回看板。%s\n", timeout, verifySuffix)
+	return sb.String()
+}
+
+func mvDiscussAsyncPromptText(iter, rounds int, from, b, tag, role, preamble string, k int, task board.Task, prevHead, curHead int, delta, taskSnap, wtNote string, remaining int, verifyCmd string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[多路黑板协作 · 异步任务池 第 %d/%d 轮] 你是持久化成员 %s（%s），已认领任务 T#%d：%s，与另外 %d 个独立 Agent 共享同一张 SQLite 看板（主话题：%s）。不要反问用户。\n\n", iter, rounds, b, tag, task.ID, task.Title, k-1, from)
+	fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
+	fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+	if task.Body != "" {
+		fmt.Fprintf(&sb, "## 当前认领任务 T#%d（%s）\n\n%s\n\n", task.ID, task.Title, task.Body)
+	} else {
+		fmt.Fprintf(&sb, "## 当前认领任务 T#%d（%s）\n\n", task.ID, task.Title)
+	}
+	sb.WriteString("## 可用工具与物理边界\n\n")
+	sb.WriteString(mvDiscussToolBlock(wtNote, tag, remaining, verifyCmd))
+	sb.WriteString("- 完成任务后请调用 `bash \"$PEER_BIN\" task done|prove T#" + strconv.Itoa(task.ID) + "`；若未调用，协调方会自动记录进度。\n\n")
+	fmt.Fprintf(&sb, "## 最新看板动态（自 #%d，当前 head=#%d）\n\n%s\n\n", prevHead, curHead, delta)
+	fmt.Fprintf(&sb, "## 当前任务池\n\n%s\n", taskSnap)
+	return sb.String()
+}
+
+func (a *App) cmdDiscuss(args []string) int {
+	singleAgent := ""
+	optN := ""
+	optRounds := "3"
+	optParallel := ""
+	optTimeout := strconv.Itoa(a.Cfg.DiscussTimeout)
+	if a.Cfg.DiscussTimeout <= 0 {
+		optTimeout = "600"
+	}
+	scope := store.DefaultScope()
+	from, cwd, model := "", "", ""
+	readonly, offline, useWorktree, baseRef, verifyCmd, asyncMode := false, false, false, "", "", false
+
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		norm, ok := mvNormAgent(a, args[0])
+		if !ok {
+			return 1
+		}
+		singleAgent = norm
+		args = args[1:]
+	}
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-n", "--agents":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			optN = v
+		case "--rounds":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			optRounds = v
+		case "--parallel":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			optParallel = v
+		case "--timeout":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			optTimeout = v
+		case "--scope":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			scope = v
+		case "--from":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			from = v
+		case "--cwd":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			cwd = v
+		case "--readonly":
+			readonly = true
+		case "--offline":
+			offline = true
+		case "--worktree":
+			useWorktree = true
+		case "--base":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			baseRef = v
+		case "--verify":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			verifyCmd = v
+		case "--model":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			model = v
+		case "--async":
+			asyncMode = true
+		default:
+			if singleAgent == "" {
+				if ag, err := store.NormalizeAgent(args[i]); err == nil {
+					singleAgent = ag
+					continue
+				}
+			}
+			a.errf("peer: 未知参数：%s", args[i])
+			return 1
+		}
+	}
+	if err := mvCheckScope(scope); err != nil {
+		a.errf("peer: %s", err)
+		return 1
+	}
+	if optN != "" {
+		if !mvIsDigits(optN) || func() bool { n, err := strconv.Atoi(optN); return err != nil || n < 2 || n > 100 }() {
+			a.errf("peer: -n/--agents 必须是 2-100 的整数：%s", optN)
+			return 1
+		}
+	}
+	if !mvIsDigits(optRounds) || func() bool { n, err := strconv.Atoi(optRounds); return err != nil || n < 1 || n > 20 }() {
+		a.errf("peer: --rounds 必须是 1-20 的整数：%s", optRounds)
+		return 1
+	}
+	if optParallel != "" {
+		if !mvIsDigits(optParallel) || func() bool { n, err := strconv.Atoi(optParallel); return err != nil || n < 1 }() {
+			a.errf("peer: --parallel 必须是正整数：%s", optParallel)
+			return 1
+		}
+	}
+	if !mvIsDigits(optTimeout) || func() bool { n, err := strconv.Atoi(optTimeout); return err != nil || n < 10 }() {
+		a.errf("peer: --timeout 必须是 ≥10 的整数：%s", optTimeout)
+		return 1
+	}
+	if readonly && useWorktree {
+		a.errf("peer: --readonly 与 --worktree 不能同时使用")
+		return 1
+	}
+	if baseRef != "" && !useWorktree {
+		a.errf("peer: --base 必须配合 --worktree 使用")
+		return 1
+	}
+
+	ag := singleAgent
+	if ag == "" {
+		var err error
+		ag, err = adapter.DefaultAgent()
+		if err != nil {
+			a.errf("peer: %s", err)
+			return 1
+		}
+	}
+	if !mvCheckCLI(a, ag) {
+		return 1
+	}
+	rawIn := a.readAllStdin()
+	if strings.TrimSpace(rawIn) == "" {
+		a.errf("peer: 消息为空（从 stdin 传入，例如 heredoc）")
+		return 1
+	}
+	wantN := 0
+	if optN != "" {
+		wantN, _ = strconv.Atoi(optN)
+	}
+	roundsN, _ := strconv.Atoi(optRounds)
+	timeoutN, _ := strconv.Atoi(optTimeout)
+	preamble, roles, err := mvParseDiscussInput(rawIn, wantN)
+	if err != nil {
+		a.errf("peer: %s", err)
+		return 1
+	}
+	for i := range roles {
+		if roles[i].pinAg != "" {
+			norm, ok := mvNormAgent(a, roles[i].pinAg)
+			if !ok {
+				return 1
+			}
+			if !mvCheckCLI(a, norm) {
+				return 1
+			}
+			roles[i].agent = norm
+		} else {
+			roles[i].agent = ag
+		}
+	}
+	k := len(roles)
+
+	pdir := ""
+	if from != "" {
+		if err := mvCheckTopic(from); err != nil {
+			a.errf("peer: %s", err)
+			return 1
+		}
+		pdir = a.topicDir(from)
+		if !mvFileExists(filepath.Join(pdir, "meta")) {
+			a.errf("peer: 主话题不存在：%s", from)
+			return 1
+		}
+		if parent := store.ReadTrim(filepath.Join(pdir, "parent")); parent != "" {
+			a.errf("peer: %s 本身是分支，请传主话题：--from %s", from, parent)
+			return 1
+		}
+		if cwd == "" {
+			cwd = store.MetaGet(pdir, "cwd")
+		}
+	} else {
+		base := "discuss-" + mvTimestampCompact()
+		from = base
+		idxT := 1
+		for mvDirExists(a.topicDir(from)) {
+			idxT++
+			from = fmt.Sprintf("%s-%d", base, idxT)
+		}
+		pdir = a.topicDir(from)
+		if cwd == "" {
+			cwd, _ = os.Getwd()
+		}
+		if !mvCheckCWD(a, cwd) {
+			return 1
+		}
+		_ = os.MkdirAll(filepath.Join(pdir, "raw"), 0o755)
+		_ = store.MetaWrite(pdir, ag, "anchor", cwd)
+		_ = store.AppendUniqueLine(a.Cfg.CurrentFile(scope, ".topics"), from)
+		body := fmt.Sprintf("[多路黑板协作] 新建主话题 %s：%d 路 × 最多 %d 轮", from, k, roundsN)
+		if preamble != "" {
+			body += "\n\n" + preamble
+		}
+		_ = store.AppendTranscript(pdir, store.PeerFrom()+" → discuss", body)
+	}
+	if !mvCheckCWD(a, cwd) {
+		return 1
+	}
+
+	repoRoot := ""
+	baseSHA := ""
+	if useWorktree {
+		repoRoot = store.GitMainTop(cwd)
+		if repoRoot == "" {
+			if real, rerr := filepath.EvalSymlinks(cwd); rerr == nil {
+				repoRoot = real
+			} else {
+				repoRoot = cwd
+			}
+		}
+		if repoRoot == "" {
+			a.errf("peer: --worktree 要求目录在 git 仓库内：%s", cwd)
+			return 1
+		}
+		if baseRef == "" {
+			baseRef = "HEAD"
+		}
+		out, gerr := mvGit(repoRoot, "rev-parse", "--verify", baseRef+"^{commit}")
+		baseSHA = strings.TrimSpace(out)
+		if gerr != nil || baseSHA == "" {
+			a.errf("peer: 无效基线引用：%s", baseRef)
+			return 1
+		}
+	}
+
+	contractText := fmt.Sprintf("【多路黑板协作契约】%d 路持久化 Agent × 最多 %d 轮。", k, roundsN)
+	if verifyCmd != "" {
+		contractText += "验证命令：" + verifyCmd
+	}
+	contractText += "\n" + preamble
+	contractSeq := mvBoardAppend(a, from, store.PeerFrom(), from, "contract", contractText)
+	_ = store.StateWrite(pdir, "waiting", 0, preamble, fmt.Sprintf("多路黑板协作启动：%d 路 × %d 轮", k, roundsN))
+
+	branches := make([]mvDiscBranch, 0, k)
+	round1Prompts := make([]string, k)
+	n := 1
+	for i, role := range roles {
+		var b string
+		for {
+			b = fmt.Sprintf("%s.b%d-%s", from, n, role.safeTag)
+			if !mvDirExists(a.topicDir(b)) {
+				break
+			}
+			n++
+		}
+		n++
+		bdir := a.topicDir(b)
+		_ = os.MkdirAll(bdir, 0o755)
+		_ = os.WriteFile(filepath.Join(bdir, "parent"), []byte(from+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(bdir, "task"), []byte(role.body+"\n"), 0o644)
+		mvAppendLine(filepath.Join(pdir, "branches"), b)
+		bcwd := cwd
+		wtNote := ""
+		if useWorktree {
+			wtPath := filepath.Join(a.Cfg.WorktreesDir(), gitwt.RepoSlug(repoRoot), b)
+			wtBranch := "peer/" + b
+			wi := 1
+			for mvGitOK(repoRoot, "show-ref", "--verify", "--quiet", "refs/heads/"+wtBranch) {
+				wi++
+				wtBranch = fmt.Sprintf("peer/%s-%d", b, wi)
+			}
+			_ = os.MkdirAll(filepath.Dir(wtPath), 0o755)
+			if _, gerr := mvGit(repoRoot, "worktree", "add", "-b", wtBranch, wtPath, baseSHA); gerr != nil {
+				a.errf("peer: 创建 worktree 失败：%s", wtPath)
+				return 1
+			}
+			content := fmt.Sprintf("path=%s\nbranch=%s\nrepo=%s\nbase_ref=%s\nbase_sha=%s\n", wtPath, wtBranch, repoRoot, baseRef, baseSHA)
+			_ = os.WriteFile(filepath.Join(bdir, "worktree"), []byte(content), 0o644)
+			bcwd = wtPath
+			wtNote = fmt.Sprintf("你的独立 git worktree 位于 %s（分支 %s），改动请直接 commit 到该分支。", wtPath, wtBranch)
+		}
+		branches = append(branches, mvDiscBranch{
+			name: b, dir: bdir, cwd: bcwd, tag: role.safeTag, role: role.body, agent: role.agent, wtNote: wtNote,
+		})
+		round1Prompts[i] = mvDiscussRound1(i+1, k, roundsN, from, b, role.safeTag, role.body, preamble, wtNote, timeoutN, verifyCmd)
+		mvBoardAppend(a, from, store.PeerFrom(), b, "fork", role.body)
+	}
+
+	effParallel := 0
+	if optParallel != "" {
+		effParallel, _ = strconv.Atoi(optParallel)
+	} else {
+		effParallel = a.Cfg.MaxParallel
+		if effParallel < k {
+			effParallel = k
+		}
+	}
+	if effParallel < 1 {
+		effParallel = 1
+	}
+	a.errf("[peer] discuss 启动：主话题=%s 共 %d 路 × 最多 %d 轮（agent=%s，并发上限=%d，单轮超时=%ss）", from, k, roundsN, ag, effParallel, optTimeout)
+
+	branchDirs := make([]string, len(branches))
+	for i := range branches {
+		branchDirs[i] = branches[i].dir
+	}
+	sigCtx, stopTrap := mvSignalContext(a, func() []string { return branchDirs })
+	defer stopTrap()
+
+	ctx := &mvDiscussCtx{
+		a:           a,
+		sigCtx:      sigCtx,
+		from:        from,
+		pdir:        pdir,
+		cwd:         cwd,
+		scope:       scope,
+		preamble:    preamble,
+		k:           k,
+		optRounds:   roundsN,
+		optTimeout:  timeoutN,
+		effParallel: effParallel,
+		verifyCmd:   verifyCmd,
+		model:       model,
+		readonly:    readonly || os.Getenv("PEER_READONLY") != "",
+		offline:     offline || os.Getenv("PEER_OFFLINE") != "",
+		branches:    branches,
+	}
+	var run mvDiscussRun
+	if asyncMode {
+		run = ctx.runAsync()
+	} else {
+		run = ctx.runSync(contractSeq, round1Prompts)
+	}
+	interrupted := sigCtx.Err() != nil
+	stopTrap()
+	if interrupted {
+		return 143
+	}
+	return ctx.finish(run)
+}

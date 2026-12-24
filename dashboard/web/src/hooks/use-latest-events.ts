@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 react、../lib/api 的 fetchLatestEvent 与 ../types 的 TopicSummary/RawEvent
+// [OUTPUT]: 导出 useLatestEvents 与 LatestEventMap，优先直取 TopicSummary 内联尾事件，仅在缺省时按需回退单次查询
+// [POS]: dashboard/web/src/hooks 的活跃卡片实时动作提取钩子，实现稳态零额外网络请求
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useEffect, useMemo, useState } from "react";
 
 import { fetchLatestEvent } from "../lib/api";

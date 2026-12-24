@@ -1,3 +1,8 @@
+// [INPUT]: 无外部依赖，基于 URLSearchParams 解析查询串与 Hash
+// [OUTPUT]: 导出 getDeepLinkedTopic、getDeepLinkedStack 与 buildStackUrl，实现无极钻取路由栈与浏览器 URL 双向编码
+// [POS]: dashboard/web/src/lib 的深链路由编解码纯函数层，支撑刷新恢复与外部链接直达任意子分支栈
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 const TOPIC_RE = /^[A-Za-z0-9._-]+$/;
 
 function parseStackParam(raw: string | null): string[] {

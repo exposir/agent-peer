@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 internal/adapter、internal/gitwt、internal/store 与同包 multiRunAsk/multi_common.go
+// [OUTPUT]: 提供 cmdVerify 独立交叉评审与测试命令（执行测试脚本、提取 Git diff 并调度独立评审话题裁决）
+// [POS]: internal/cmd 的质量验证门禁子命令实现，由 Dispatch 按 verify 动作分发调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package cmd
 
 import (

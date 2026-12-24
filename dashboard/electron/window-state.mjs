@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 node:fs/promises 与 node:path
+// [OUTPUT]: 导出 normalizeWindowState、captureWindowState、loadWindowState 与原子临时文件写入的 saveWindowState
+// [POS]: dashboard/electron 的窗口尺寸与坐标持久化层，读写 userData 目录下的 window-state.json
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import fs from "node:fs/promises";
 import path from "node:path";
 

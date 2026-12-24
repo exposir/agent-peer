@@ -1,0 +1,443 @@
+// [INPUT]: 依赖 database/sql、modernc.org/sqlite 纯 Go SQLite 驱动与同包错误/类型定义
+// [OUTPUT]: 提供 openBoard、withTx 事务重试封装、ensureSchema 建表与存量 JSONL/tasks 自动导入能力
+// [POS]: internal/board 的存储连接与 Schema 生命周期底座，供 posts/tasks/mirror 调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
+package board
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand"
+	_ "modernc.org/sqlite"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var validTaskStatuses = []string{"open", "claimed", "proved", "refuted", "split"}
+
+var verifyTimeout = 300 * time.Second
+
+type bErr struct {
+	msg      string
+	sentinel error
+}
+
+func (e *bErr) Error() string { return e.msg }
+func (e *bErr) Unwrap() error { return e.sentinel }
+
+func errf(format string, a ...any) error { return &bErr{msg: fmt.Sprintf(format, a...)} }
+func conflictf(format string, a ...any) error {
+	return &bErr{msg: fmt.Sprintf(format, a...), sentinel: ErrConflict}
+}
+func verifyf(format string, a ...any) error {
+	return &bErr{msg: fmt.Sprintf(format, a...), sentinel: ErrVerifyFailed}
+}
+
+func nowISO() string {
+	return time.Now().Format("2006-01-02T15:04:05-07:00")
+}
+
+func compactText(text string, limit int) string {
+	one := strings.Join(strings.Fields(text), " ")
+	if limit > 0 {
+		r := []rune(one)
+		if len(r) > limit {
+			n := limit - 1
+			if n < 1 {
+				n = 1
+			}
+			return string(r[:n]) + "…"
+		}
+	}
+	return one
+}
+
+func topicName(rootDir string) string {
+	c := filepath.Clean(rootDir)
+	b := filepath.Base(c)
+	if b == "." || b == string(filepath.Separator) {
+		return ""
+	}
+	return b
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+func isBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "locked") || strings.Contains(msg, "busy")
+}
+
+func backoff(attempt int) {
+	d := math.Min(0.25, 0.01*float64(attempt)) + rand.Float64()*0.02
+	time.Sleep(time.Duration(d * float64(time.Second)))
+}
+
+type handle struct {
+	root string
+	db   *sql.DB
+	conn *sql.Conn
+}
+
+func (h *handle) Close() {
+	if h.conn != nil {
+		_ = h.conn.Close()
+	}
+	if h.db != nil {
+		_ = h.db.Close()
+	}
+}
+
+func openHandle(rootDir string) (*handle, error) {
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(rootDir, "board.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	h := &handle{root: rootDir, db: db, conn: conn}
+	ctx := context.Background()
+	if _, err := conn.ExecContext(ctx, "PRAGMA busy_timeout=30000"); err != nil {
+		h.Close()
+		return nil, err
+	}
+	var jm string
+	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&jm); err != nil {
+		h.Close()
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA synchronous=NORMAL"); err != nil {
+		h.Close()
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys=ON"); err != nil {
+		h.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
+func withTx[T any](h *handle, fn func(*sql.Conn) (T, error)) (T, error) {
+	var zero T
+	deadline := time.Now().Add(30 * time.Second)
+	attempt := 0
+	ctx := context.Background()
+	for {
+		if _, err := h.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			if isBusy(err) && time.Now().Before(deadline) {
+				attempt++
+				backoff(attempt)
+				continue
+			}
+			return zero, err
+		}
+		res, ferr := fn(h.conn)
+		if ferr != nil {
+			_, _ = h.conn.ExecContext(ctx, "ROLLBACK")
+			if isBusy(ferr) && time.Now().Before(deadline) {
+				attempt++
+				backoff(attempt)
+				continue
+			}
+			return zero, ferr
+		}
+		if _, cerr := h.conn.ExecContext(ctx, "COMMIT"); cerr != nil {
+			_, _ = h.conn.ExecContext(ctx, "ROLLBACK")
+			if isBusy(cerr) && time.Now().Before(deadline) {
+				attempt++
+				backoff(attempt)
+				continue
+			}
+			return zero, cerr
+		}
+		return res, nil
+	}
+}
+
+type legacyPost struct {
+	Seq     *json.Number
+	Time    any
+	From    any
+	Author  any
+	Topic   any
+	Kind    any
+	ReplyTo any
+	TaskID  any
+	Body    any
+	Text    any
+}
+
+func pyTruthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			return i != 0
+		}
+		if f, err := x.Float64(); err == nil {
+			return f != 0
+		}
+		return x.String() != ""
+	case float64:
+		return x != 0
+	}
+	return true
+}
+
+func pyStr(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case json.Number:
+		return x.String()
+	case bool:
+		if x {
+			return "True"
+		}
+		return "False"
+	case float64:
+		return strconv.FormatFloat(x, 'g', -1, 64)
+	}
+	return fmt.Sprint(v)
+}
+
+func anyIntPtr(v any) *int {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case json.Number:
+		if i, err := x.Int64(); err == nil {
+			n := int(i)
+			return &n
+		}
+		if f, err := x.Float64(); err == nil {
+			n := int(f)
+			return &n
+		}
+	case float64:
+		n := int(x)
+		return &n
+	case bool:
+		n := 0
+		if x {
+			n = 1
+		}
+		return &n
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {
+			return &n
+		}
+	}
+	return nil
+}
+
+func ensureSchema(h *handle) error {
+	rootDir := h.root
+	dbPath := filepath.Join(rootDir, "board.db")
+	jsonlPath := filepath.Join(rootDir, "board.jsonl")
+	_ = dbPath
+	_, err := withTx(h, func(c *sql.Conn) (struct{}, error) {
+		ctx := context.Background()
+		stmts := []string{
+			`CREATE TABLE IF NOT EXISTS posts (
+				seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+				time     TEXT NOT NULL,
+				author   TEXT NOT NULL,
+				topic    TEXT NOT NULL,
+				kind     TEXT NOT NULL DEFAULT 'post',
+				reply_to INTEGER,
+				task_id  INTEGER,
+				body     TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_posts_kind ON posts(kind)`,
+			`CREATE INDEX IF NOT EXISTS idx_posts_task ON posts(task_id)`,
+			`CREATE TABLE IF NOT EXISTS tasks (
+				id         INTEGER PRIMARY KEY AUTOINCREMENT,
+				parent_id  INTEGER,
+				title      TEXT NOT NULL,
+				body       TEXT NOT NULL DEFAULT '',
+				status     TEXT NOT NULL DEFAULT 'open',
+				owner      TEXT NOT NULL DEFAULT '',
+				result     TEXT NOT NULL DEFAULT '',
+				verify_cmd TEXT NOT NULL DEFAULT '',
+				verify_cwd TEXT NOT NULL DEFAULT '',
+				depends_on TEXT NOT NULL DEFAULT '',
+				created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL
+			)`,
+		}
+		for _, s := range stmts {
+			if _, err := c.ExecContext(ctx, s); err != nil {
+				return struct{}{}, err
+			}
+		}
+		rows, err := c.QueryContext(ctx, "PRAGMA table_info(tasks)")
+		if err != nil {
+			return struct{}{}, err
+		}
+		hasVerifyCWD := false
+		hasDependsOn := false
+		for rows.Next() {
+			var cid int
+			var name, ctype string
+			var notnull int
+			var dflt sql.NullString
+			var pk int
+			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+				rows.Close()
+				return struct{}{}, err
+			}
+			if name == "verify_cwd" {
+				hasVerifyCWD = true
+			}
+			if name == "depends_on" {
+				hasDependsOn = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return struct{}{}, err
+		}
+		rows.Close()
+		if !hasVerifyCWD {
+			if _, err := c.ExecContext(ctx, "ALTER TABLE tasks ADD COLUMN verify_cwd TEXT NOT NULL DEFAULT ''"); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if !hasDependsOn {
+			if _, err := c.ExecContext(ctx, "ALTER TABLE tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT ''"); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if _, err := c.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)"); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := c.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)"); err != nil {
+			return struct{}{}, err
+		}
+		var cnt int
+		if err := c.QueryRowContext(ctx, "SELECT COUNT(*) FROM posts").Scan(&cnt); err != nil {
+			return struct{}{}, err
+		}
+		if cnt == 0 && fileExists(jsonlPath) {
+			raw, err := os.ReadFile(jsonlPath)
+			if err != nil {
+				return struct{}{}, err
+			}
+			maxSeq := 0
+			for _, line := range strings.Split(string(raw), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				dec := json.NewDecoder(strings.NewReader(line))
+				dec.UseNumber()
+				var o map[string]any
+				if err := dec.Decode(&o); err != nil || o == nil {
+					continue
+				}
+				seqVal, hasSeq := o["seq"]
+				ts := nowISO()
+				if pyTruthy(o["time"]) {
+					ts = pyStr(o["time"])
+				}
+				author := "?"
+				if pyTruthy(o["from"]) {
+					author = pyStr(o["from"])
+				} else if pyTruthy(o["author"]) {
+					author = pyStr(o["author"])
+				}
+				topic := topicName(rootDir)
+				if pyTruthy(o["topic"]) {
+					topic = pyStr(o["topic"])
+				}
+				kind := "post"
+				if pyTruthy(o["kind"]) {
+					kind = pyStr(o["kind"])
+				}
+				replyTo := anyIntPtr(o["reply_to"])
+				taskID := anyIntPtr(o["task_id"])
+				body := ""
+				if bv, ok := o["body"]; ok && bv != nil {
+					body = pyStr(bv)
+				} else if pyTruthy(o["text"]) {
+					body = pyStr(o["text"])
+				}
+				seqInt := 0
+				if hasSeq {
+					if num, ok := seqVal.(json.Number); ok {
+						if i, err := num.Int64(); err == nil && i > 0 {
+							seqInt = int(i)
+						}
+					}
+				}
+				if seqInt > 0 {
+					if _, err := c.ExecContext(ctx, "INSERT OR IGNORE INTO posts(seq, time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?,?)", seqInt, ts, author, topic, kind, nullInt(replyTo), nullInt(taskID), body); err != nil {
+						return struct{}{}, err
+					}
+					if seqInt > maxSeq {
+						maxSeq = seqInt
+					}
+				} else {
+					if _, err := c.ExecContext(ctx, "INSERT INTO posts(time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?)", ts, author, topic, kind, nullInt(replyTo), nullInt(taskID), body); err != nil {
+						return struct{}{}, err
+					}
+				}
+			}
+			if maxSeq > 0 {
+				if _, err := c.ExecContext(ctx, "INSERT OR REPLACE INTO sqlite_sequence(name, seq) VALUES('posts', MAX(?, COALESCE((SELECT seq FROM sqlite_sequence WHERE name='posts'), 0)))", maxSeq); err != nil {
+					return struct{}{}, err
+				}
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
+}
+
+func openBoard(rootDir string) (*handle, error) {
+	h, err := openHandle(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureSchema(h); err != nil {
+		h.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
+func nullInt(p *int) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}

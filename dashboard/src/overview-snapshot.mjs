@@ -1,0 +1,523 @@
+// [INPUT]: 依赖 node:fs/promises、node:path 与 ./store-parsers.mjs 的聚合及磁盘辅助函数
+// [OUTPUT]: 导出 overviewSnapshotMethods（冷启动磁盘索引缓存、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
+// [POS]: dashboard/src 的全局概览快照与增量 SSE Patch 计算引擎，实现惰性 Buffer 序列化与 O(变化量) 推送
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import {
+  PeerStoreError,
+  aggregateUsage,
+  readdirOrEmpty,
+  statOrNull,
+  validTopicName,
+} from "./store-parsers.mjs";
+
+export const overviewSnapshotMethods = {
+  _diskIndexPath() {
+    return path.join(this.peerHome, "cache", "overview-index-v2.json");
+  },
+
+  async _loadDiskIndexOnce() {
+    if (this._diskIndexLoaded || !this._watching) return;
+    this._diskIndexLoaded = true;
+    try {
+      const raw = await fs.readFile(this._diskIndexPath(), "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.version === 2 && parsed.entries && typeof parsed.entries === "object") {
+        this._diskIndexEntries = parsed.entries;
+        this._diskIndexSummariesDirMtimeMs = Number(parsed.summariesDirMtimeMs) || 0;
+      }
+    } catch {
+      this._diskIndexEntries = null;
+    }
+  },
+
+  _scheduleSaveDiskIndex(entriesObj, summariesDirMtimeMs) {
+    if (!this._watching) return;
+    if (this._diskIndexSaveTimer) clearTimeout(this._diskIndexSaveTimer);
+    this._diskIndexSaveTimer = setTimeout(async () => {
+      this._diskIndexSaveTimer = null;
+      if (!this._watching) return;
+      try {
+        const target = this._diskIndexPath();
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        const tmp = `${target}.tmp.${process.pid}`;
+        await fs.writeFile(
+          tmp,
+          JSON.stringify({
+            version: 2,
+            summariesDirMtimeMs,
+            entries: entriesObj,
+          }),
+        );
+        await fs.rename(tmp, target);
+      } catch {
+        // Best-effort cache write; never fail live operations
+      }
+    }, 1500);
+    this._diskIndexSaveTimer.unref?.();
+  },
+
+  async _collectTopicWithDiskCache(topic, summariesSame) {
+    const cached = this._diskIndexEntries?.[topic];
+    if (cached && cached.summary) {
+      const s = cached.summary.status;
+      if (s !== "running" && s !== "stalled" && s !== "deadlock") {
+        const dir = this.topicDir(topic);
+        const [dirStat, rawStat, aiStat] = await Promise.all([
+          statOrNull(dir),
+          statOrNull(path.join(dir, "raw")),
+          summariesSame
+            ? Promise.resolve(null)
+            : statOrNull(path.join(this.peerHome, "cache", "summaries", `${topic}.json`)),
+        ]);
+        if (!dirStat?.isDirectory()) {
+          throw new PeerStoreError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
+        }
+        const rawMtimeMs = rawStat?.mtimeMs || 0;
+        const aiMtimeMs = summariesSame
+          ? cached.aiMtimeMs || 0
+          : (aiStat?.mtimeMs || 0);
+        if (
+          Math.abs(dirStat.mtimeMs - cached.dirMtimeMs) < 1 &&
+          Math.abs(rawMtimeMs - (cached.rawMtimeMs || 0)) < 1 &&
+          Math.abs(aiMtimeMs - (cached.aiMtimeMs || 0)) < 1
+        ) {
+          return {
+            summary: cached.summary,
+            dirMtimeMs: dirStat.mtimeMs,
+            rawMtimeMs,
+            aiMtimeMs,
+            fromCache: true,
+          };
+        }
+      }
+    }
+    const record = await this._collectTopic(topic);
+    const dir = record.dir;
+    const [dirStat, rawStat, aiStat] = await Promise.all([
+      statOrNull(dir),
+      statOrNull(path.join(dir, "raw")),
+      statOrNull(path.join(this.peerHome, "cache", "summaries", `${topic}.json`)),
+    ]);
+    return {
+      summary: record.summary,
+      dirMtimeMs: dirStat?.mtimeMs || 0,
+      rawMtimeMs: rawStat?.mtimeMs || 0,
+      aiMtimeMs: aiStat?.mtimeMs || 0,
+      fromCache: false,
+    };
+  },
+
+  getPatchFramesSince(fromRevision, toRevision) {
+    if (
+      !Number.isInteger(fromRevision) ||
+      fromRevision <= 0 ||
+      fromRevision >= toRevision
+    ) {
+      return null;
+    }
+    const frames = [];
+    let cursor = fromRevision;
+    let totalBytes = 0;
+    for (const item of this._patchHistory) {
+      if (item.baseRevision === cursor) {
+        frames.push(item.ssePatchFrame);
+        totalBytes += item.ssePatchFrame.length;
+        cursor = item.revision;
+        if (cursor === toRevision) break;
+      }
+    }
+    if (cursor !== toRevision || totalBytes > 128 * 1024) {
+      return null;
+    }
+    return frames;
+  },
+
+  _buildOverviewSnapshot(topics, config, locks, scopes) {
+    topics.sort((left, right) => {
+      const lu = left.updatedAt || "";
+      const ru = right.updatedAt || "";
+      if (ru !== lu) return ru > lu ? 1 : -1;
+      return left.name.localeCompare(right.name);
+    });
+
+    let runningAndStalled = 0;
+    let runningCount = 0;
+    let stalledCount = 0;
+    let deadlocksCount = 0;
+    let unmergedCount = 0;
+    let quotaFallbacks = 0;
+    const byAgent = {};
+    this._activeTopics.clear();
+
+    const currentNames = new Set();
+    const upserts = [];
+    const removed = [];
+
+    for (const topic of topics) {
+      currentNames.add(topic.name);
+      if (topic.status === "running") {
+        runningCount += 1;
+        runningAndStalled += 1;
+        this._activeTopics.add(topic.name);
+      } else if (topic.status === "stalled") {
+        stalledCount += 1;
+        runningAndStalled += 1;
+        this._activeTopics.add(topic.name);
+      } else if (topic.status === "deadlock") {
+        deadlocksCount += 1;
+        this._activeTopics.add(topic.name);
+      } else if (topic.status === "unmerged") {
+        unmergedCount += 1;
+      }
+      quotaFallbacks += topic.quotaFallbackCount || 0;
+      if (topic.agent) {
+        byAgent[topic.agent] = (byAgent[topic.agent] || 0) + 1;
+      }
+
+      // Per-topic memoized JSON: only stringify topics whose object reference actually changed!
+      const prevObj = this._prevTopicObjByName.get(topic.name);
+      if (prevObj !== topic) {
+        const nextJson = JSON.stringify(topic);
+        const prevJson = this._topicJsonByName.get(topic.name);
+        this._prevTopicObjByName.set(topic.name, topic);
+        if (nextJson !== prevJson) {
+          this._topicJsonByName.set(topic.name, nextJson);
+          upserts.push(topic);
+        }
+      }
+    }
+
+    for (const oldName of [...this._topicJsonByName.keys()]) {
+      if (!currentNames.has(oldName)) {
+        this._topicJsonByName.delete(oldName);
+        this._prevTopicObjByName.delete(oldName);
+        removed.push(oldName);
+      }
+    }
+
+    const concurrency = {
+      running: runningAndStalled,
+      limit: this.maxParallel,
+    };
+    const stats = {
+      totalTopics: topics.length,
+      running: runningCount,
+      stalled: stalledCount,
+      deadlocks: deadlocksCount,
+      unmergedBranches: unmergedCount,
+      quotaFallbacks,
+      byAgent,
+      usage: aggregateUsage(topics),
+    };
+    const configJson =
+      config === this._prevConfigRef && this._lastConfigJson !== null
+        ? this._lastConfigJson
+        : JSON.stringify(config);
+    const locksJson =
+      locks === this._prevLocksRef && this._lastLocksJson !== null
+        ? this._lastLocksJson
+        : JSON.stringify(locks);
+    const scopesJson =
+      scopes === this._prevScopesRef && this._lastScopesJson !== null
+        ? this._lastScopesJson
+        : JSON.stringify(scopes);
+    const configChanged = configJson !== this._lastConfigJson;
+    const locksChanged = locksJson !== this._lastLocksJson;
+    const scopesChanged = scopesJson !== this._lastScopesJson;
+    this._prevConfigRef = config;
+    this._prevLocksRef = locks;
+    this._prevScopesRef = scopes;
+
+    const headMetaJson = JSON.stringify({
+      peerHome: this.peerHome,
+      concurrency,
+      stats,
+    });
+
+    if (
+      this._overviewSnapshot &&
+      upserts.length === 0 &&
+      removed.length === 0 &&
+      !configChanged &&
+      !locksChanged &&
+      !scopesChanged &&
+      this._lastMetaJson === headMetaJson
+    ) {
+      return this._overviewSnapshot;
+    }
+
+    const baseRevision = this._revision;
+    this._revision += 1;
+    const revision = this._revision;
+    this._lastMetaJson = headMetaJson;
+    this._lastConfigJson = configJson;
+    this._lastLocksJson = locksJson;
+    this._lastScopesJson = scopesJson;
+    const generatedAt = this.nowIso();
+
+    const payload = {
+      generatedAt,
+      revision,
+      peerHome: this.peerHome,
+      concurrency,
+      config,
+      stats,
+      locks,
+      scopes,
+      topics,
+    };
+
+    if (baseRevision > 0) {
+      const patchPayload = {
+        generatedAt,
+        revision,
+        baseRevision,
+        concurrency,
+        stats,
+        upserts,
+        removed,
+      };
+      if (configChanged) patchPayload.config = config;
+      if (locksChanged) patchPayload.locks = locks;
+      if (scopesChanged) patchPayload.scopes = scopes;
+      const ssePatchFrame = Buffer.from(
+        `id: ${revision}\nevent: patch\ndata: ${JSON.stringify(patchPayload)}\n\n`,
+      );
+      this._patchHistory.push({
+        baseRevision,
+        revision,
+        ssePatchFrame,
+      });
+      if (this._patchHistory.length > 32) {
+        this._patchHistory.shift();
+      }
+    }
+
+    // Lazily materialize the full 600KB+ jsonBuffer / sseFrame ONLY when requested
+    // by a full-snapshot consumer (GET /api/overview, first SSE frame, or legacy stream).
+    // Live `?mode=patch` ticks pay 0 bytes of full-array JSON serialization!
+    let cachedJsonBuffer = null;
+    let cachedSseFrame = null;
+    let topicJsonSnapshot = null;
+    const captureTopicJsons = () => {
+      if (!topicJsonSnapshot) {
+        topicJsonSnapshot = topics.map((topic) => JSON.stringify(topic));
+      }
+      return topicJsonSnapshot;
+    };
+    const buildFullJsonBuffer = () => {
+      if (!cachedJsonBuffer) {
+        const headerObj = {
+          generatedAt,
+          revision,
+          peerHome: this.peerHome,
+          concurrency,
+          config,
+          stats,
+          locks,
+          scopes,
+        };
+        const headerStr = JSON.stringify(headerObj);
+        const fullJson = `${headerStr.slice(0, -1)},"topics":[${captureTopicJsons().join(",")}]}`;
+        cachedJsonBuffer = Buffer.from(fullJson);
+      }
+      return cachedJsonBuffer;
+    };
+
+    this._overviewSnapshot = {
+      revision,
+      payload,
+      get jsonBuffer() {
+        return buildFullJsonBuffer();
+      },
+      get sseFrame() {
+        if (!cachedSseFrame) {
+          cachedSseFrame = Buffer.concat([
+            Buffer.from(`id: ${revision}\nevent: overview\ndata: `),
+            buildFullJsonBuffer(),
+            Buffer.from("\n\n"),
+          ]);
+        }
+        return cachedSseFrame;
+      },
+    };
+    return this._overviewSnapshot;
+  },
+
+  async _computeOverviewSnapshot() {
+    const topicsRoot = path.join(this.peerHome, "topics");
+    const wallNowMs = Date.now();
+
+    // Fast path when watching & warm: O(1) zero-syscall hit!
+    if (this._watching && this._overviewSnapshot) {
+      const reconcileDue =
+        wallNowMs - this._lastReconcileMs >= this.reconcileIntervalMs;
+      const hasLiveState =
+        this._activeTopics.size > 0 ||
+        Boolean(this._cachedLocks && this._cachedLocks.length > 0);
+      const activeRefreshDue =
+        hasLiveState && wallNowMs - this._lastActiveRefreshMs >= 1000;
+      if (
+        !reconcileDue &&
+        !activeRefreshDue &&
+        !this._topicsDirDirty &&
+        !this._metaDirty &&
+        this._dirtyTopics.size === 0
+      ) {
+        return this._overviewSnapshot;
+      }
+
+      const toRefresh = new Set(this._dirtyTopics);
+      this._dirtyTopics.clear();
+      if (activeRefreshDue || reconcileDue) {
+        this._lastActiveRefreshMs = wallNowMs;
+        for (const activeName of this._activeTopics) {
+          toRefresh.add(activeName);
+        }
+      }
+
+      if (this._topicsDirDirty || reconcileDue) {
+        this._topicsDirDirty = false;
+        this._lastReconcileMs = wallNowMs;
+        const entries = await readdirOrEmpty(topicsRoot);
+        const onDisk = new Set(
+          entries
+            .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
+            .map((entry) => entry.name),
+        );
+        for (const cachedName of [...this._topicSummaries.keys()]) {
+          if (!onDisk.has(cachedName)) {
+            this._topicSummaries.delete(cachedName);
+            toRefresh.delete(cachedName);
+          }
+        }
+        for (const diskName of onDisk) {
+          if (!this._topicSummaries.has(diskName)) {
+            toRefresh.add(diskName);
+          }
+        }
+      }
+
+      if (toRefresh.size > 0) {
+        await Promise.all(
+          [...toRefresh].map(async (name) => {
+            try {
+              const record = await this._collectTopic(name);
+              this._topicSummaries.set(name, record.summary);
+            } catch (error) {
+              if (error?.code === "TOPIC_NOT_FOUND") {
+                this._topicSummaries.delete(name);
+              } else {
+                throw error;
+              }
+            }
+          }),
+        );
+      }
+
+      const needMeta =
+        this._metaDirty ||
+        reconcileDue ||
+        this._cachedConfig === null ||
+        this._cachedScopes === null ||
+        this._cachedLocks === null;
+      const needLocks =
+        needMeta ||
+        ((activeRefreshDue || reconcileDue) &&
+          this._cachedLocks &&
+          this._cachedLocks.length > 0);
+      if (needMeta) {
+        this._metaDirty = false;
+        const [config, locks, scopes] = await Promise.all([
+          this.getConfig(),
+          this.getResourceLocks(),
+          this.getScopes(),
+        ]);
+        this._cachedConfig = config;
+        this._cachedLocks = locks;
+        this._cachedScopes = scopes;
+      } else if (needLocks) {
+        this._cachedLocks = await this.getResourceLocks();
+      }
+
+      return this._buildOverviewSnapshot(
+        [...this._topicSummaries.values()],
+        this._cachedConfig,
+        this._cachedLocks,
+        this._cachedScopes,
+      );
+    }
+
+    // Cold start or unwatched mode: full scan (accelerated by validated disk index when watching)
+    await this._loadDiskIndexOnce();
+    const entries = await readdirOrEmpty(topicsRoot);
+    const topicNames = entries
+      .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
+      .map((entry) => entry.name);
+
+    const summariesDirStat = this._watching
+      ? await statOrNull(path.join(this.peerHome, "cache", "summaries"))
+      : null;
+    const summariesDirMtimeMs = summariesDirStat?.mtimeMs || 0;
+    const summariesSame =
+      Boolean(this._diskIndexEntries) &&
+      Math.abs(summariesDirMtimeMs - this._diskIndexSummariesDirMtimeMs) < 1;
+
+    const [records, config, locks, scopes] = await Promise.all([
+      this._watching
+        ? Promise.all(
+            topicNames.map((name) =>
+              this._collectTopicWithDiskCache(name, summariesSame),
+            ),
+          )
+        : Promise.all(topicNames.map((name) => this._collectTopic(name))),
+      this.getConfig(),
+      this.getResourceLocks(),
+      this.getScopes(),
+    ]);
+
+    this._topicSummaries.clear();
+    const nextDiskEntries = this._watching ? {} : null;
+    let anyColdMiss = false;
+    for (const record of records) {
+      this._topicSummaries.set(record.summary.name, record.summary);
+      if (nextDiskEntries) {
+        if (!record.fromCache) anyColdMiss = true;
+        const s = record.summary.status;
+        if (s !== "running" && s !== "stalled" && s !== "deadlock") {
+          nextDiskEntries[record.summary.name] = {
+            dirMtimeMs: record.dirMtimeMs || 0,
+            rawMtimeMs: record.rawMtimeMs || 0,
+            aiMtimeMs: record.aiMtimeMs || 0,
+            summary: record.summary,
+          };
+        }
+      }
+    }
+    if (nextDiskEntries && (anyColdMiss || !this._diskIndexEntries)) {
+      this._diskIndexEntries = nextDiskEntries;
+      this._diskIndexSummariesDirMtimeMs = summariesDirMtimeMs;
+      this._scheduleSaveDiskIndex(nextDiskEntries, summariesDirMtimeMs);
+    }
+    this._cachedConfig = config;
+    this._cachedLocks = locks;
+    this._cachedScopes = scopes;
+    this._topicsDirDirty = false;
+    this._metaDirty = false;
+    this._dirtyTopics.clear();
+    this._lastReconcileMs = wallNowMs;
+    this._lastActiveRefreshMs = wallNowMs;
+
+    return this._buildOverviewSnapshot(
+      records.map((record) => record.summary),
+      config,
+      locks,
+      scopes,
+    );
+  },
+
+};

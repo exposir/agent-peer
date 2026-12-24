@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 react 与 ../lib/api 的 fetchTopic（带 AbortController 取消保护）
+// [OUTPUT]: 导出 useTopicDetail，按话题名拉取完整 transcript、plan、rounds 与黑板条目并提供手动 reload
+// [POS]: dashboard/web/src/hooks 的单话题详情加载钩子，供 Inspector 切换话题时异步取数
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 import { useCallback, useEffect, useState } from "react";
 
 import { fetchTopic } from "../lib/api";

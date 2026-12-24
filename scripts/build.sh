@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# [INPUT]: 依赖本机 Go 工具链（./cmd/peer）与 macOS codesign/security 签名工具
+# [OUTPUT]: 原子编译去符号表的 peer-bin 二进制并在 Darwin 平台执行代码签名与临时文件替换
+# [POS]: scripts 的构建交付脚本，被 Makefile build 目标与 peer-shim.sh 首次自举调用
+# [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

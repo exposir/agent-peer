@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 path/filepath、internal/store 与同包 adapter.go 执行底座
+// [OUTPUT]: 提供 runPi 适配器与 piSessionExists 会话文件定位器，对接 pi JSON 模式与会话目录树检索
+// [POS]: internal/adapter 的 Pi Agent CLI 专用适配实现，由 Dispatch 按 agent=pi 路由调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package adapter
 
 import (

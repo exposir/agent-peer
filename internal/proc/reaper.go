@@ -1,3 +1,8 @@
+// [INPUT]: 依赖系统调用 syscall（进程组 PGID/信号）、lsof 标记句柄探测与同包 ExecOpts/TokenEnv
+// [OUTPUT]: 提供 RunWithTimeout 子进程组生命周期执行器、软超时续期重检定时器与 ReapStaleRound 孤儿进程树清道夫
+// [POS]: internal/proc 的防孤儿进程与超时控制核心，通过 PEER_ROUND 令牌防止 PID 复用误杀
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package proc
 
 import (

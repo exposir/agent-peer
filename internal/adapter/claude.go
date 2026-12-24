@@ -1,3 +1,8 @@
+// [INPUT]: 依赖 internal/store 与同包 adapter.go 通用执行及边车文件辅助
+// [OUTPUT]: 提供 runClaude 适配器，拼装 claude stream-json 参数、会话续接、只读工具封禁与 token/cost 解析
+// [POS]: internal/adapter 的 Claude Code CLI 专用适配实现，由 Dispatch 按 agent=claude 路由调用
+// [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+
 package adapter
 
 import (
