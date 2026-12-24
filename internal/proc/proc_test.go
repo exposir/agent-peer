@@ -160,3 +160,42 @@ func TestReapStalePIDReuseGuard(t *testing.T) {
 		t.Fatalf("ReapStale killed unrelated process %d!", unrelated.Process.Pid)
 	}
 }
+
+func TestExecWithTimeoutOnTimeoutCheckExtendsActiveProcessAndStopsStalled(t *testing.T) {
+	// Case 1: soft timeout fires at 120ms, OnTimeoutCheck grants shorter 120ms
+	// tracking ticks while process finishes at ~260ms -> succeeds with ExitCode 0!
+	checks := 0
+	res, err := ExecWithTimeout(context.Background(), "/bin/sh", []string{"-c", "sleep 0.26; echo ok"}, ExecOpts{
+		Timeout: 120 * time.Millisecond,
+		OnTimeoutCheck: func(elapsed time.Duration, extensions int) time.Duration {
+			checks++
+			if extensions < 3 {
+				return 120 * time.Millisecond
+			}
+			return 0
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TimedOut || res.ExitCode != 0 || res.Extensions < 1 || checks < 1 {
+		t.Fatalf("expected active process to finish via short-timer extension, got res=%+v checks=%d", res, checks)
+	}
+
+	// Case 2: hung process gets 1 short tracking tick, then hook returns 0 -> TimedOut 124.
+	res2, err := ExecWithTimeout(context.Background(), "/bin/sh", []string{"-c", "sleep 10"}, ExecOpts{
+		Timeout: 100 * time.Millisecond,
+		OnTimeoutCheck: func(elapsed time.Duration, extensions int) time.Duration {
+			if extensions == 0 {
+				return 100 * time.Millisecond
+			}
+			return 0
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res2.TimedOut || res2.ExitCode != 124 || res2.Extensions != 1 {
+		t.Fatalf("expected stalled process to terminate after 1 grace check, got res=%+v", res2)
+	}
+}

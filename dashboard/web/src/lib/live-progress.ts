@@ -66,6 +66,8 @@ export interface FamilyLiveProgress {
     stalled: number;
     deadlock: number;
     failed: number;
+    timedOut: number;
+    interrupted: number;
     unmerged: number;
     done: number;
     active: number;
@@ -87,6 +89,7 @@ const PHASE_LABELS: Record<string, string> = {
   queue_resources: "等待独占资源",
   starting: "启动中",
   running: "执行中",
+  timeout_tracking: "超时续追中",
   finalizing: "收尾中",
 };
 
@@ -440,6 +443,8 @@ export function buildFamilyLiveProgress(
     stalled: 0,
     deadlock: 0,
     failed: 0,
+    timedOut: 0,
+    interrupted: 0,
     unmerged: 0,
     done: 0,
     active: 0,
@@ -451,11 +456,20 @@ export function buildFamilyLiveProgress(
       if (item.status === "running") counts.running += 1;
       if (item.status === "stalled") counts.stalled += 1;
       if (item.status === "deadlock") counts.deadlock += 1;
-      if (item.status === "failed") counts.failed += 1;
+      if (item.status === "failed") {
+        if (item.failureReason === "timeout") counts.timedOut += 1;
+        else if (item.failureReason === "interrupted") counts.interrupted += 1;
+        else counts.failed += 1;
+      }
       if (item.status === "unmerged") counts.unmerged += 1;
 
       const isActive = ACTIVE_STATUSES.has(item.status);
-      const isAttention = ATTENTION_STATUSES.has(item.status);
+      const isAttention =
+        item.status === "deadlock" ||
+        item.status === "stalled" ||
+        (item.status === "failed" &&
+          item.failureReason !== "timeout" &&
+          item.failureReason !== "interrupted");
       const isDone = DONE_STATUSES.has(item.status);
       if (isActive) counts.active += 1;
       if (isAttention) counts.attention += 1;
@@ -479,9 +493,19 @@ export function buildFamilyLiveProgress(
           ? `残留锁（已存在 ${formatDuration(item.deadlock.lockAgeSec)}）`
           : "残留锁";
       } else {
+        const defaultEndLabel =
+          item.status === "failed"
+            ? item.failureReason === "timeout"
+              ? "已超时中断"
+              : item.failureReason === "interrupted"
+                ? "已中断"
+                : item.failureReason === "quota"
+                  ? "额度限流"
+                  : "执行失败"
+            : "已结束";
         progressText =
           cleanLine(item.displaySummary || item.summary || item.goal, 120) ||
-          (item.status === "failed" ? "执行失败" : "已结束");
+          defaultEndLabel;
       }
 
       return {
@@ -535,6 +559,12 @@ export function buildFamilyLiveProgress(
   }
   if (counts.failed > 0) {
     parts.push(`${counts.failed} 路失败`);
+  }
+  if (counts.timedOut > 0) {
+    parts.push(`${counts.timedOut} 路超时`);
+  }
+  if (counts.interrupted > 0) {
+    parts.push(`${counts.interrupted} 路已中断`);
   }
   if (counts.running === 0 && counts.deadlock === 0 && counts.stalled === 0) {
     if (counts.done === counts.total) {

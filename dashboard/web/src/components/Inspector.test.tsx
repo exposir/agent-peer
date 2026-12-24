@@ -1093,4 +1093,42 @@ describe("@partition inspector interactions", () => {
     );
     expect(onDrill).toHaveBeenCalledWith("main-root");
   });
+
+  it("labels timed-out branches as 超时 (amber) instead of 失败 in Global Live Progress", () => {
+    const root = makeTopic("root-to", "idle", {
+      branches: ["root-to.b1-slow", "root-to.b2-done"],
+    });
+    const slow = makeTopic("root-to.b1-slow", "failed", {
+      parent: "root-to",
+      failureReason: "timeout",
+      displayTitle: "前端流重构",
+    });
+    const done = makeTopic("root-to.b2-done", "idle", {
+      parent: "root-to",
+      displayTitle: "调研完成",
+    });
+    mocks.detail = makeDetail(root);
+
+    const { container } = render(
+      <Inspector
+        topics={[root, slow, done]}
+        selectedTopic="root-to"
+        onSelect={vi.fn()}
+        onDrill={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    // Switch to Live tab to inspect Global Live Progress
+    fireEvent.click(screen.getByRole("tab", { name: /Live/ }));
+    expect(
+      container.querySelector("[data-live-global-headline]"),
+    ).toHaveTextContent("1 路超时");
+    expect(
+      container.querySelector('[data-live-family-node="root-to.b1-slow"]'),
+    ).toHaveTextContent("超时");
+    expect(
+      container.querySelector('[data-live-family-node="root-to.b1-slow"]'),
+    ).not.toHaveTextContent("失败");
+  });
 });

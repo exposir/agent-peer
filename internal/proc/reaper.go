@@ -448,6 +448,8 @@ func ExecWithTimeout(ctx context.Context, name string, args []string, opts ExecO
 
 	var timer *time.Timer
 	var timerC <-chan time.Time
+	startTime := time.Now()
+	extensions := 0
 	if opts.Timeout > 0 {
 		timer = time.NewTimer(opts.Timeout)
 		timerC = timer.C
@@ -477,6 +479,13 @@ loop:
 		case waitErr = <-waitCh:
 			break loop
 		case <-timerC:
+			if opts.OnTimeoutCheck != nil {
+				if next := opts.OnTimeoutCheck(time.Since(startTime), extensions); next > 0 {
+					extensions++
+					timer.Reset(next)
+					continue
+				}
+			}
 			res.TimedOut = true
 			timerC = nil
 			_ = syscall.Kill(-sid, syscall.SIGTERM)
@@ -548,6 +557,7 @@ loop:
 		code = 124
 	}
 	res.ExitCode = code
+	res.Extensions = extensions
 
 	_ = killRound(sid, tok, opts.RoundsDir, true)
 	if opts.LockDir != "" {

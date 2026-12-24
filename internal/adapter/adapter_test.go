@@ -241,3 +241,74 @@ echo '{"sessionID":"oc-u2","type":"text","part":{"messageID":"m1","text":"no usa
 		t.Fatalf("opencode without usage should yield nil, got %+v err=%v", res.Usage, err)
 	}
 }
+
+func TestRunCommandTimeoutGraceTracksActiveOutputAndKillsStalled(t *testing.T) {
+	binDir := t.TempDir()
+	workDir := t.TempDir()
+	lockDir := t.TempDir()
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("PEER_TIMEOUT_GRACE_SEC", "400ms")
+	t.Setenv("PEER_TIMEOUT_MAX_EXT", "5")
+
+	// Case 1: Active claude streams output every 200ms past the 1s soft timeout and completes at ~1.5s.
+	writeFakeBin(t, binDir, "claude", `
+echo '{"type":"system","subtype":"init","session_id":"sid-grace-ok"}'
+sleep 0.3
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"step 1"}]}}'
+sleep 0.3
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"step 2"}]}}'
+sleep 0.3
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"step 3"}]}}'
+sleep 0.3
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"step 4"}]}}'
+sleep 0.25
+echo '{"type":"result","subtype":"success","session_id":"sid-grace-ok","result":"grace completed cleanly"}'
+`)
+	cfg := store.LoadConfig()
+	cfg.TimeoutSec = 1
+	var stderr bytes.Buffer
+	res, err := Run(RunOpts{
+		Agent:   "claude",
+		CWD:     workDir,
+		Prompt:  "long active work",
+		RawLog:  filepath.Join(workDir, "001-claude.log"),
+		LockDir: lockDir,
+		Cfg:     cfg,
+		Stderr:  &stderr,
+	})
+	if err != nil || res.TimedOut || res.ExitCode != 0 {
+		t.Fatalf("expected active claude to finish under short-timer grace tracking, got res=%+v err=%v stderr=%s", res, err, stderr.String())
+	}
+	if res.Answer != "grace completed cleanly" {
+		t.Fatalf("unexpected answer: %q", res.Answer)
+	}
+	if !strings.Contains(stderr.String(), "短定时器继续追踪") {
+		t.Fatalf("expected short-timer tracking stderr notice, got %q", stderr.String())
+	}
+	phaseData, _ := os.ReadFile(filepath.Join(lockDir, "phase"))
+	if !strings.Contains(string(phaseData), "phase=timeout_tracking") {
+		t.Fatalf("expected lock phase=timeout_tracking, got %q", string(phaseData))
+	}
+
+	// Case 2: Hung claude stops writing output -> short timer confirms no progress and terminates as TimedOut.
+	writeFakeBin(t, binDir, "claude", `
+echo '{"type":"system","subtype":"init","session_id":"sid-grace-hung"}'
+sleep 10
+`)
+	stderr.Reset()
+	resHung, err := Run(RunOpts{
+		Agent:   "claude",
+		CWD:     workDir,
+		Prompt:  "hung work",
+		RawLog:  filepath.Join(workDir, "002-claude.log"),
+		LockDir: lockDir,
+		Cfg:     cfg,
+		Stderr:  &stderr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resHung.TimedOut || resHung.ExitCode != 124 {
+		t.Fatalf("expected hung claude to terminate as timeout, got res=%+v", resHung)
+	}
+}

@@ -342,8 +342,17 @@ function edgeToneForTopic(
   topic: TopicSummary | undefined,
 ): { tone: CanvasEdge["tone"]; animated: boolean } {
   if (!topic) return { tone: "neutral", animated: false };
-  if (topic.status === "deadlock" || topic.status === "failed") {
-    return { tone: "red", animated: topic.status === "deadlock" };
+  if (topic.status === "deadlock") {
+    return { tone: "red", animated: true };
+  }
+  if (topic.status === "failed") {
+    if (topic.failureReason === "timeout" || topic.failureReason === "quota") {
+      return { tone: "amber", animated: false };
+    }
+    if (topic.failureReason === "interrupted") {
+      return { tone: "neutral", animated: false };
+    }
+    return { tone: "red", animated: false };
   }
   if (topic.status === "stalled") {
     return { tone: "amber", animated: true };
@@ -351,6 +360,9 @@ function edgeToneForTopic(
   if (topic.status === "running") {
     if (topic.running?.phase === "queue_resources") {
       return { tone: "blue", animated: true };
+    }
+    if (topic.running?.phase === "timeout_tracking") {
+      return { tone: "amber", animated: true };
     }
     return { tone: "green", animated: true };
   }

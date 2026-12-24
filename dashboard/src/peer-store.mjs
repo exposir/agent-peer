@@ -1253,6 +1253,9 @@ export class PeerStore {
     const latestErrorStat = latestBase
       ? await statOrNull(`${latestBase}.err`)
       : null;
+    const latestQuotaStat = latestBase
+      ? await statOrNull(`${latestBase}.quota`)
+      : null;
 
     let running = null;
     if (lockExists && !deadlock && (processMatches || processUnknown)) {
@@ -1330,20 +1333,66 @@ export class PeerStore {
       };
     }
 
-    const hasAnswer = Boolean(latestAnswerStat?.isFile());
-    const hasError = Boolean(latestErrorStat?.isFile() && latestErrorStat.size > 0);
-    const failed = Boolean(
-      latestLogName &&
-        (hasError || !hasAnswer || (latestAnswerStat?.isFile() && latestAnswerStat.size === 0)),
+    const stateLastRc =
+      topicState && typeof topicState.last_rc === "number" && Number.isInteger(topicState.last_rc)
+        ? topicState.last_rc
+        : null;
+    const hasNonEmptyAnswer = Boolean(
+      latestAnswerStat?.isFile() && latestAnswerStat.size > 0,
     );
+    const hasError = Boolean(latestErrorStat?.isFile() && latestErrorStat.size > 0);
+    const isResolvedMerged = Boolean(
+      (parent && mergedAt) || statePeerState === "merged",
+    );
+    const isResolvedClosed = Boolean(closedAt || statePeerState === "closed");
+    // Re-check real completion state:
+    // 1. Merged / closed topics are resolved and must not stay red as historical failures.
+    // 2. A round with state.last_rc === 0 and a non-empty .answer succeeded even if stderr had warnings.
+    const rawFailed = Boolean(
+      !isResolvedMerged &&
+        !isResolvedClosed &&
+        latestLogName &&
+        !(stateLastRc === 0 && hasNonEmptyAnswer) &&
+        (hasError ||
+          !hasNonEmptyAnswer ||
+          (stateLastRc !== null && stateLastRc !== 0)),
+    );
+
+    let failureReason = null;
+    if (rawFailed && !deadlock && !running) {
+      let latestErrHead = "";
+      if (hasError && latestBase) {
+        latestErrHead = (await readText(`${latestBase}.err`)).slice(0, 512);
+      }
+      const diagText = `${latestErrHead}\n${stateSummary || ""}`;
+      if (stateLastRc === 4 || latestQuotaStat?.isFile()) {
+        failureReason = "quota";
+      } else if (
+        stateLastRc === 5 ||
+        /退出码\s*(?:124|142)|timed?\s*out|超时中断/i.test(diagText)
+      ) {
+        failureReason = "timeout";
+      } else if (
+        stateLastRc === 143 ||
+        statePeerState === "interrupted" ||
+        (!hasError &&
+          !hasNonEmptyAnswer &&
+          (stateLastRc === null || stateLastRc === 0))
+      ) {
+        failureReason = "interrupted";
+      } else {
+        failureReason = "error";
+      }
+    }
 
     const hasPendingWorktree = Boolean(worktreePath || worktreeBranch);
     let status = "idle";
     if (deadlock) status = "deadlock";
     else if (running?.stalled) status = "stalled";
     else if (running) status = "running";
-    else if (failed) status = "failed";
-    else if (parent && mergedAt) status = "merged";
+    else if (isResolvedMerged) status = "merged";
+    else if (isResolvedClosed) status = "idle";
+    else if (rawFailed) status = "failed";
     else if (parent && !closedAt && hasPendingWorktree) status = "unmerged";
 
     const timestampCandidates = [
@@ -1444,6 +1493,8 @@ export class PeerStore {
       boardSummary: await readBoardSummaryFast(dir, rootNames),
       quotaFallbackCount: quotaNames.length,
       status,
+      failureReason: status === "failed" ? failureReason : null,
+      lastRc: stateLastRc,
       deadlock,
       running,
       project,

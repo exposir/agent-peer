@@ -61,6 +61,8 @@ import {
   formatRelativeTime,
   statusLabel,
   statusTone,
+  topicStatusLabel,
+  topicStatusTone,
 } from "../lib/format";
 import {
   defaultTurnExpansion,
@@ -830,6 +832,16 @@ function LiveTab({
                 异常 {familyProgress.counts.attention}
               </Badge>
             ) : null}
+            {familyProgress.counts.timedOut > 0 ? (
+              <Badge tone="amber" mono>
+                超时 {familyProgress.counts.timedOut}
+              </Badge>
+            ) : null}
+            {familyProgress.counts.interrupted > 0 ? (
+              <Badge tone="neutral" mono>
+                已中断 {familyProgress.counts.interrupted}
+              </Badge>
+            ) : null}
             {familyProgress.counts.unmerged > 0 ? (
               <Badge tone="amber" mono>
                 待合并 {familyProgress.counts.unmerged}
@@ -867,7 +879,7 @@ function LiveTab({
                     <span
                       className={cn(
                         "live-pulse-dot",
-                        `tone-${statusTone(node.topic.status)}`,
+                        `tone-${topicStatusTone(node.topic)}`,
                         node.topic.status === "running" && "is-live",
                       )}
                     />
@@ -890,8 +902,8 @@ function LiveTab({
                       ) : node.topic.updatedAt ? (
                         <span>{formatRelativeTime(node.topic.updatedAt)}</span>
                       ) : null}
-                      <Badge tone={statusTone(node.topic.status)} mono>
-                        {statusLabel(node.topic.status)}
+                      <Badge tone={topicStatusTone(node.topic)} mono>
+                        {topicStatusLabel(node.topic)}
                       </Badge>
                     </span>
                   </div>
@@ -1019,13 +1031,13 @@ function LiveTab({
               <span
                 className={cn(
                   "live-pulse-dot",
-                  `tone-${statusTone(topic.status)}`,
+                  `tone-${topicStatusTone(topic)}`,
                   topic.status === "running" && "is-live",
                 )}
               />
               <MicroLabel>最新进展</MicroLabel>
               {singleProgress.phaseLabel ? (
-                <Badge tone={statusTone(topic.status)} mono>
+                <Badge tone={topicStatusTone(topic)} mono>
                   {singleProgress.phaseLabel}
                 </Badge>
               ) : null}
@@ -1568,15 +1580,19 @@ export function Inspector({
               ) : null}
               <div className="inspector-badges">
               {(() => {
-                const headerStatus =
+                const useEffective =
                   familyProgress &&
                   familyProgress.hasActiveDescendants &&
-                  topic.status === "idle"
-                    ? familyProgress.effectiveStatus
-                    : topic.status;
+                  topic.status === "idle";
+                const badgeTone = useEffective
+                  ? statusTone(familyProgress.effectiveStatus)
+                  : topicStatusTone(topic);
+                const badgeLabel = useEffective
+                  ? statusLabel(familyProgress.effectiveStatus)
+                  : topicStatusLabel(topic);
                 return (
-                  <Badge tone={statusTone(headerStatus)} mono>
-                    {statusLabel(headerStatus)}
+                  <Badge tone={badgeTone} mono>
+                    {badgeLabel}
                   </Badge>
                 );
               })()}
@@ -1881,8 +1897,8 @@ export function Inspector({
                     >
                       <GitBranch className="h-3.5 w-3.5" />
                       <span className="min-w-0 flex-1 truncate">{branch.name}</span>
-                      <Badge tone={statusTone(branch.status)} mono>
-                        {statusLabel(branch.status)}
+                      <Badge tone={topicStatusTone(branch)} mono>
+                        {topicStatusLabel(branch)}
                       </Badge>
                     </button>
                   ))

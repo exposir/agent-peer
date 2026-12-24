@@ -31,6 +31,8 @@ import {
   formatRelativeTime,
   statusLabel,
   statusTone,
+  topicStatusLabel,
+  topicStatusTone,
   truncateMiddle,
 } from "../lib/format";
 import { shortChildLabel, type TopicFamilyRollup } from "../lib/hierarchy";
@@ -122,7 +124,7 @@ function childMetricLabel(child: TopicSummary): string {
     return formatDuration(child.running?.elapsedSec);
   }
   if (child.status === "unmerged") return "待合入";
-  if (child.status === "failed") return "失败";
+  if (child.status === "failed") return topicStatusLabel(child);
   if (child.usage && child.usage.costUsd > 0) {
     return formatCostUsd(child.usage.costUsd);
   }
@@ -256,7 +258,9 @@ export const TopicCard = memo(function TopicCard({
               effectiveStatus === "running" &&
               topic.running?.phase === "queue_resources"
                 ? "blue"
-                : statusTone(effectiveStatus)
+                : effectiveStatus === topic.status
+                  ? topicStatusTone(topic)
+                  : statusTone(effectiveStatus)
             }
             mono
           >
@@ -269,7 +273,9 @@ export const TopicCard = memo(function TopicCard({
               ? topic.running.uses.length
                 ? `等资源 ${topic.running.uses.join(",")}`
                 : "排队等资源"
-              : statusLabel(effectiveStatus)}
+              : effectiveStatus === topic.status
+                ? topicStatusLabel(topic)
+                : statusLabel(effectiveStatus)}
           </Badge>
           {effectiveStatus === "running" &&
           topic.running?.outputMode === "buffered" &&
@@ -466,7 +472,7 @@ export const TopicCard = memo(function TopicCard({
                 const isFilterMatch = Boolean(
                   matchedDescendants?.has(child.name),
                 );
-                const childTone = statusTone(child.status);
+                const childTone = topicStatusTone(child);
                 return (
                   <button
                     key={child.name}

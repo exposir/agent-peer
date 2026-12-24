@@ -303,21 +303,76 @@ test("a boolean process-check function can be injected for tests", async (t) => 
   assert.equal(detail.topic.cwd, "/work/mock");
 });
 
-test("failed state outranks merged and missing answer is detected", async (t) => {
+test("merged and closed outrank historical errors; failureReason classifies timeout/interrupted/quota/error accurately", async (t) => {
   const { peerHome } = await fixture(t);
-  const topicDir = path.join(peerHome, "topics", "failed-merged");
-  await write(path.join(topicDir, "meta"), "agent=codex\nsession=s1\ncwd=/work/f\n");
-  await write(path.join(topicDir, "parent"), "main\n");
-  await write(path.join(topicDir, "merged"), "2026-11-25\n");
-  await write(path.join(topicDir, "raw", "001-codex.log"), '{"type":"turn.started"}\n');
+
+  // 1. Merged branch with historical missing answer / .err is resolved -> merged (NOT failed!)
+  const mergedDir = path.join(peerHome, "topics", "resolved-merged");
+  await write(path.join(mergedDir, "meta"), "agent=codex\nsession=s1\ncwd=/work/f\n");
+  await write(path.join(mergedDir, "parent"), "main\n");
+  await write(path.join(mergedDir, "merged"), "2026-11-25\n");
+  await write(path.join(mergedDir, "raw", "001-codex.log"), '{"type":"turn.started"}\n');
+  await write(path.join(mergedDir, "raw", "001-codex.log.err"), "peer: claude 退出码 124\n");
+
+  // 2. Closed topic with historical error -> idle (NOT failed!)
+  const closedDir = path.join(peerHome, "topics", "resolved-closed");
+  await write(path.join(closedDir, "meta"), "agent=claude\nsession=s2\ncwd=/work/f\n");
+  await write(path.join(closedDir, "state.json"), JSON.stringify({ status: "closed", last_rc: 0 }));
+  await write(path.join(closedDir, "raw", "001-claude.log"), '{"type":"system"}\n');
+  await write(path.join(closedDir, "raw", "001-claude.log.err"), "warning\n");
+
+  // 3. Round with state.last_rc === 0 and non-empty .answer succeeds even if stderr wrote warnings
+  const warnOkDir = path.join(peerHome, "topics", "warn-ok");
+  await write(path.join(warnOkDir, "meta"), "agent=claude\nsession=s3\ncwd=/work/f\n");
+  await write(path.join(warnOkDir, "state.json"), JSON.stringify({ status: "waiting", last_rc: 0 }));
+  await write(path.join(warnOkDir, "raw", "001-claude.log"), '{"type":"result"}\n');
+  await write(path.join(warnOkDir, "raw", "001-claude.log.answer"), "all good\n");
+  await write(path.join(warnOkDir, "raw", "001-claude.log.err"), "[claude-code:unrecognized_model]\n");
+
+  // 4. Timeout (last_rc=5 / exit 124) -> failureReason === "timeout"
+  const timeoutDir = path.join(peerHome, "topics", "timed-out");
+  await write(path.join(timeoutDir, "meta"), "agent=claude\nsession=s4\ncwd=/work/f\n");
+  await write(path.join(timeoutDir, "state.json"), JSON.stringify({ status: "needs_you", last_rc: 5 }));
+  await write(path.join(timeoutDir, "raw", "001-claude.log"), '{"type":"system"}\n');
+  await write(path.join(timeoutDir, "raw", "001-claude.log.err"), "peer: claude 退出码 124\n");
+
+  // 5. Missing answer with no error -> failureReason === "interrupted"
+  const interruptedDir = path.join(peerHome, "topics", "interrupted-stop");
+  await write(path.join(interruptedDir, "meta"), "agent=codex\nsession=s5\ncwd=/work/f\n");
+  await write(path.join(interruptedDir, "raw", "001-codex.log"), '{"type":"turn.started"}\n');
+
+  // 6. Genuine error (last_rc=2 + .err) -> failureReason === "error"
+  const realErrDir = path.join(peerHome, "topics", "real-error");
+  await write(path.join(realErrDir, "meta"), "agent=claude\nsession=s6\ncwd=/work/f\n");
+  await write(path.join(realErrDir, "state.json"), JSON.stringify({ status: "needs_you", last_rc: 2 }));
+  await write(path.join(realErrDir, "raw", "001-claude.log"), '{"type":"system"}\n');
+  await write(path.join(realErrDir, "raw", "001-claude.log.err"), "fatal crash\n");
 
   const store = new PeerStore({
     peerHome,
     procInspector: inspectorFor(),
   });
-  const detail = await store.getTopic("failed-merged");
+  const [merged, closed, warnOk, timedOut, interrupted, realErr] = await Promise.all([
+    store.getTopic("resolved-merged"),
+    store.getTopic("resolved-closed"),
+    store.getTopic("warn-ok"),
+    store.getTopic("timed-out"),
+    store.getTopic("interrupted-stop"),
+    store.getTopic("real-error"),
+  ]);
 
-  assert.equal(detail.topic.status, "failed");
+  assert.equal(merged.topic.status, "merged");
+  assert.equal(merged.topic.failureReason, null);
+  assert.equal(closed.topic.status, "idle");
+  assert.equal(closed.topic.failureReason, null);
+  assert.equal(warnOk.topic.status, "idle");
+  assert.equal(warnOk.topic.failureReason, null);
+  assert.equal(timedOut.topic.status, "failed");
+  assert.equal(timedOut.topic.failureReason, "timeout");
+  assert.equal(interrupted.topic.status, "failed");
+  assert.equal(interrupted.topic.failureReason, "interrupted");
+  assert.equal(realErr.topic.status, "failed");
+  assert.equal(realErr.topic.failureReason, "error");
 });
 
 test("branch records produce merged/unmerged states and overview stats", async (t) => {

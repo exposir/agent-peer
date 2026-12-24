@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
-import { statusTone } from "../lib/format";
+import { statusTone, topicStatusTone } from "../lib/format";
 import type { LatestEventMap } from "../hooks/use-latest-events";
 import { cn } from "../lib/utils";
 import type { NavTransition } from "../store/use-dashboard-store";
@@ -158,7 +158,7 @@ export function InspectorDock({
           topicName: name,
           label: summary?.displayTitle || shortTopicLabel(name, prev),
           badge: `L${i + 1}`,
-          tone: statusTone(summary?.status || "idle"),
+          tone: summary ? topicStatusTone(summary) : statusTone("idle"),
           onSelect: () => {
             setOpenMenu(null);
             onJumpDepth(i);
@@ -181,7 +181,7 @@ export function InspectorDock({
         topicName: name,
         label: summary?.displayTitle || shortTopicLabel(name, prev),
         badge: stack.length > 1 ? `${stack.length} 层` : "历史",
-        tone: statusTone(summary?.status || "idle"),
+        tone: summary ? topicStatusTone(summary) : statusTone("idle"),
         onSelect: () => {
           setOpenMenu(null);
           onJumpHistory(i);
@@ -206,7 +206,7 @@ export function InspectorDock({
         topicName: name,
         label: summary?.displayTitle || shortTopicLabel(name, prev),
         badge: stack.length > 1 ? `L${stack.length}` : "前进",
-        tone: statusTone(summary?.status || "idle"),
+        tone: summary ? topicStatusTone(summary) : statusTone("idle"),
         onSelect: () => {
           setOpenMenu(null);
           onJumpHistory(i);

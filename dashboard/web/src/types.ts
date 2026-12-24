@@ -7,6 +7,8 @@ export type TopicStatus =
   | "unmerged"
   | "idle";
 
+export type FailureReason = "timeout" | "quota" | "interrupted" | "error";
+
 export interface ProcessChild {
   pid: number;
   stat: string;
@@ -93,6 +95,8 @@ export interface TopicSummary {
   hasPlan: boolean;
   quotaFallbackCount: number;
   status: TopicStatus;
+  failureReason?: FailureReason | null;
+  lastRc?: number | null;
   deadlock: {
     pid: number | null;
     lockAgeSec: number;

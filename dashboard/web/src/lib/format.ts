@@ -1,4 +1,4 @@
-import type { TopicStatus } from "../types";
+import type { FailureReason, RunningRound, TopicStatus } from "../types";
 
 export {
   displayValue,
@@ -28,6 +28,47 @@ export function statusLabel(status: TopicStatus) {
 
 export function statusTone(status: TopicStatus) {
   return STATUS_META[status]?.tone || "neutral";
+}
+
+export function topicStatusLabel(
+  topic: {
+    status: TopicStatus;
+    failureReason?: FailureReason | null;
+    running?: Pick<RunningRound, "phase"> | null;
+  } | null | undefined,
+): string {
+  if (!topic) return statusLabel("idle");
+  if (topic.status === "running" && topic.running?.phase === "timeout_tracking") {
+    return "超时续追中";
+  }
+  if (topic.status === "failed") {
+    if (topic.failureReason === "timeout") return "超时";
+    if (topic.failureReason === "interrupted") return "已中断";
+    if (topic.failureReason === "quota") return "限流";
+  }
+  return statusLabel(topic.status);
+}
+
+export function topicStatusTone(
+  topic: {
+    status: TopicStatus;
+    failureReason?: FailureReason | null;
+    running?: Pick<RunningRound, "phase"> | null;
+  } | null | undefined,
+): "neutral" | "green" | "red" | "amber" | "blue" {
+  if (!topic) return "neutral";
+  if (topic.status === "running" && topic.running?.phase === "timeout_tracking") {
+    return "amber";
+  }
+  if (topic.status === "failed") {
+    if (topic.failureReason === "timeout" || topic.failureReason === "quota") {
+      return "amber";
+    }
+    if (topic.failureReason === "interrupted") {
+      return "neutral";
+    }
+  }
+  return statusTone(topic.status);
 }
 
 export function eventCategory(kind: string) {

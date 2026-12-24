@@ -199,4 +199,31 @@ describe("@partition live-progress", () => {
     expect(family!.headline).toContain("2/3 路子 Agent 运行中");
     expect(family!.headline).toContain("任务池 1/3 已验证（1 项待前置）");
   });
+
+  it("distinguishes timeout and interrupted children from genuine errors in global headline", () => {
+    const root = makeTopic("parent", "idle", {
+      branches: ["parent.b1-timeout", "parent.b2-stopped", "parent.b3-ok"],
+    });
+    const timedOut = makeTopic("parent.b1-timeout", "failed", {
+      parent: "parent",
+      failureReason: "timeout",
+    });
+    const stopped = makeTopic("parent.b2-stopped", "failed", {
+      parent: "parent",
+      failureReason: "interrupted",
+    });
+    const ok = makeTopic("parent.b3-ok", "idle", {
+      parent: "parent",
+    });
+
+    const family = buildFamilyLiveProgress(root, [root, timedOut, stopped, ok]);
+    expect(family).not.toBeNull();
+    expect(family!.counts.timedOut).toBe(1);
+    expect(family!.counts.interrupted).toBe(1);
+    expect(family!.counts.failed).toBe(0);
+    expect(family!.counts.attention).toBe(0);
+    expect(family!.headline).toContain("1 路超时");
+    expect(family!.headline).toContain("1 路已中断");
+    expect(family!.headline).not.toContain("失败");
+  });
 });

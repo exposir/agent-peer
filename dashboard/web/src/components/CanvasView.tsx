@@ -42,6 +42,8 @@ import {
   formatRelativeTime,
   statusLabel,
   statusTone,
+  topicStatusLabel,
+  topicStatusTone,
   truncateMiddle,
 } from "../lib/format";
 import { shortChildLabel } from "../lib/hierarchy";
@@ -903,7 +905,10 @@ export function CanvasView({
             const isRoot = node.kind === "root";
             const effectiveStatus =
               isRoot && node.rollup ? node.rollup.effectiveStatus : topic.status;
-            const tone = statusTone(effectiveStatus);
+            const useOwnReason = !isRoot || effectiveStatus === topic.status;
+            const tone = useOwnReason
+              ? topicStatusTone(topic)
+              : statusTone(effectiveStatus);
             const isQueued =
               effectiveStatus === "running" &&
               topic.running?.phase === "queue_resources";
@@ -958,7 +963,9 @@ export function CanvasView({
                         ? topic.running?.uses.length
                           ? `等资源 ${topic.running.uses.join(",")}`
                           : "排队中"
-                        : statusLabel(effectiveStatus)}
+                        : useOwnReason
+                          ? topicStatusLabel(topic)
+                          : statusLabel(effectiveStatus)}
                     </Badge>
                     {isRoot && node.rollup && node.rollup.counts.total > 0 ? (
                       <Badge
@@ -1053,7 +1060,9 @@ export function CanvasView({
               const tone =
                 node.kind === "board"
                   ? "blue"
-                  : statusTone(node.topic?.status || "idle");
+                  : node.topic
+                    ? topicStatusTone(node.topic)
+                    : statusTone("idle");
               return (
                 <rect
                   key={node.id}

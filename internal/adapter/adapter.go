@@ -159,6 +159,54 @@ func fallbackAbortSec(opts RunOpts) int {
 	return 15
 }
 
+func timeoutGracePolicy(timeout time.Duration) (step time.Duration, maxExt int) {
+	maxExt = 5
+	if raw := strings.TrimSpace(os.Getenv("PEER_TIMEOUT_MAX_EXT")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			maxExt = n
+		}
+	}
+	if maxExt <= 0 {
+		return 0, 0
+	}
+	if raw := strings.TrimSpace(os.Getenv("PEER_TIMEOUT_GRACE_SEC")); raw != "" {
+		if ms, err := time.ParseDuration(raw); err == nil && ms > 0 {
+			return ms, maxExt
+		}
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			return time.Duration(sec) * time.Second, maxExt
+		}
+		return 0, 0
+	}
+	// Only auto-enable shorter tracking timers for real runs (>= 60s timeout)
+	// so short deterministic timeout tests stay exact unless opted in.
+	if timeout < 60*time.Second {
+		return 0, 0
+	}
+	step = 60 * time.Second
+	if half := timeout / 2; half < step {
+		step = half
+	}
+	return step, maxExt
+}
+
+func writeTimeoutTrackingPhase(lockDir, rawLog string) {
+	if lockDir == "" {
+		return
+	}
+	var sb strings.Builder
+	sb.WriteString("phase=timeout_tracking\n")
+	if rawLog != "" {
+		sb.WriteString("raw_file=")
+		sb.WriteString(filepath.Base(rawLog))
+		sb.WriteByte('\n')
+	}
+	sb.WriteString("updated=")
+	sb.WriteString(strconv.FormatInt(time.Now().Unix(), 10))
+	sb.WriteByte('\n')
+	_ = store.AtomicWriteFile(filepath.Join(lockDir, "phase"), []byte(sb.String()), 0o644)
+}
+
 func runCommand(opts RunOpts, env []string, name string, args []string, watcher func(context.Context, func())) (proc.ExecResult, error) {
 	raw := opts.RawLog
 	if err := os.MkdirAll(filepath.Dir(raw), 0o755); err != nil {
@@ -186,15 +234,58 @@ func runCommand(opts RunOpts, env []string, name string, args []string, watcher 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	var onTimeoutCheck func(elapsed time.Duration, extensions int) time.Duration
+	if graceStep, maxExt := timeoutGracePolicy(timeout); graceStep > 0 && maxExt > 0 {
+		var lastSize int64
+		var lastMtime time.Time
+		onTimeoutCheck = func(elapsed time.Duration, extensions int) time.Duration {
+			if extensions >= maxExt {
+				return 0
+			}
+			st, statErr := os.Stat(raw)
+			if statErr != nil || st.Size() <= 0 {
+				return 0
+			}
+			active := false
+			if extensions == 0 {
+				// First soft-timeout check: active if output was written within the recent grace window.
+				active = time.Since(st.ModTime()) <= graceStep
+			} else {
+				// Subsequent short-timer checks: active only if output actually progressed since last check.
+				active = st.Size() > lastSize || st.ModTime().After(lastMtime)
+			}
+			if !active {
+				return 0
+			}
+			lastSize = st.Size()
+			lastMtime = st.ModTime()
+			writeTimeoutTrackingPhase(opts.LockDir, raw)
+			if opts.Stderr != nil {
+				fmt.Fprintf(
+					opts.Stderr,
+					"[peer] %s 已达 %ds 软超时但仍在持续输出，改用 %s 短定时器继续追踪（第 %d/%d 次）\n",
+					opts.Agent,
+					int(elapsed.Seconds()),
+					graceStep.Round(time.Millisecond),
+					extensions+1,
+					maxExt,
+				)
+			}
+			return graceStep
+		}
+	}
+
 	res, err := proc.ExecWithTimeout(ctx, bin, args, proc.ExecOpts{
-		Dir:       opts.CWD,
-		Env:       env,
-		Stdout:    f,
-		Stderr:    f,
-		Timeout:   timeout,
-		LockDir:   opts.LockDir,
-		RoundsDir: roundsDir,
-		Watcher:   watcher,
+		Dir:            opts.CWD,
+		Env:            env,
+		Stdout:         f,
+		Stderr:         f,
+		Timeout:        timeout,
+		LockDir:        opts.LockDir,
+		RoundsDir:      roundsDir,
+		Watcher:        watcher,
+		OnTimeoutCheck: onTimeoutCheck,
 	})
 	_ = f.Close()
 	return res, err
