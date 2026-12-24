@@ -107,5 +107,11 @@ describe("@partition topbar filters and telemetry", () => {
     expect(screen.getByRole("button", { name: "含子Peer" })).toBeVisible();
     expect(screen.getByRole("button", { name: "主任务" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "全部" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Canvas" }));
+    expect(useDashboardStore.getState().view).toBe("canvas");
+    expect(screen.getByRole("button", { name: "含子Peer" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "主任务" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "全部" })).not.toBeInTheDocument();
   });
 });

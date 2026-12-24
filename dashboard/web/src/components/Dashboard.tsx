@@ -20,6 +20,7 @@ import { useLatestEvents } from "../hooks/use-latest-events";
 import { useOverviewStream } from "../hooks/use-overview-stream";
 import { ensureTopicSummaries } from "../lib/api";
 import { buildBoardColumns } from "../lib/board";
+import { buildCanvasGraph } from "../lib/canvas-layout";
 import { buildStackUrl, getDeepLinkedStack } from "../lib/deep-link";
 import { getAgentOptions, getRepoOptions } from "../lib/filters";
 import { buildTopicTree, filterTopicTree, type TopicTreeNode } from "../lib/tree";
@@ -35,6 +36,10 @@ const GcDialog = lazy(() =>
 
 const TreeView = lazy(() =>
   import("./TreeView").then((module) => ({ default: module.TreeView })),
+);
+
+const CanvasView = lazy(() =>
+  import("./CanvasView").then((module) => ({ default: module.CanvasView })),
 );
 
 function syncBrowserUrl(stack: string[], mode: "push" | "replace") {
@@ -67,6 +72,7 @@ export function Dashboard() {
   const topics = overview?.topics || [];
   const latestEvents = useLatestEvents(topics);
   const view = useDashboardStore((state) => state.view);
+  const canvasMode = useDashboardStore((state) => state.canvasMode);
   const boardScope = useDashboardStore((state) => state.boardScope);
   const theme = useDashboardStore((state) => state.theme);
   const filters = useDashboardStore((state) => state.filters);
@@ -103,7 +109,7 @@ export function Dashboard() {
   // Compute the current visible topic sequence so the floating ▲ / ▼ pill
   // steps smoothly through adjacent cards just like Feishu Project's detailPageUpDown.
   const boardColumns = useMemo(() => {
-    if (view === "tree") return null;
+    if (view !== "board") return null;
     return buildBoardColumns(topics, filters, {
       pinnedTopicNames,
       manualOrders,
@@ -113,6 +119,14 @@ export function Dashboard() {
   }, [boardScope, columnOrder, filters, manualOrders, pinnedTopicNames, topics, view]);
 
   const visibleTopicNames = useMemo(() => {
+    if (view === "canvas") {
+      const graph = buildCanvasGraph(topics, filters, {
+        mode: canvasMode,
+        boardScope,
+        recentLimit: 12,
+      });
+      return graph.clusters.map((cluster) => cluster.id);
+    }
     if (view === "tree") {
       const roots = buildTopicTree(topics);
       const scoped =
@@ -132,7 +146,7 @@ export function Dashboard() {
       }
     }
     return out;
-  }, [boardColumns, boardScope, filters, topics, view]);
+  }, [boardColumns, boardScope, canvasMode, filters, topics, view]);
 
   const currentRootTopic = topicStack[0] ?? null;
   const currentListIndex = currentRootTopic
@@ -493,6 +507,15 @@ export function Dashboard() {
                 onSelectChild={selectChildTopic}
                 onRefresh={() => void refresh()}
               />
+            ) : view === "canvas" ? (
+              <Suspense fallback={null}>
+                <CanvasView
+                  topics={topics}
+                  latestEvents={latestEvents}
+                  onSelect={selectTopic}
+                  onSelectChild={selectChildTopic}
+                />
+              </Suspense>
             ) : (
               <Suspense fallback={null}>
                 <TreeView topics={topics} onSelect={selectTopic} />

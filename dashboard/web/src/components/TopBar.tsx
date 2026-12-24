@@ -15,6 +15,7 @@ import {
   Sun,
   TriangleAlert,
   Waypoints,
+  Workflow,
   Wrench,
 } from "lucide-react";
 import { useMemo, type RefObject } from "react";
@@ -89,7 +90,10 @@ export function TopBar({
       ).length;
       return { visible: matched, total: orchestratedCount };
     }
-    if (view === "board" && boardScope === "roots") {
+    if (
+      (view === "board" && boardScope === "roots") ||
+      view === "canvas"
+    ) {
       const matched = hierarchy.roots.filter(
         (root) =>
           matchRootFamily(root, hierarchy.rollups.get(root.name), filters)
@@ -178,6 +182,16 @@ export function TopBar({
             >
               <ListTree className="h-3 w-3" />
               <span>Tree</span>
+            </button>
+            <button
+              type="button"
+              className={cn("segmented-item", view === "canvas" && "is-active")}
+              data-topbar-item="view-canvas"
+              onClick={() => setView("canvas")}
+              title="无限画布 · 实时 Agent 编排流程全景"
+            >
+              <Workflow className="h-3 w-3" />
+              <span>Canvas</span>
             </button>
           </div>
 
@@ -285,13 +299,13 @@ export function TopBar({
               type="button"
               className={cn(
                 "segmented-item",
-                (view === "tree"
+                (view !== "board"
                   ? boardScope !== "orchestrated"
                   : boardScope === "roots") && "is-active",
               )}
               data-board-scope="roots"
               aria-pressed={
-                view === "tree"
+                view !== "board"
                   ? boardScope !== "orchestrated"
                   : boardScope === "roots"
               }

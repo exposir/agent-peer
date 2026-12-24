@@ -12,6 +12,7 @@ import {
   type ReadonlyColumnId,
 } from "../lib/board";
 import { EMPTY_FILTERS, type DashboardFilters } from "../lib/filters";
+import type { CanvasMode } from "../lib/canvas-layout";
 import {
   DEFAULT_INSPECTOR_TAB_ORDER,
   orderInspectorTabs,
@@ -19,7 +20,7 @@ import {
 } from "../lib/inspector";
 
 export type ThemeMode = "dark" | "light";
-export type DashboardView = "board" | "tree";
+export type DashboardView = "board" | "tree" | "canvas";
 
 const MAX_NAV_HISTORY = 60;
 
@@ -136,6 +137,7 @@ export const DASHBOARD_STORE_KEY = "peer-dashboard:board-preferences";
 export interface DashboardPreferences {
   theme: ThemeMode;
   view: DashboardView;
+  canvasMode: CanvasMode;
   boardScope: BoardScope;
   filters: DashboardFilters;
   columnOrder: ColumnOrder;
@@ -165,6 +167,7 @@ interface DashboardActions {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setView: (view: DashboardView) => void;
+  setCanvasMode: (canvasMode: CanvasMode) => void;
   setBoardScope: (boardScope: BoardScope) => void;
   setFilter: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
@@ -206,6 +209,7 @@ export type DashboardStore = DashboardPreferences &
 const initialPreferences: DashboardPreferences = {
   theme: "dark",
   view: "board",
+  canvasMode: "active",
   boardScope: "roots",
   filters: { ...EMPTY_FILTERS },
   columnOrder: [...DEFAULT_COLUMN_ORDER],
@@ -235,6 +239,7 @@ export const useDashboardStore = create<DashboardStore>()(
       toggleTheme: () =>
         set({ theme: get().theme === "dark" ? "light" : "dark" }),
       setView: (view) => set({ view }),
+      setCanvasMode: (canvasMode) => set({ canvasMode }),
       setBoardScope: (boardScope) => set({ boardScope }),
       setFilter: (patch) =>
         set({ filters: { ...get().filters, ...patch } }),
@@ -451,6 +456,7 @@ export const useDashboardStore = create<DashboardStore>()(
       partialize: (state): DashboardPreferences => ({
         theme: state.theme,
         view: state.view,
+        canvasMode: state.canvasMode,
         boardScope: state.boardScope,
         filters: { ...EMPTY_FILTERS },
         columnOrder: state.columnOrder,
@@ -463,7 +469,12 @@ export const useDashboardStore = create<DashboardStore>()(
       }),
       merge: (persisted, current) => {
         const value = persisted as Partial<DashboardPreferences>;
-        const view: DashboardView = value.view === "tree" ? "tree" : "board";
+        const view: DashboardView =
+          value.view === "tree" || value.view === "canvas"
+            ? value.view
+            : "board";
+        const canvasMode: CanvasMode =
+          value.canvasMode === "recent" ? "recent" : "active";
         const boardScope: BoardScope =
           value.boardScope === "all" || value.boardScope === "orchestrated"
             ? value.boardScope
@@ -472,6 +483,7 @@ export const useDashboardStore = create<DashboardStore>()(
           ...current,
           ...value,
           view,
+          canvasMode,
           boardScope,
           filters: { ...EMPTY_FILTERS },
           selectedTopic: null,
