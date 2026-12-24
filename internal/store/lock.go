@@ -150,8 +150,42 @@ func LockAlive(topicDir string) (int, bool) {
 	return LockOwnerAlive(filepath.Join(topicDir, "lock"))
 }
 
+// guardFilePath places flock guard files in a dedicated sibling .guards directory
+// rather than inside <topicDir>/lock.guard so empty aborted topic shells can be
+// cleanly rmdir'd by ReleaseAll without unlinking an active flock file.
+func guardFilePath(lockDir string) string {
+	clean := filepath.Clean(lockDir)
+	parent := filepath.Dir(clean)
+	base := filepath.Base(clean)
+	grand := filepath.Dir(parent)
+	if filepath.Base(grand) == "topics" {
+		peerHome := filepath.Dir(grand)
+		guardDir := filepath.Join(peerHome, ".guards")
+		_ = os.MkdirAll(guardDir, 0o755)
+		return filepath.Join(guardDir, "topic-"+filepath.Base(parent)+"-"+base+".guard")
+	}
+	guardDir := filepath.Join(parent, ".guards")
+	_ = os.MkdirAll(guardDir, 0o755)
+	return filepath.Join(guardDir, base+".guard")
+}
+
+// WithLockGuard serializes stale-lock inspection, reaping, and takeover/removal
+// across TryMutex and GC using an exclusive flock outside the topic directory.
+func WithLockGuard(lockDir string, fn func() bool) bool {
+	guardPath := guardFilePath(lockDir)
+	gf, err := os.OpenFile(guardPath, os.O_CREATE|os.O_RDWR, 0o644)
+	if err == nil {
+		_ = syscall.Flock(int(gf.Fd()), syscall.LOCK_EX)
+		defer func() {
+			_ = syscall.Flock(int(gf.Fd()), syscall.LOCK_UN)
+			_ = gf.Close()
+		}()
+	}
+	return fn()
+}
+
 // TryMutex atomically acquires a directory mutex compatible with peer-dashboard (lock/{pid,owner,info,round}),
-// using a sibling flock guard during stale-lock takeover to eliminate the rm -rf + mkdir race!
+// using a dedicated flock guard during stale-lock takeover to eliminate the rm -rf + mkdir race!
 func TryMutex(lockDir string, stderr io.Writer) bool {
 	parent := filepath.Dir(lockDir)
 	_ = os.MkdirAll(parent, 0o755)
@@ -162,69 +196,75 @@ func TryMutex(lockDir string, stderr io.Writer) bool {
 		return true
 	}
 
-	// Sibling flock serializes stale lock inspection & takeover across processes.
-	guardPath := lockDir + ".guard"
-	gf, err := os.OpenFile(guardPath, os.O_CREATE|os.O_RDWR, 0o644)
-	if err == nil {
-		_ = syscall.Flock(int(gf.Fd()), syscall.LOCK_EX)
-		defer func() {
-			_ = syscall.Flock(int(gf.Fd()), syscall.LOCK_UN)
-			_ = gf.Close()
-		}()
-	}
-
-	// Retry mkdir once inside guard in case lock was just released.
-	if os.Mkdir(lockDir, 0o755) == nil {
-		writeLockOwner(lockDir)
-		return true
-	}
-
-	pidStr := ReadTrim(filepath.Join(lockDir, "pid"))
-	if pidStr != "" {
-		if pidStr == myPID {
+	return WithLockGuard(lockDir, func() bool {
+		// Retry mkdir once inside guard in case lock was just released.
+		if os.Mkdir(lockDir, 0o755) == nil {
+			writeLockOwner(lockDir)
 			return true
 		}
-		if _, alive := LockOwnerAlive(lockDir); alive {
+
+		pidStr := ReadTrim(filepath.Join(lockDir, "pid"))
+		if pidStr != "" {
+			if pidStr == myPID {
+				return true
+			}
+			if _, alive := LockOwnerAlive(lockDir); alive {
+				return false
+			}
+			if StaleReaper != nil {
+				StaleReaper(lockDir, stderr)
+			}
+			_ = os.RemoveAll(lockDir)
+			if os.Mkdir(lockDir, 0o755) == nil {
+				writeLockOwner(lockDir)
+				return true
+			}
 			return false
 		}
-		if StaleReaper != nil {
-			StaleReaper(lockDir, stderr)
-		}
-		_ = os.RemoveAll(lockDir)
-		if os.Mkdir(lockDir, 0o755) == nil {
-			writeLockOwner(lockDir)
-			return true
+
+		// No pid file yet: give creator 60s grace window (matches peer-dashboard DEADLOCK_GRACE_SEC).
+		if st, err := os.Stat(lockDir); err == nil && time.Since(st.ModTime()) >= 60*time.Second {
+			if StaleReaper != nil {
+				StaleReaper(lockDir, stderr)
+			}
+			_ = os.RemoveAll(lockDir)
+			if os.Mkdir(lockDir, 0o755) == nil {
+				writeLockOwner(lockDir)
+				return true
+			}
 		}
 		return false
-	}
-
-	// No pid file yet: give creator 60s grace window (matches peer-dashboard DEADLOCK_GRACE_SEC).
-	if st, err := os.Stat(lockDir); err == nil && time.Since(st.ModTime()) >= 60*time.Second {
-		if StaleReaper != nil {
-			StaleReaper(lockDir, stderr)
-		}
-		_ = os.RemoveAll(lockDir)
-		if os.Mkdir(lockDir, 0o755) == nil {
-			writeLockOwner(lockDir)
-			return true
-		}
-	}
-	return false
+	})
 }
 
-// WaitFastMutex waits for short critical-section mutexes (50ms poll).
-func WaitFastMutex(lockDir, desc string, waitSec int, stderr io.Writer) error {
+// WaitFastMutexCtx waits for short critical-section mutexes (50ms poll) while honoring ctx cancellation.
+func WaitFastMutexCtx(ctx context.Context, lockDir, desc string, waitSec int, stderr io.Writer) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if TryMutex(lockDir, stderr) {
 		return nil
 	}
 	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
 	for time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 		if TryMutex(lockDir, stderr) {
 			return nil
 		}
 	}
 	return fmt.Errorf("peer: 等待 %s 超时", desc)
+}
+
+// WaitFastMutex waits for short critical-section mutexes (50ms poll).
+func WaitFastMutex(lockDir, desc string, waitSec int, stderr io.Writer) error {
+	return WaitFastMutexCtx(context.Background(), lockDir, desc, waitSec, stderr)
 }
 
 // WaitMutex waits for a resource mutex with step interval and progress notice.
@@ -291,7 +331,10 @@ func (c *Config) Admit(lm *LockManager, topic, scope string, waitFlag bool, stde
 			return 143
 		}
 		if adm != "" {
-			if err := WaitFastMutex(adm, fmt.Sprintf("作用域 %s 的并发名额登记", scope), lim, stderr); err != nil {
+			if err := WaitFastMutexCtx(ctx, adm, fmt.Sprintf("作用域 %s 的并发名额登记", scope), lim, stderr); err != nil {
+				if ctx.Err() != nil {
+					return 143
+				}
 				fmt.Fprintln(stderr, err.Error())
 				return 2
 			}

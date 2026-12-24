@@ -83,18 +83,10 @@ export function useVirtualWindow({
   }, [active, syncMetrics]);
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (!active) {
-      if (scrollTop !== 0) setScrollTop(0);
-      return;
+    if (!active && scrollTop !== 0) {
+      setScrollTop(0);
     }
-    const maxOffset = Math.max(0, count * Math.max(24, estimateHeight) - (el.clientHeight || viewportHeight));
-    if (el.scrollTop > maxOffset) {
-      el.scrollTop = maxOffset;
-      setScrollTop(maxOffset);
-    }
-  }, [active, count, estimateHeight, scrollTop, viewportHeight]);
+  }, [active, scrollTop]);
 
   if (!active) {
     return {
@@ -108,12 +100,13 @@ export function useVirtualWindow({
   }
 
   const safeHeight = Math.max(24, estimateHeight);
-  const safeViewport = Math.max(safeHeight * 4, viewportHeight);
-  const maxScroll = Math.max(0, count * safeHeight - safeViewport);
-  const clampedScroll = Math.min(Math.max(0, scrollTop), maxScroll);
-  const start = Math.max(0, Math.floor(clampedScroll / safeHeight) - overscan);
+  const safeViewport = Math.max(safeHeight, viewportHeight);
   const visibleCount = Math.ceil(safeViewport / safeHeight);
-  const end = Math.min(count, start + visibleCount + overscan * 2);
+  const windowSize = visibleCount + overscan * 2;
+  const maxStart = Math.max(0, count - windowSize);
+  const rawStart = Math.max(0, Math.floor(Math.max(0, scrollTop) / safeHeight) - overscan);
+  const start = Math.min(rawStart, maxStart);
+  const end = Math.min(count, start + windowSize);
 
   return {
     containerRef,

@@ -430,14 +430,24 @@ func ReadLines(path string) []string {
 	return out
 }
 
-// PIDStartTime inspects pid via ps and returns its normalized immutable lstart
-// string alongside liveness (zombie 'Z' counts as dead). Returns err != nil
-// only when liveness cannot be determined (e.g. ps failed and kill(0) is not ESRCH).
+// PIDStartTime inspects pid via ps (with deterministic LC_ALL=C and TZ=UTC) and
+// returns its normalized immutable lstart string alongside liveness (zombie 'Z'
+// counts as dead). Returns err != nil only when liveness cannot be determined.
 func PIDStartTime(pid int) (string, bool, error) {
 	if pid <= 0 {
 		return "", false, nil
 	}
-	out, err := exec.Command("ps", "-o", "stat=,lstart=", "-p", strconv.Itoa(pid)).Output()
+	cmd := exec.Command("ps", "-o", "stat=,lstart=", "-p", strconv.Itoa(pid))
+	env := os.Environ()
+	filtered := make([]string, 0, len(env)+2)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LC_") || strings.HasPrefix(kv, "LANG=") || strings.HasPrefix(kv, "TZ=") {
+			continue
+		}
+		filtered = append(filtered, kv)
+	}
+	cmd.Env = append(filtered, "LC_ALL=C", "LANG=C", "TZ=UTC")
+	out, err := cmd.Output()
 	if err != nil {
 		if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
 			return "", false, nil

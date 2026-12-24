@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -8,7 +9,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resetDashboardStoreForTests } from "../store/use-dashboard-store";
+import {
+  resetDashboardStoreForTests,
+  useDashboardStore,
+} from "../store/use-dashboard-store";
 import {
   makeDetail,
   makeRound,
@@ -22,6 +26,7 @@ const apiMocks = vi.hoisted(() => ({
   clearDeadlock: vi.fn(),
   clearDeadlocks: vi.fn(),
   ensureTopicSummaries: vi.fn(),
+  fetchOrchestration: vi.fn(() => new Promise(() => {})),
   killChild: vi.fn(),
   stopRound: vi.fn(),
 }));
@@ -857,5 +862,51 @@ describe("@partition inspector interactions", () => {
         true,
       );
     });
+  });
+
+  it("renders inspector tabs in persisted custom order and reorders cleanly via moveInspectorTab", async () => {
+    const user = userEvent.setup();
+    const idleTopic = makeTopic("order-topic", "idle");
+    mocks.detail = makeDetail(idleTopic);
+
+    const { container } = render(
+      <Inspector
+        topics={[idleTopic]}
+        selectedTopic="order-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    const readOrder = () =>
+      [...container.querySelectorAll("[data-inspector-tab]")].map((el) =>
+        el.getAttribute("data-inspector-tab"),
+      );
+    expect(readOrder()).toEqual([
+      "live",
+      "flow",
+      "transcript",
+      "plan",
+      "branches",
+    ]);
+
+    act(() => {
+      useDashboardStore.getState().moveInspectorTab("flow", "live");
+    });
+    expect(readOrder()).toEqual([
+      "flow",
+      "live",
+      "transcript",
+      "plan",
+      "branches",
+    ]);
+
+    // Clicking a reordered tab still switches cleanly
+    await user.click(screen.getByRole("tab", { name: /Plan/ }));
+    expect(screen.getByRole("tab", { name: /Plan/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 });

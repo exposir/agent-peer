@@ -821,4 +821,32 @@ func TestLockOwnerReuseAndNarrowGCTopic(t *testing.T) {
 	if !coreDirExists(liveDir) {
 		t.Fatal("live-lock must not be deleted")
 	}
+
+	// 3) Cross-locale / cross-TZ invariance of PIDStartTime & no <topicDir>/lock.guard residue.
+	origLC, hadLC := os.LookupEnv("LC_ALL")
+	origTZ, hadTZ := os.LookupEnv("TZ")
+	defer func() {
+		if hadLC {
+			_ = os.Setenv("LC_ALL", origLC)
+		} else {
+			_ = os.Unsetenv("LC_ALL")
+		}
+		if hadTZ {
+			_ = os.Setenv("TZ", origTZ)
+		} else {
+			_ = os.Unsetenv("TZ")
+		}
+	}()
+	_ = os.Setenv("LC_ALL", "zh_CN.UTF-8")
+	_ = os.Setenv("TZ", "Asia/Shanghai")
+	s1, alive1, err1 := store.PIDStartTime(os.Getpid())
+	_ = os.Setenv("LC_ALL", "C")
+	_ = os.Setenv("TZ", "UTC")
+	s2, alive2, err2 := store.PIDStartTime(os.Getpid())
+	if err1 != nil || err2 != nil || !alive1 || !alive2 || s1 == "" || s1 != s2 {
+		t.Fatalf("PIDStartTime must be locale/TZ invariant: zh=%q utc=%q", s1, s2)
+	}
+	if coreFileExists(filepath.Join(e.topicDir("live-lock"), "lock.guard")) {
+		t.Fatal("guard file must not pollute topicDir")
+	}
 }

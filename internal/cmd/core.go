@@ -558,20 +558,28 @@ func (a *App) runAsk(opts AskOpts) int {
 	info := fmt.Sprintf("agent=%s\ncwd=%s\ntimeout=%d\nuses=%s\noutput_mode=%s\n", agent, cwd, timeoutSec, opts.Uses, adapter.OutputMode(agent))
 	_ = os.WriteFile(filepath.Join(lockDir, "info"), []byte(info), 0o644)
 
-	if opts.Uses != "" {
-		writeLockPhase(lockDir, "queue_resources", "")
-		if rc := coreAcquireResources(opts.Ctx, lm, a.Cfg, opts.Uses, topic, errW); rc != 0 {
-			return rc
-		}
-	}
-
 	turn := store.Turns(dir) + 1
-	raw := filepath.Join(dir, "raw", fmt.Sprintf("%03d-%s.log", turn, agent))
-	writeLockPhase(lockDir, "running", filepath.Base(raw))
 	goalHint := opts.GoalHint
 	if goalHint == "" && turn == 1 {
 		goalHint = msg
 	}
+	if opts.Uses != "" {
+		writeLockPhase(lockDir, "queue_resources", "")
+		_ = store.StateWrite(dir, "running", 0, goalHint, "")
+		if rc := coreAcquireResources(opts.Ctx, lm, a.Cfg, opts.Uses, topic, errW); rc != 0 {
+			if !coreFileExists(filepath.Join(dir, "meta")) {
+				_ = os.Remove(filepath.Join(dir, "state.json"))
+				_ = os.Remove(filepath.Join(dir, "raw"))
+			} else if rc == 143 {
+				_ = store.StateWrite(dir, "interrupted", 143, goalHint, "排队等待资源时被中断")
+			}
+			return rc
+		}
+	}
+
+	turn = store.Turns(dir) + 1
+	raw := filepath.Join(dir, "raw", fmt.Sprintf("%03d-%s.log", turn, agent))
+	writeLockPhase(lockDir, "running", filepath.Base(raw))
 	_ = os.Remove(filepath.Join(dir, "closed"))
 	_ = store.AppendTranscript(dir, store.PeerFrom()+" → "+agent, msg)
 	_ = store.StateWrite(dir, "running", 0, goalHint, "")

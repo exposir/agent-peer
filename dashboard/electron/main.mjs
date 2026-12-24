@@ -284,6 +284,7 @@ function createWindow(initialState) {
     void runSmokeCheck();
   });
   window.webContents.on("console-message", (details) => {
+    if (!IS_SMOKE) return;
     const severity = details.level;
     const text = details.message || "";
     if (severity === "error" || severity === 3) {

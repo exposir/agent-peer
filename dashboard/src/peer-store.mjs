@@ -405,12 +405,13 @@ export function createProcInspector(options = {}) {
     async inspectProcess(pid) {
       const numeric = integerOrNull(pid);
       if (!numeric) return null;
+      const psEnv = { ...process.env, LC_ALL: "C", LANG: "C", TZ: "UTC" };
       let stdout = "";
       try {
         const res = await execFileAsync(
           "ps",
           ["-o", "pid=,ppid=,pgid=,stat=,etime=,lstart=,command=", "-p", String(numeric)],
-          { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 5000 },
+          { encoding: "utf8", env: psEnv, maxBuffer: 4 * 1024 * 1024, timeout: 5000 },
         );
         stdout = res.stdout || "";
       } catch (error) {
@@ -432,7 +433,15 @@ export function createProcInspector(options = {}) {
         /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/,
       );
       if (!match) {
-        const fallback = line.match(
+        // Re-query without lstart so non-standard lstart formats can never leak date tokens into command.
+        const plain = (
+          await execText(
+            "ps",
+            ["-o", "pid=,ppid=,pgid=,stat=,etime=,command=", "-p", String(numeric)],
+            { env: psEnv },
+          )
+        ).trim();
+        const fallback = plain.match(
           /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/,
         );
         if (!fallback) return null;
@@ -1286,10 +1295,18 @@ export class PeerStore {
       } catch {
         children = [];
       }
+      const phaseElapsedSec =
+        phaseUpdatedMs !== null
+          ? Math.max(0, Math.floor((this.nowMs() - phaseUpdatedMs) / 1000))
+          : null;
       running = {
         pid: lockPid,
         alive: !processUnknown,
-        elapsedSec: process?.elapsedSec ?? lockAgeSec,
+        elapsedSec:
+          phaseElapsedSec !== null &&
+          (process?.elapsedSec == null || phaseElapsedSec <= process.elapsedSec + 2)
+            ? phaseElapsedSec
+            : (process?.elapsedSec ?? lockAgeSec),
         timeoutSec: numberOrNull(info.timeout),
         uses: String(info.uses || "")
           .split(/[,\s]+/)
@@ -2626,13 +2643,48 @@ export class PeerStore {
       throw new PeerStoreError(`raw file not found: ${file}`, 404, "FILE_NOT_FOUND");
     }
 
-    const buffer = await fs.readFile(filePath);
+    const MAX_RAW_PARSE_BYTES = 2 * 1024 * 1024;
+    let buffer;
+    let slicedHead = false;
+    if (stat.size > MAX_RAW_PARSE_BYTES) {
+      const fh = await fs.open(filePath, "r");
+      try {
+        const len = MAX_RAW_PARSE_BYTES;
+        const tmp = Buffer.allocUnsafe(len);
+        const { bytesRead } = await fh.read(tmp, 0, len, stat.size - len);
+        const rawSlice = tmp.subarray(0, bytesRead);
+        const firstNl = rawSlice.indexOf(0x0a);
+        buffer = firstNl >= 0 ? rawSlice.subarray(firstNl + 1) : rawSlice;
+        slicedHead = true;
+      } finally {
+        await fh.close();
+      }
+    } else {
+      buffer = await fs.readFile(filePath);
+    }
+
     const agent = detectAgent(file);
-    const parser = new IncrementalLogParser({ agent, file });
+    const parser = new IncrementalLogParser({
+      agent,
+      file,
+      offset: stat.size - buffer.length,
+    });
     const parsed = parser.push(buffer);
+    let flushedEvents = parsed.events;
+    if (parser.remainder.length > 0) {
+      const tailFlush = new IncrementalLogParser({
+        agent,
+        file,
+        offset: parsed.nextOffset,
+        seqStart: parser.nextSeq,
+      }).push(Buffer.concat([parser.remainder, Buffer.from("\n")]));
+      if (tailFlush.events.length > 0) {
+        flushedEvents = [...parsed.events, ...tailFlush.events];
+      }
+    }
     const mode = options.mode === "raw" ? "raw" : "parsed";
     const limit = Math.max(0, Math.min(5000, Number(options.limit ?? 400) || 0));
-    const allEvents = mode === "parsed" ? parsed.events : [];
+    const allEvents = mode === "parsed" ? flushedEvents : [];
     const events = limit === 0 ? [] : allEvents.slice(-limit);
 
     return {
@@ -2641,13 +2693,13 @@ export class PeerStore {
         file,
         offset: parsed.nextOffset,
         bytes: stat.size,
-        truncated: allEvents.length > events.length,
+        truncated: slicedHead || allEvents.length > events.length,
         events,
         rawTail: buffer.toString("utf8").slice(-RAW_TAIL_CHARS),
       },
       parser,
       buffer,
-      readOffset: buffer.length,
+      readOffset: stat.size,
       stat,
       path: filePath,
     };

@@ -487,22 +487,38 @@ export async function clearDeadlock(options = {}) {
       env: options.env,
       timeoutMs: options.timeoutMs ?? 15_000,
     });
-    if (gcRes.ok) {
-      const stillThere = await fs
-        .lstat(lockDir)
-        .then(() => true)
-        .catch(() => false);
-      if (!stillThere) {
-        return {
-          ok: true,
-          topic,
-          cleared: true,
-          markerRemoved: true,
-          reapedByEngine: true,
-          message: `已回收 ${topic} 残留锁及孤儿会话进程`,
-        };
-      }
+    const postStat = await fs.lstat(lockDir).catch(() => null);
+    if (gcRes.ok && !postStat) {
+      return {
+        ok: true,
+        topic,
+        cleared: true,
+        markerRemoved: true,
+        reapedByEngine: true,
+        message: `已回收 ${topic} 残留锁及孤儿会话进程`,
+      };
     }
+    if (!postStat) {
+      throw new OpsError(
+        "lock directory disappeared during engine reclaim",
+        409,
+        "LOCK_CHANGED",
+      );
+    }
+    if (
+      postStat.ino !== lockStat.ino ||
+      postStat.dev !== lockStat.dev ||
+      /拒绝清理|已被新进程/.test(String(gcRes.output || ""))
+    ) {
+      throw new OpsError(
+        `lock for ${topic} became active or changed during reclaim`,
+        409,
+        "ACTIVE_PEER_PROCESS",
+      );
+    }
+    store.invalidate?.(topic);
+    const afterGc = await store.getTopic(topic);
+    assertDeadlockedTopic(afterGc, topic);
   }
 
   const quarantineDir = path.join(

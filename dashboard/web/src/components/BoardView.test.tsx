@@ -302,6 +302,7 @@ describe("@partition board interactions", () => {
     expect(onSelectChild).toHaveBeenCalledWith(
       "discuss-20261224-113740",
       "discuss-20261224-113740.b1-brew",
+      ["discuss-20261224-113740", "discuss-20261224-113740.b1-brew"],
     );
     expect(onSelect).not.toHaveBeenCalled();
 
@@ -367,5 +368,35 @@ describe("@partition board interactions", () => {
     );
     const card = container.querySelector('[data-topic-card="queued-deploy"]') as HTMLElement;
     expect(within(card).getByText("等资源 deploy")).toBeVisible();
+  });
+
+  it("passes full 3-level ancestor path [root, b1, b1.c1] when clicking a deep grandchild row", async () => {
+    const user = userEvent.setup();
+    const onSelectChild = vi.fn();
+    const root = makeTopic("root", "idle", { branches: ["root.b1"] });
+    const mid = makeTopic("root.b1", "idle", {
+      parent: "root",
+      branches: ["root.b1.c1"],
+    });
+    const leaf = makeTopic("root.b1.c1", "running", {
+      parent: "root.b1",
+      displayTitle: "三层孙分支",
+    });
+    const { container } = render(
+      <BoardView
+        topics={[root, mid, leaf]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+        onSelectChild={onSelectChild}
+      />,
+    );
+    await user.click(
+      container.querySelector('[data-child-row="root.b1.c1"]') as HTMLElement,
+    );
+    expect(onSelectChild).toHaveBeenCalledWith("root", "root.b1.c1", [
+      "root",
+      "root.b1",
+      "root.b1.c1",
+    ]);
   });
 });

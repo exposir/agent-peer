@@ -17,6 +17,8 @@ export interface TopicFamilyRollup {
   rootName: string;
   effectiveStatus: TopicStatus;
   descendants: TopicSummary[];
+  /** Full ancestor-to-descendant route path from rootName to each descendant (e.g. [root, b1, b1.c1]) */
+  paths: Record<string, string[]>;
   counts: TopicFamilyCounts;
   usage: UsageStats | null;
   latestUpdatedAt: string | null;
@@ -66,8 +68,15 @@ function breakCycles(parentOf: Map<string, string>, names: string[]) {
 function compareDescendants(left: TopicSummary, right: TopicSummary): number {
   const byStatus = STATUS_PRIORITY[left.status] - STATUS_PRIORITY[right.status];
   if (byStatus !== 0) return byStatus;
-  const byTime = timestampMs(right.updatedAt) - timestampMs(left.updatedAt);
-  if (byTime !== 0) return byTime;
+  const leftMs = timestampMs(left.updatedAt);
+  const rightMs = timestampMs(right.updatedAt);
+  const leftValid = Number.isFinite(leftMs);
+  const rightValid = Number.isFinite(rightMs);
+  if (leftValid && rightValid) {
+    if (rightMs !== leftMs) return rightMs - leftMs;
+  } else if (leftValid !== rightValid) {
+    return rightValid ? 1 : -1;
+  }
   return left.name.localeCompare(right.name);
 }
 
@@ -172,24 +181,36 @@ export function buildTopicHierarchy(topics: TopicSummary[]): TopicHierarchyIndex
 
   const collectDescendants = (
     name: string,
-    rootName: string,
+    trail: string[],
+    assignRoot: string | null,
     out: TopicSummary[],
+    paths: Record<string, string[]>,
     visited: Set<string>,
   ) => {
     const direct = childrenOf.get(name) || [];
     for (const child of direct) {
       if (visited.has(child.name)) continue;
       visited.add(child.name);
-      rootOf.set(child.name, rootName);
+      if (assignRoot) rootOf.set(child.name, assignRoot);
+      const childPath = [...trail, child.name];
+      paths[child.name] = childPath;
       out.push(child);
-      collectDescendants(child.name, rootName, out, visited);
+      collectDescendants(child.name, childPath, assignRoot, out, paths, visited);
     }
   };
 
-  for (const root of roots) {
-    rootOf.set(root.name, root.name);
+  const buildRollupFor = (node: TopicSummary, assignRoot: boolean) => {
+    if (assignRoot) rootOf.set(node.name, node.name);
     const descendants: TopicSummary[] = [];
-    collectDescendants(root.name, root.name, descendants, new Set([root.name]));
+    const paths: Record<string, string[]> = {};
+    collectDescendants(
+      node.name,
+      [node.name],
+      assignRoot ? node.name : null,
+      descendants,
+      paths,
+      new Set([node.name]),
+    );
     descendants.sort(compareDescendants);
 
     const counts: TopicFamilyCounts = {
@@ -225,8 +246,8 @@ export function buildTopicHierarchy(topics: TopicSummary[]): TopicHierarchyIndex
       }
     }
 
-    const members = [root, ...descendants];
-    let latestUpdatedAt = root.updatedAt || null;
+    const members = [node, ...descendants];
+    let latestUpdatedAt = node.updatedAt || null;
     let latestMs = timestampMs(latestUpdatedAt);
     let maxRunningElapsedSec: number | null = null;
     let totalRunningProcs = 0;
@@ -250,17 +271,29 @@ export function buildTopicHierarchy(topics: TopicSummary[]): TopicHierarchyIndex
       }
     }
 
-    const effectiveStatus = computeEffectiveStatus(root, descendants, counts);
-    rollups.set(root.name, {
-      rootName: root.name,
+    const effectiveStatus = computeEffectiveStatus(node, descendants, counts);
+    rollups.set(node.name, {
+      rootName: node.name,
       effectiveStatus,
       descendants,
+      paths,
       counts,
       usage: aggregateFamilyUsage(members),
       latestUpdatedAt,
       maxRunningElapsedSec,
       totalRunningProcs,
     });
+  };
+
+  for (const root of roots) {
+    buildRollupFor(root, true);
+  }
+  // Also compute subtree rollups for intermediate branches that have children
+  // so pinned sub-branches retain subtree status, usage, and descendant search matching.
+  for (const topic of byName.values()) {
+    if (!rollups.has(topic.name) && childrenOf.has(topic.name)) {
+      buildRollupFor(topic, false);
+    }
   }
 
   return {
@@ -271,6 +304,14 @@ export function buildTopicHierarchy(topics: TopicSummary[]): TopicHierarchyIndex
     rootOf,
     rollups,
   };
+}
+
+export function hasPeerCollaboration(
+  topic: TopicSummary,
+  rollup?: TopicFamilyRollup,
+): boolean {
+  if (rollup && rollup.counts.total > 0) return true;
+  return Boolean(topic.branches && topic.branches.length > 0);
 }
 
 export function isFamilyAttention(rollup: TopicFamilyRollup | undefined, fallback: TopicStatus): boolean {

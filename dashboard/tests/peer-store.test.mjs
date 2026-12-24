@@ -2055,6 +2055,7 @@ test("claude stream-json parser maps init/thinking/tool_use/tool_result/text/res
     JSON.stringify({ type: "system", subtype: "hook_started", hook_name: "SessionStart:startup" }),
     JSON.stringify({ type: "system", subtype: "init", model: "group/deepseek1214[1m]", session_id: "sid-1" }),
     '[claude-code:unrecognized_model] {"model":"group/deepseek1214[1m]"}',
+    JSON.stringify({ type: "system", subtype: "thinking_tokens", tokens: 42 }),
     JSON.stringify({
       type: "assistant",
       message: {
@@ -2087,11 +2088,11 @@ test("claude stream-json parser maps init/thinking/tool_use/tool_result/text/res
   const events = parseLogText(sample, { agent: "claude" });
   assert.deepEqual(
     events.map((e) => e.kind),
-    ["session", "raw", "thinking", "tool_use", "tool_result", "text", "usage"],
+    ["session", "thinking", "tool_use", "tool_result", "text", "usage"],
   );
-  assert.equal(events[3].title, "Bash");
-  assert.equal(events[5].detail, "PONG");
-  assert.ok(events[6].detail.includes("cost=$0.1234"));
+  assert.equal(events[2].title, "Bash");
+  assert.equal(events[4].detail, "PONG");
+  assert.ok(events[5].detail.includes("cost=$0.1234"));
 });
 
 test("stalled and deadlock detection avoid false positives for queued/buffered/current-round/ps-unknown and catch PID reuse", async (t) => {
@@ -2199,4 +2200,14 @@ test("stalled and deadlock detection avoid false positives for queued/buffered/c
 
   assert.equal(isPeerScriptCommand("bash /tmp/peer-shim.sh say claude"), true);
   assert.equal(isPeerScriptCommand("env PEER_HOME=/tmp /usr/local/bin/peer-bin say claude"), true);
+
+  // 6) openRawView flushes an unterminated trailing line without trailing newline
+  const partialLog = path.join(anchorDir, "raw", "002-claude.log");
+  await write(
+    partialLog,
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "FINAL_NO_NL" }] } }),
+  );
+  const rawPayload = await store.getRaw("anchor-topic", "002-claude.log");
+  assert.equal(rawPayload.events.length, 1);
+  assert.equal(rawPayload.events[0].detail, "FINAL_NO_NL");
 });

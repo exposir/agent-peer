@@ -8,6 +8,7 @@ import {
   ListTree,
   LockKeyhole,
   Moon,
+  Network,
   PanelRightClose,
   PanelRightOpen,
   Search,
@@ -19,7 +20,11 @@ import {
 import { useMemo, type RefObject } from "react";
 
 import { countActiveAlerts, filterTopics } from "../lib/filters";
-import { buildTopicHierarchy, matchRootFamily } from "../lib/hierarchy";
+import {
+  buildTopicHierarchy,
+  hasPeerCollaboration,
+  matchRootFamily,
+} from "../lib/hierarchy";
 import { formatModelRoute } from "../lib/format";
 import { cn } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
@@ -59,6 +64,15 @@ export function TopBar({
   const topics = overview?.topics || [];
   const hierarchy = useMemo(() => buildTopicHierarchy(topics), [topics]);
   const rootCount = hierarchy.roots.length;
+  const orchestratedRoots = useMemo(
+    () =>
+      hierarchy.roots.filter((root) =>
+        hasPeerCollaboration(root, hierarchy.rollups.get(root.name)),
+      ),
+    [hierarchy],
+  );
+  const orchestratedCount = orchestratedRoots.length;
+  const soloRootCount = Math.max(0, rootCount - orchestratedCount);
   const childCount = Math.max(0, topics.length - rootCount);
   const alerts = countActiveAlerts(topics);
   const filtersActive =
@@ -67,6 +81,14 @@ export function TopBar({
     filters.repo !== "all" ||
     filters.attentionOnly;
   const scopedTotals = useMemo(() => {
+    if (boardScope === "orchestrated") {
+      const matched = orchestratedRoots.filter(
+        (root) =>
+          matchRootFamily(root, hierarchy.rollups.get(root.name), filters)
+            .matched,
+      ).length;
+      return { visible: matched, total: orchestratedCount };
+    }
     if (view === "board" && boardScope === "roots") {
       const matched = hierarchy.roots.filter(
         (root) =>
@@ -79,7 +101,16 @@ export function TopBar({
       visible: filterTopics(topics, filters).length,
       total: topics.length,
     };
-  }, [boardScope, filters, hierarchy, rootCount, topics, view]);
+  }, [
+    boardScope,
+    filters,
+    hierarchy,
+    orchestratedCount,
+    orchestratedRoots,
+    rootCount,
+    topics,
+    view,
+  ]);
   const locks = overview?.locks || [];
   const lockStates = REQUIRED_LOCKS.map((resource) => ({
     resource,
@@ -230,27 +261,47 @@ export function TopBar({
             ))}
           </Select>
 
-          {view === "board" && (
-            <div
-              className="segmented-control scope-control"
-              role="group"
-              aria-label="看板层级切换"
-              data-topbar-item="board-scope"
+          <div
+            className="segmented-control scope-control"
+            role="group"
+            aria-label="看板层级切换"
+            data-topbar-item="board-scope"
+          >
+            <button
+              type="button"
+              className={cn(
+                "segmented-item",
+                boardScope === "orchestrated" && "is-active",
+              )}
+              data-board-scope="orchestrated"
+              aria-pressed={boardScope === "orchestrated"}
+              title={`仅显示含子 Peer 的多路主任务（${orchestratedCount} 个，隐藏 ${soloRootCount} 个无子 Peer 的单体主话题）`}
+              onClick={() => setBoardScope("orchestrated")}
             >
-              <button
-                type="button"
-                className={cn(
-                  "segmented-item",
-                  boardScope === "roots" && "is-active",
-                )}
-                data-board-scope="roots"
-                aria-pressed={boardScope === "roots"}
-                title={`按主任务聚合（${rootCount} 个主任务，${childCount} 个子 Agent 内嵌在卡片内）`}
-                onClick={() => setBoardScope("roots")}
-              >
-                <Layers className="h-3 w-3" />
-                <span>主任务</span>
-              </button>
+              <Network className="h-3 w-3" />
+              <span>含子Peer</span>
+            </button>
+            <button
+              type="button"
+              className={cn(
+                "segmented-item",
+                (view === "tree"
+                  ? boardScope !== "orchestrated"
+                  : boardScope === "roots") && "is-active",
+              )}
+              data-board-scope="roots"
+              aria-pressed={
+                view === "tree"
+                  ? boardScope !== "orchestrated"
+                  : boardScope === "roots"
+              }
+              title={`按主任务聚合（${rootCount} 个主任务，${childCount} 个子 Agent 内嵌在卡片内）`}
+              onClick={() => setBoardScope("roots")}
+            >
+              <Layers className="h-3 w-3" />
+              <span>主任务</span>
+            </button>
+            {view === "board" && (
               <button
                 type="button"
                 className={cn(
@@ -265,8 +316,8 @@ export function TopBar({
                 <GitBranch className="h-3 w-3" />
                 <span>全部</span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           {filtersActive && (
             <button

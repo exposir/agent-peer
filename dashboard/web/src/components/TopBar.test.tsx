@@ -69,9 +69,10 @@ describe("@partition topbar filters and telemetry", () => {
     expect(screen.queryByText(/→/)).not.toBeInTheDocument();
   });
 
-  it("toggles between grouped 主任务 scope and flat 全部 scope in Board view and hides scope toggle in Tree view", async () => {
+  it("toggles between 含子Peer, 主任务, and 全部 scopes in Board view and keeps 含子Peer in Tree view", async () => {
     const user = userEvent.setup();
     const familyOverview = makeOverview([
+      makeTopic("solo-root", "idle"),
       makeTopic("root-a", "idle", { branches: ["root-a.b1"] }),
       makeTopic("root-a.b1", "running", { parent: "root-a" }),
     ]);
@@ -87,16 +88,24 @@ describe("@partition topbar filters and telemetry", () => {
       />,
     );
 
+    const orchestratedBtn = screen.getByRole("button", { name: "含子Peer" });
     const rootsBtn = screen.getByRole("button", { name: "主任务" });
     const allBtn = screen.getByRole("button", { name: "全部" });
+    expect(orchestratedBtn).toHaveAttribute("aria-pressed", "false");
     expect(rootsBtn).toHaveAttribute("aria-pressed", "true");
     expect(allBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(orchestratedBtn);
+    expect(useDashboardStore.getState().boardScope).toBe("orchestrated");
+    expect(orchestratedBtn).toHaveAttribute("aria-pressed", "true");
 
     await user.click(allBtn);
     expect(useDashboardStore.getState().boardScope).toBe("all");
     expect(allBtn).toHaveAttribute("aria-pressed", "true");
 
     await user.click(screen.getByRole("button", { name: "Tree" }));
-    expect(screen.queryByRole("button", { name: "主任务" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "含子Peer" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "主任务" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "全部" })).not.toBeInTheDocument();
   });
 });

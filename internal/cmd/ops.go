@@ -1338,52 +1338,66 @@ func (a *App) cmdGCTopicLock(topic string, yes bool) int {
 		a.outf("残留锁（无）：%s", lockDir)
 		return 0
 	}
-	if pid, alive := store.LockOwnerAlive(lockDir); alive {
-		if pid > 0 {
-			a.errf("peer: 话题 %s 的锁仍被活跃进程 %d 持有，拒绝清理", topic, pid)
-		} else {
-			a.errf("peer: 话题 %s 的锁刚创建（60 秒宽限期内），拒绝清理", topic)
+	rc := 0
+	store.WithLockGuard(lockDir, func() bool {
+		if !opsIsDir(lockDir) {
+			a.outf("残留锁（无）：%s", lockDir)
+			return true
 		}
-		return 1
-	}
-	pidPath := filepath.Join(lockDir, "pid")
-	pid := ""
-	if opsIsFile(pidPath) {
-		if b, err := os.ReadFile(pidPath); err == nil {
-			pid = opsFirstLineReadR(string(b))
+		if pid, alive := store.LockOwnerAlive(lockDir); alive {
+			if pid > 0 {
+				a.errf("peer: 话题 %s 的锁仍被活跃进程 %d 持有，拒绝清理", topic, pid)
+			} else {
+				a.errf("peer: 话题 %s 的锁刚创建（60 秒宽限期内），拒绝清理", topic)
+			}
+			rc = 1
+			return false
 		}
-	}
-	pidShow := pid
-	if pidShow == "" {
-		pidShow = "?"
-	}
-	mark := "可删"
-	if yes {
-		mark = "已删"
-	}
-	a.outf("残留锁（%s）：%s（进程 %s 已退出或非原持锁进程）", mark, lockDir, pidShow)
-	if !yes {
-		return 0
-	}
-	roundPath := filepath.Join(lockDir, "round")
-	if opsIsFile(roundPath) {
-		proc.ReapStale(lockDir, a.Cfg.RoundsDir(), a.Stderr)
-	}
-	curPid := ""
-	if opsIsFile(pidPath) {
-		if b, err := os.ReadFile(pidPath); err == nil {
-			curPid = opsFirstLineReadR(string(b))
+		pidPath := filepath.Join(lockDir, "pid")
+		roundPath := filepath.Join(lockDir, "round")
+		pid := ""
+		if opsIsFile(pidPath) {
+			if b, err := os.ReadFile(pidPath); err == nil {
+				pid = opsFirstLineReadR(string(b))
+			}
 		}
-	}
-	if curPid != pid {
-		a.errf("peer: 清理期间锁已被新进程 %s 接管，已放弃删除", curPid)
-		return 1
-	}
-	if err := os.RemoveAll(lockDir); err != nil {
-		a.errf("peer: 删除残留锁失败：%v", err)
-		return 1
-	}
-	return 0
+		roundSnap, _ := os.ReadFile(roundPath)
+		pidShow := pid
+		if pidShow == "" {
+			pidShow = "?"
+		}
+		mark := "可删"
+		if yes {
+			mark = "已删"
+		}
+		a.outf("残留锁（%s）：%s（进程 %s 已退出或非原持锁进程）", mark, lockDir, pidShow)
+		if !yes {
+			return true
+		}
+		// Verify pid and round snapshot are unchanged inside exclusive flock BEFORE ReapStale.
+		curPid := ""
+		if opsIsFile(pidPath) {
+			if b, err := os.ReadFile(pidPath); err == nil {
+				curPid = opsFirstLineReadR(string(b))
+			}
+		}
+		curRound, _ := os.ReadFile(roundPath)
+		if curPid != pid || string(curRound) != string(roundSnap) {
+			a.errf("peer: 清理期间锁已被新进程 %s 接管，已放弃删除", curPid)
+			rc = 1
+			return false
+		}
+		if len(roundSnap) > 0 {
+			proc.ReapStale(lockDir, a.Cfg.RoundsDir(), a.Stderr)
+		}
+		if err := os.RemoveAll(lockDir); err != nil {
+			a.errf("peer: 删除残留锁失败：%v", err)
+			rc = 1
+			return false
+		}
+		return true
+	})
+	return rc
 }
 
 func (a *App) cmdGC(args []string) int {
@@ -1486,25 +1500,35 @@ func (a *App) cmdGC(args []string) int {
 		if !yes {
 			continue
 		}
-		if e.topicLock {
-			d := strings.TrimSuffix(l, string(filepath.Separator)+"lock")
-			t := filepath.Base(d)
-			if !opsIsFile(filepath.Join(d, "meta")) && !opsHasRecent(d, cutoff) {
-				staleLocked[t] = true
+		store.WithLockGuard(l, func() bool {
+			if !opsIsDir(l) {
+				return false
 			}
-		}
-		if opsIsFile(roundPath) {
-			proc.ReapStale(l, a.Cfg.RoundsDir(), a.Stderr)
-		}
-		tmp := ""
-		if opsIsFile(pidPath) {
-			if b, err := os.ReadFile(pidPath); err == nil {
-				tmp = opsFirstLineReadR(string(b))
+			if _, alive := store.LockOwnerAlive(l); alive {
+				return false
 			}
-		}
-		if tmp == pid {
+			curPid := ""
+			if opsIsFile(pidPath) {
+				if b, err := os.ReadFile(pidPath); err == nil {
+					curPid = opsFirstLineReadR(string(b))
+				}
+			}
+			if curPid != pid {
+				return false
+			}
+			if e.topicLock {
+				d := strings.TrimSuffix(l, string(filepath.Separator)+"lock")
+				t := filepath.Base(d)
+				if !opsIsFile(filepath.Join(d, "meta")) && !opsHasRecent(d, cutoff) {
+					staleLocked[t] = true
+				}
+			}
+			if opsIsFile(roundPath) {
+				proc.ReapStale(l, a.Cfg.RoundsDir(), a.Stderr)
+			}
 			_ = os.RemoveAll(l)
-		}
+			return true
+		})
 	}
 
 	// 1b. Orphan round markers

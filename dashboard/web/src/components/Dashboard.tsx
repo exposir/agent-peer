@@ -28,10 +28,13 @@ import { BoardView } from "./BoardView";
 import { InspectorDock } from "./InspectorDock";
 import { ToastViewport } from "./ToastViewport";
 import { TopBar } from "./TopBar";
-import { TreeView } from "./TreeView";
 
 const GcDialog = lazy(() =>
   import("./GcDialog").then((module) => ({ default: module.GcDialog })),
+);
+
+const TreeView = lazy(() =>
+  import("./TreeView").then((module) => ({ default: module.TreeView })),
 );
 
 function syncBrowserUrl(stack: string[], mode: "push" | "replace") {
@@ -111,7 +114,12 @@ export function Dashboard() {
 
   const visibleTopicNames = useMemo(() => {
     if (view === "tree") {
-      return flattenTreeNames(filterTopicTree(buildTopicTree(topics), filters));
+      const roots = buildTopicTree(topics);
+      const scoped =
+        boardScope === "orchestrated"
+          ? roots.filter((node) => node.children.length > 0)
+          : roots;
+      return flattenTreeNames(filterTopicTree(scoped, filters));
     }
     const cols = boardColumns || [];
     const seen = new Set<string>();
@@ -124,7 +132,7 @@ export function Dashboard() {
       }
     }
     return out;
-  }, [boardColumns, filters, topics, view]);
+  }, [boardColumns, boardScope, filters, topics, view]);
 
   const currentRootTopic = topicStack[0] ?? null;
   const currentListIndex = currentRootTopic
@@ -150,12 +158,16 @@ export function Dashboard() {
   );
 
   const selectChildTopic = useCallback(
-    (rootName: string, childName: string) => {
+    (rootName: string, childName: string, fullPath?: string[]) => {
+      const targetPath =
+        Array.isArray(fullPath) && fullPath.length >= 2
+          ? fullPath
+          : [rootName, childName];
       const currentStack = useDashboardStore.getState().topicStack;
-      if (currentStack[0] === rootName) {
+      if (targetPath.length === 2 && currentStack[0] === rootName) {
         pushTopic(childName, 0);
       } else {
-        setTopicStack([rootName, childName]);
+        setTopicStack(targetPath);
       }
       const nextStack = useDashboardStore.getState().topicStack;
       syncBrowserUrl(nextStack, "push");
@@ -277,7 +289,7 @@ export function Dashboard() {
     if (!overview || topics.length === 0) return;
     const byName = new Map(topics.map((topic) => [topic.name, topic]));
     const visibleChildren: string[] = [];
-    if (boardColumns && boardScope === "roots") {
+    if (boardColumns && boardScope !== "all") {
       const rollups = boardColumns[0]?.rollups;
       if (rollups) {
         for (const rootName of visibleTopicNames.slice(0, 8)) {
@@ -482,7 +494,9 @@ export function Dashboard() {
                 onRefresh={() => void refresh()}
               />
             ) : (
-              <TreeView topics={topics} onSelect={selectTopic} />
+              <Suspense fallback={null}>
+                <TreeView topics={topics} onSelect={selectTopic} />
+              </Suspense>
             )}
 
             {inspectorOpen && visibleTopicNames.length > 1 ? (

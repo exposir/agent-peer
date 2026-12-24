@@ -320,7 +320,11 @@ function parseClaude(payload) {
         ),
       ];
     }
-    if (subtype === "hook_started" || subtype === "hook_response") {
+    if (
+      subtype === "hook_started" ||
+      subtype === "hook_response" ||
+      subtype === "thinking_tokens"
+    ) {
       return [];
     }
     return [event("status", subtype || "system", stringify(payload))];
@@ -407,6 +411,12 @@ function parseNdjsonPayload(agent, payload) {
 }
 
 function parseLine(line, agent) {
+  if (
+    agent === "claude" &&
+    line.startsWith("[claude-code:unrecognized_model]")
+  ) {
+    return [];
+  }
   if (agent === "qoder" || !NDJSON_AGENTS.has(agent)) {
     if (agent === "qoder") {
       if (ERROR_LINE_RE.test(line)) return [event("error", "qoder error", line)];

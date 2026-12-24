@@ -84,7 +84,7 @@ function SortableColumn({
   selectedTopic: string | null;
   activeDragType: "column" | "topic" | null;
   onSelect: (name: string) => void;
-  onSelectChild?: (rootName: string, childName: string) => void;
+  onSelectChild?: (rootName: string, childName: string, fullPath?: string[]) => void;
   onRequestClose: (topic: TopicSummary) => void;
   onRequestClearDeadlocks: (topics: TopicSummary[]) => void;
 }) {
@@ -114,7 +114,7 @@ function SortableColumn({
   });
   const virtual = useVirtualWindow({
     count: topics.length,
-    estimateHeight: 128,
+    estimateHeight: 156,
     overscan: 5,
     threshold: 28,
     enabled: !collapsed && column.id !== "pinned",
@@ -325,7 +325,7 @@ export function BoardView({
   topics: TopicSummary[];
   latestEvents: LatestEventMap;
   onSelect: (name: string) => void;
-  onSelectChild?: (rootName: string, childName: string) => void;
+  onSelectChild?: (rootName: string, childName: string, fullPath?: string[]) => void;
   onRefresh?: () => void;
 }) {
   const filters = useDashboardStore((state) => state.filters);

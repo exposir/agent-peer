@@ -12,6 +12,11 @@ import {
   type ReadonlyColumnId,
 } from "../lib/board";
 import { EMPTY_FILTERS, type DashboardFilters } from "../lib/filters";
+import {
+  DEFAULT_INSPECTOR_TAB_ORDER,
+  orderInspectorTabs,
+  type InspectorTab,
+} from "../lib/inspector";
 
 export type ThemeMode = "dark" | "light";
 export type DashboardView = "board" | "tree";
@@ -134,6 +139,7 @@ export interface DashboardPreferences {
   boardScope: BoardScope;
   filters: DashboardFilters;
   columnOrder: ColumnOrder;
+  inspectorTabOrder: InspectorTab[];
   collapsedColumns: Record<BoardColumnId, boolean>;
   pinnedTopicNames: string[];
   manualOrders: ManualOrders;
@@ -151,6 +157,8 @@ export interface DashboardNavigationState {
   navHistory: string[][];
   navIndex: number;
   navTransition: NavTransition;
+  familyExpandOverrides: Record<string, boolean>;
+  familyShowAll: Record<string, boolean>;
 }
 
 interface DashboardActions {
@@ -179,12 +187,16 @@ interface DashboardActions {
   setInspectorOpen: (open: boolean) => void;
   setColumnOrder: (order: ColumnOrder) => void;
   moveColumn: (active: BoardColumnId, over: BoardColumnId) => void;
+  setInspectorTabOrder: (order: InspectorTab[]) => void;
+  moveInspectorTab: (active: InspectorTab, over: InspectorTab) => void;
   toggleColumnCollapsed: (column: BoardColumnId) => void;
   pinTopic: (name: string) => void;
   unpinTopic: (name: string) => void;
   togglePinnedTopic: (name: string) => void;
   setPinnedOrder: (names: string[]) => void;
   setManualOrder: (column: ReadonlyColumnId, names: string[]) => void;
+  setFamilyExpanded: (topicName: string, expanded: boolean) => void;
+  setFamilyShowAll: (topicName: string, showAll: boolean) => void;
 }
 
 export type DashboardStore = DashboardPreferences &
@@ -197,6 +209,7 @@ const initialPreferences: DashboardPreferences = {
   boardScope: "roots",
   filters: { ...EMPTY_FILTERS },
   columnOrder: [...DEFAULT_COLUMN_ORDER],
+  inspectorTabOrder: [...DEFAULT_INSPECTOR_TAB_ORDER],
   collapsedColumns: { ...COLLAPSED_DEFAULT },
   pinnedTopicNames: [],
   manualOrders: {},
@@ -209,6 +222,8 @@ const initialNavigation: DashboardNavigationState = {
   navHistory: [],
   navIndex: -1,
   navTransition: { seq: 0, kind: "reset" },
+  familyExpandOverrides: {},
+  familyShowAll: {},
 };
 
 export const useDashboardStore = create<DashboardStore>()(
@@ -350,6 +365,15 @@ export const useDashboardStore = create<DashboardStore>()(
         if (from < 0 || to < 0 || from === to) return;
         set({ columnOrder: moveItem(current, from, to) });
       },
+      setInspectorTabOrder: (order) =>
+        set({ inspectorTabOrder: orderInspectorTabs(order) }),
+      moveInspectorTab: (active, over) => {
+        const current = orderInspectorTabs(get().inspectorTabOrder);
+        const from = current.indexOf(active);
+        const to = current.indexOf(over);
+        if (from < 0 || to < 0 || from === to) return;
+        set({ inspectorTabOrder: moveItem(current, from, to) });
+      },
       toggleColumnCollapsed: (column) =>
         set({
           collapsedColumns: {
@@ -405,6 +429,20 @@ export const useDashboardStore = create<DashboardStore>()(
             [column]: [...new Set(names)],
           },
         }),
+      setFamilyExpanded: (topicName, expanded) =>
+        set((state) => ({
+          familyExpandOverrides: {
+            ...state.familyExpandOverrides,
+            [topicName]: expanded,
+          },
+        })),
+      setFamilyShowAll: (topicName, showAll) =>
+        set((state) => ({
+          familyShowAll: {
+            ...state.familyShowAll,
+            [topicName]: showAll,
+          },
+        })),
     }),
     {
       name: DASHBOARD_STORE_KEY,
@@ -416,6 +454,7 @@ export const useDashboardStore = create<DashboardStore>()(
         boardScope: state.boardScope,
         filters: { ...EMPTY_FILTERS },
         columnOrder: state.columnOrder,
+        inspectorTabOrder: state.inspectorTabOrder,
         collapsedColumns: state.collapsedColumns,
         pinnedTopicNames: state.pinnedTopicNames,
         manualOrders: state.manualOrders,
@@ -425,7 +464,10 @@ export const useDashboardStore = create<DashboardStore>()(
       merge: (persisted, current) => {
         const value = persisted as Partial<DashboardPreferences>;
         const view: DashboardView = value.view === "tree" ? "tree" : "board";
-        const boardScope: BoardScope = value.boardScope === "all" ? "all" : "roots";
+        const boardScope: BoardScope =
+          value.boardScope === "all" || value.boardScope === "orchestrated"
+            ? value.boardScope
+            : "roots";
         return {
           ...current,
           ...value,
@@ -436,6 +478,9 @@ export const useDashboardStore = create<DashboardStore>()(
           ...initialNavigation,
           inspectorOpen: value.inspectorOpen ?? true,
           columnOrder: orderColumns(value.columnOrder || DEFAULT_COLUMN_ORDER),
+          inspectorTabOrder: orderInspectorTabs(
+            value.inspectorTabOrder || DEFAULT_INSPECTOR_TAB_ORDER,
+          ),
           collapsedColumns: {
             ...COLLAPSED_DEFAULT,
             ...(value.collapsedColumns || {}),

@@ -468,6 +468,8 @@ func ExecWithTimeout(ctx context.Context, name string, args []string, opts ExecO
 	var waitErr error
 	signaledOnce := false
 	canceled := false
+	sigC := (<-chan os.Signal)(sigCh)
+	ctxDone := ctx.Done()
 
 loop:
 	for {
@@ -487,7 +489,8 @@ loop:
 				case <-stopEscalation:
 				}
 			}()
-		case <-sigCh:
+		case <-sigC:
+			sigC = nil
 			if !signaledOnce {
 				signaledOnce = true
 				res.Signaled = true
@@ -498,7 +501,8 @@ loop:
 				cancelWatcher()
 			}
 			_ = killRound(sid, tok, opts.RoundsDir, true)
-		case <-ctx.Done():
+		case <-ctxDone:
+			ctxDone = nil
 			if !canceled {
 				canceled = true
 				if timer != nil {

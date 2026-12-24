@@ -7,11 +7,12 @@ import {
 import {
   buildTopicHierarchy,
   hasActiveTopicFilters,
+  hasPeerCollaboration,
   matchRootFamily,
   type TopicFamilyRollup,
 } from "./hierarchy";
 
-export type BoardScope = "roots" | "all";
+export type BoardScope = "orchestrated" | "roots" | "all";
 
 export const BOARD_COLUMNS = [
   {
@@ -172,7 +173,8 @@ export function buildBoardColumns(
     failed: [],
   };
 
-  if (scope === "roots") {
+  if (scope === "roots" || scope === "orchestrated") {
+    const onlyOrchestrated = scope === "orchestrated";
     const hierarchy = buildTopicHierarchy(topics);
     const filtersActive = hasActiveTopicFilters(filters);
     const matchedDescendants = new Map<string, Set<string>>();
@@ -182,6 +184,9 @@ export function buildBoardColumns(
       const topic = hierarchy.byName.get(name);
       if (!topic) continue;
       const rollup = hierarchy.rollups.get(name);
+      const inFamily =
+        hasPeerCollaboration(topic, rollup) || hierarchy.parentOf.has(name);
+      if (onlyOrchestrated && !inFamily) continue;
       if (rollup) {
         const match = matchRootFamily(topic, rollup, filters);
         if (!match.matched) continue;
@@ -197,6 +202,7 @@ export function buildBoardColumns(
     for (const root of hierarchy.roots) {
       if (pinnedSet.has(root.name)) continue;
       const rollup = hierarchy.rollups.get(root.name);
+      if (onlyOrchestrated && !hasPeerCollaboration(root, rollup)) continue;
       const match = matchRootFamily(root, rollup, filters);
       if (!match.matched) continue;
       if (filtersActive && match.matchedDescendantNames.size > 0) {

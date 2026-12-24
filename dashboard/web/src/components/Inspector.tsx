@@ -1,5 +1,21 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  horizontalListSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
   AlertCircle,
   ArrowUpRight,
   Bot,
@@ -54,7 +70,11 @@ import {
   textMetrics,
   turnExpansionKey,
 } from "../lib/inspector-fold";
-import { defaultInspectorTab } from "../lib/inspector";
+import {
+  defaultInspectorTab,
+  orderInspectorTabs,
+  type InspectorTab,
+} from "../lib/inspector";
 import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn, errorMessage } from "../lib/utils";
 import { useDashboardStore, type NavTransition } from "../store/use-dashboard-store";
@@ -81,16 +101,69 @@ import {
   type BadgeTone,
 } from "./ui/primitives";
 
-type InspectorTab = "live" | "flow" | "transcript" | "plan" | "branches";
 type PendingOperation = { type: "kill"; pid: number; command: string };
 
-const TAB_LABELS: Array<{ id: InspectorTab; label: string }> = [
-  { id: "live", label: "Live" },
-  { id: "flow", label: "编排" },
-  { id: "transcript", label: "Transcript" },
-  { id: "plan", label: "Plan" },
-  { id: "branches", label: "Branches" },
-];
+const TAB_LABEL_MAP: Record<InspectorTab, string> = {
+  live: "Live",
+  flow: "编排",
+  transcript: "Transcript",
+  plan: "Plan",
+  branches: "Branches",
+};
+
+function SortableInspectorTab({
+  id,
+  label,
+  active,
+  count,
+  onSelect,
+}: {
+  id: InspectorTab;
+  label: string;
+  active: boolean;
+  count: string | number | null;
+  onSelect: () => void;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id });
+
+  return (
+    <button
+      ref={setNodeRef}
+      type="button"
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+      }}
+      {...attributes}
+      {...listeners}
+      role="tab"
+      data-inspector-tab={id}
+      data-dragging={isDragging ? "true" : undefined}
+      aria-selected={active}
+      title={`点击切换到 ${label}，左右拖动可调整顺序`}
+      className={cn(
+        "inspector-tab",
+        active && "is-active",
+        isDragging && "is-dragging",
+      )}
+      onClick={() => {
+        if (!isDragging) onSelect();
+      }}
+    >
+      {label}
+      {count !== null ? (
+        <span className="tab-count font-mono tabular">{count}</span>
+      ) : null}
+    </button>
+  );
+}
 
 const EVENT_ICONS = {
   thinking: Brain,
@@ -813,6 +886,24 @@ export function Inspector({
   const notify = useToastStore((state) => state.notify);
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
   const togglePinnedTopic = useDashboardStore((state) => state.togglePinnedTopic);
+  const inspectorTabOrder = useDashboardStore((state) => state.inspectorTabOrder);
+  const moveInspectorTab = useDashboardStore((state) => state.moveInspectorTab);
+  const orderedTabs = useMemo(
+    () => orderInspectorTabs(inspectorTabOrder),
+    [inspectorTabOrder],
+  );
+  const tabSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
+  );
+
+  function handleTabDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    moveInspectorTab(active.id as InspectorTab, over.id as InspectorTab);
+  }
   const { detail, loading, error, reload } = useTopicDetail(selectedTopic);
   const closeActions = useTopicCloseActions(() => {
     reload();
@@ -1187,42 +1278,50 @@ export function Inspector({
         ) : null}
       </header>
 
-      <nav
-        className="inspector-tabs"
-        aria-label="Inspector tabs"
-        role="tablist"
+      <DndContext
+        sensors={tabSensors}
+        collisionDetection={closestCenter}
+        onDragEnd={handleTabDragEnd}
       >
-        {TAB_LABELS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            data-inspector-tab={item.id}
-            aria-selected={tab === item.id}
-            className={cn("inspector-tab", tab === item.id && "is-active")}
-            onClick={() => {
-              manualTab.current = true;
-              setTab(item.id);
-            }}
+        <SortableContext
+          items={orderedTabs}
+          strategy={horizontalListSortingStrategy}
+        >
+          <nav
+            className="inspector-tabs"
+            aria-label="Inspector tabs"
+            role="tablist"
           >
-            {item.label}
-            {item.id === "live" && detail?.rounds.length ? (
-              <span className="tab-count font-mono tabular">{detail.rounds.length}</span>
-            ) : null}
-            {item.id === "flow" && (branches.length > 0 || topic.parent) ? (
-              <span className="tab-count font-mono tabular">
-                {branches.length > 0 ? branches.length + 1 : "↑"}
-              </span>
-            ) : null}
-            {item.id === "transcript" && detail?.turns.length ? (
-              <span className="tab-count font-mono tabular">{detail.turns.length}</span>
-            ) : null}
-            {item.id === "branches" && branches.length ? (
-              <span className="tab-count font-mono tabular">{branches.length}</span>
-            ) : null}
-          </button>
-        ))}
-      </nav>
+            {orderedTabs.map((tabId) => {
+              const count =
+                tabId === "live" && detail?.rounds.length
+                  ? detail.rounds.length
+                  : tabId === "flow" && (branches.length > 0 || topic.parent)
+                    ? branches.length > 0
+                      ? branches.length + 1
+                      : "↑"
+                    : tabId === "transcript" && detail?.turns.length
+                      ? detail.turns.length
+                      : tabId === "branches" && branches.length
+                        ? branches.length
+                        : null;
+              return (
+                <SortableInspectorTab
+                  key={tabId}
+                  id={tabId}
+                  label={TAB_LABEL_MAP[tabId]}
+                  active={tab === tabId}
+                  count={count}
+                  onSelect={() => {
+                    manualTab.current = true;
+                    setTab(tabId);
+                  }}
+                />
+              );
+            })}
+          </nav>
+        </SortableContext>
+      </DndContext>
 
       <div
         ref={bodyRef}

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { defaultInspectorTab } from "./inspector";
+import {
+  DEFAULT_INSPECTOR_TAB_ORDER,
+  defaultInspectorTab,
+  orderInspectorTabs,
+} from "./inspector";
 import { makeDetail, makeTopic } from "../test/fixtures";
 
 describe("@partition inspector default tabs", () => {
@@ -64,5 +68,16 @@ describe("@partition inspector default tabs", () => {
         { role: "drilled", sameFamilyAsParent: true },
       ),
     ).toBe("transcript");
+  });
+
+  it("normalizes custom inspector tab order, deduplicates, and appends missing tabs", () => {
+    expect(orderInspectorTabs(undefined)).toEqual([...DEFAULT_INSPECTOR_TAB_ORDER]);
+    expect(orderInspectorTabs(["flow", "transcript", "flow"])).toEqual([
+      "flow",
+      "transcript",
+      "live",
+      "plan",
+      "branches",
+    ]);
   });
 });

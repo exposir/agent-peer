@@ -1,5 +1,28 @@
 import type { TopicDetail, TopicSummary } from "../types";
 
+export type InspectorTab = "live" | "flow" | "transcript" | "plan" | "branches";
+
+export const DEFAULT_INSPECTOR_TAB_ORDER: readonly InspectorTab[] = [
+  "live",
+  "flow",
+  "transcript",
+  "plan",
+  "branches",
+];
+
+export function orderInspectorTabs(
+  order?: readonly InspectorTab[] | null,
+): InspectorTab[] {
+  const valid = (order || []).filter(
+    (id, index, arr): id is InspectorTab =>
+      DEFAULT_INSPECTOR_TAB_ORDER.includes(id) && arr.indexOf(id) === index,
+  );
+  return DEFAULT_INSPECTOR_TAB_ORDER.filter((id) => !valid.includes(id)).reduce(
+    (result, id) => [...result, id],
+    [...valid],
+  );
+}
+
 const LIVE_DEFAULT_STATUSES = new Set([
   "running",
   "stalled",
@@ -13,7 +36,7 @@ export function defaultInspectorTab(
   > | null,
   detail?: TopicDetail | null,
   options?: { role?: "primary" | "drilled"; sameFamilyAsParent?: boolean },
-): "live" | "flow" | "transcript" | "plan" | "branches" {
+): InspectorTab {
   if (!topic) return "transcript";
   if (LIVE_DEFAULT_STATUSES.has(topic.status)) return "live";
   if (

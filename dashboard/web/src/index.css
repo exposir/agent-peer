@@ -1351,6 +1351,7 @@ html[data-theme="light"] .inspector-panel {
 }
 
 .inspector-tab {
+  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -1360,7 +1361,13 @@ html[data-theme="light"] .inspector-panel {
   padding: 0 7px;
   color: var(--subtle-foreground);
   font-size: 10.5px;
-  cursor: pointer;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.inspector-tab:active {
+  cursor: grabbing;
 }
 
 .inspector-tab:hover {
@@ -1370,6 +1377,15 @@ html[data-theme="light"] .inspector-panel {
 .inspector-tab.is-active {
   border-bottom-color: var(--foreground);
   color: var(--foreground);
+}
+
+.inspector-tab.is-dragging {
+  z-index: 20;
+  border-radius: var(--radius-sm);
+  background: var(--surface-elevated);
+  color: var(--foreground);
+  opacity: 0.92;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 28%);
 }
 
 .tab-count {

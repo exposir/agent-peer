@@ -2,7 +2,6 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
   memo,
-  useState,
   type KeyboardEventHandler,
   type PointerEventHandler,
 } from "react";
@@ -36,6 +35,7 @@ import {
 import { shortChildLabel, type TopicFamilyRollup } from "../lib/hierarchy";
 import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn } from "../lib/utils";
+import { useDashboardStore } from "../store/use-dashboard-store";
 import type { RawEvent, TopicSummary } from "../types";
 import { Badge, IconButton } from "./ui/primitives";
 
@@ -52,7 +52,7 @@ export interface TopicCardProps {
   selectedTopic?: string | null;
   pinned: boolean;
   onSelect: (name: string) => void;
-  onSelectChild?: (rootName: string, childName: string) => void;
+  onSelectChild?: (rootName: string, childName: string, fullPath?: string[]) => void;
   onTogglePin: (name: string) => void;
   onRequestClose: (topic: TopicSummary) => void;
 }
@@ -142,8 +142,16 @@ export const TopicCard = memo(function TopicCard({
   onTogglePin,
   onRequestClose,
 }: TopicCardProps) {
-  const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
-  const [showAllChildren, setShowAllChildren] = useState(false);
+  const expandedOverride = useDashboardStore(
+    (state) => state.familyExpandOverrides[topic.name],
+  );
+  const showAllChildren = Boolean(
+    useDashboardStore((state) => state.familyShowAll[topic.name]),
+  );
+  const setFamilyExpanded = useDashboardStore(
+    (state) => state.setFamilyExpanded,
+  );
+  const setFamilyShowAll = useDashboardStore((state) => state.setFamilyShowAll);
   const {
     attributes,
     listeners,
@@ -189,7 +197,7 @@ export const TopicCard = memo(function TopicCard({
         hasSelectedDescendant),
   );
   const childrenExpanded =
-    expandedOverride !== null ? expandedOverride : defaultExpanded;
+    expandedOverride !== undefined ? expandedOverride : defaultExpanded;
 
   const eventText = latestEvent
     ? latestEvent.title || latestEvent.detail || latestEvent.kind
@@ -418,7 +426,7 @@ export const TopicCard = memo(function TopicCard({
             aria-expanded={childrenExpanded}
             onClick={(event) => {
               event.stopPropagation();
-              setExpandedOverride(!childrenExpanded);
+              setFamilyExpanded(topic.name, !childrenExpanded);
             }}
           >
             {childrenExpanded ? (
@@ -468,7 +476,11 @@ export const TopicCard = memo(function TopicCard({
                     onClick={(event) => {
                       event.stopPropagation();
                       if (onSelectChild) {
-                        onSelectChild(topic.name, child.name);
+                        onSelectChild(
+                          topic.name,
+                          child.name,
+                          family.paths?.[child.name] || [topic.name, child.name],
+                        );
                       } else {
                         onSelect(child.name);
                       }
@@ -500,7 +512,7 @@ export const TopicCard = memo(function TopicCard({
                   className="topic-children-more"
                   onClick={(event) => {
                     event.stopPropagation();
-                    setShowAllChildren(true);
+                    setFamilyShowAll(topic.name, true);
                   }}
                 >
                   展开其余 {hiddenChildrenCount} 个子 Agent

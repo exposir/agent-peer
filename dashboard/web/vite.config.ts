@@ -23,6 +23,34 @@ export default defineConfig({
     outDir: fileURLToPath(new URL("../public", import.meta.url)),
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) {
+            return "vendor-react";
+          }
+          if (
+            /node_modules\/(motion|framer-motion|motion-dom|motion-utils)\//.test(
+              id,
+            )
+          ) {
+            return "vendor-motion";
+          }
+          if (/node_modules\/@dnd-kit\//.test(id)) {
+            return "vendor-dnd";
+          }
+          if (
+            /node_modules\/(react-resizable-panels|tailwind-merge|zustand|clsx)\//.test(
+              id,
+            )
+          ) {
+            return "vendor-ui";
+          }
+          return undefined;
+        },
+      },
+    },
   },
   test: {
     environment: "jsdom",

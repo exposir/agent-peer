@@ -152,12 +152,17 @@ export function TreeView({
   onSelect: (name: string) => void;
 }) {
   const filters = useDashboardStore((state) => state.filters);
+  const boardScope = useDashboardStore((state) => state.boardScope);
   const selectedTopic = useDashboardStore((state) => state.selectedTopic);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
-  const forest = useMemo(
-    () => filterTopicTree(buildTopicTree(topics), filters),
-    [filters, topics],
-  );
+  const forest = useMemo(() => {
+    const roots = buildTopicTree(topics);
+    const scoped =
+      boardScope === "orchestrated"
+        ? roots.filter((node) => node.children.length > 0)
+        : roots;
+    return filterTopicTree(scoped, filters);
+  }, [boardScope, filters, topics]);
   const count = useMemo(() => countTreeNodes(forest), [forest]);
   const flatRows = useMemo(
     () => flattenVisibleTree(forest, collapsed),

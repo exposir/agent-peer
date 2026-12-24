@@ -15,7 +15,7 @@ const DEFAULT_KEYS_FILE = path.join(
 );
 const SUMMARY_SCHEMA_VERSION = 1;
 const NOISE_ONLY_RE =
-  /^(?:ANCHOR_READY|READY|OK|DONE|收到|已收到|好的|确认|继续|👍|✓|\.+)$/i;
+  /^(?:ANCHOR_READY|READY|OK|DONE|收到|已收到|好的|确认|继续|👍|✓|\.+|第\s*\d+\/\d+\s*号独立成员[。.\s]*)$/i;
 
 function cleanMarkdown(text) {
   return String(text || "")
@@ -417,6 +417,16 @@ export class TopicSummarizer {
         readTailText(path.join(topicDir, "transcript.md"), 2200),
         readHeadText(path.join(topicDir, "board.jsonl"), 1200),
       ]);
+
+    if (
+      !taskText.trim() &&
+      !String(summary.goal || "").trim() &&
+      !String(summary.summary || "").trim() &&
+      !transcriptHead.trim() &&
+      !boardHead.trim()
+    ) {
+      return null;
+    }
 
     const lines = [
       `话题ID: ${summary.name}`,

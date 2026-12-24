@@ -198,6 +198,25 @@ describe("kanban board grouping", () => {
     expect(flat.find((c) => c.id === "done")?.topics.map((t) => t.name)).toEqual([
       "discuss-root",
     ]);
+
+    // Switching to "orchestrated" hides solo roots with 0 child peers and keeps multi-peer roots
+    const solo = topic("solo-root", "running", "2026-12-24T11:43:00.000Z");
+    const orchestrated = buildBoardColumns(
+      [solo, anchor, child1, child2],
+      EMPTY_FILTERS,
+      {
+        columnOrder: DEFAULT_COLUMN_ORDER,
+        pinnedTopicNames: [],
+        manualOrders: {},
+        boardScope: "orchestrated",
+      },
+    );
+    expect(
+      orchestrated.find((c) => c.id === "running")?.topics.map((t) => t.name),
+    ).toEqual(["discuss-root"]);
+    expect(
+      orchestrated.flatMap((c) => c.topics.map((t) => t.name)),
+    ).toEqual(["discuss-root"]);
   });
 
   it("distinguishes deadlocked child rollup, all-failed anchor, and partial-failed completed root", () => {
