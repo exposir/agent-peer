@@ -99,12 +99,36 @@ func WtGet(dir, key string) string {
 }
 
 // RootTopicOf returns the parent topic if topic is a branch, otherwise topic itself.
+// RootTopicOf walks parent links to the top-most ancestor topic (cycle-safe) so nested branches share one board.db.
 func (c *Config) RootTopicOf(topic string) string {
-	p := ReadTrim(filepath.Join(c.TopicDir(topic), "parent"))
-	if p != "" {
-		return p
+	cur := topic
+	seen := map[string]bool{}
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		p := ReadTrim(filepath.Join(c.TopicDir(cur), "parent"))
+		if p == "" {
+			return cur
+		}
+		cur = p
 	}
-	return topic
+	return cur
+}
+
+// TopicDepth returns the nesting depth of topic (0 for root, 1 for direct branch, 2 for grandchild, ...).
+func (c *Config) TopicDepth(topic string) int {
+	cur := topic
+	seen := map[string]bool{}
+	depth := 0
+	for cur != "" && !seen[cur] {
+		seen[cur] = true
+		p := ReadTrim(filepath.Join(c.TopicDir(cur), "parent"))
+		if p == "" {
+			return depth
+		}
+		depth++
+		cur = p
+	}
+	return depth
 }
 
 // Turns counts completed/started raw turn logs (NNN-agent.log) in $dir/raw/.

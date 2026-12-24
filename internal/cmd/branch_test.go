@@ -160,6 +160,10 @@ func TestForkValidationErrors(t *testing.T) {
 	btSetCurrent(t, home, "S", "claude", "main1")
 	branchDir := btMkTopic(t, home, "main1.b1-old", "claude", "sb", tmp)
 	btWrite(t, filepath.Join(branchDir, "parent"), "main1\n")
+	d2Dir := btMkTopic(t, home, "main1.b1-old.b1-d2", "claude", "sd2", tmp)
+	btWrite(t, filepath.Join(d2Dir, "parent"), "main1.b1-old\n")
+	d3Dir := btMkTopic(t, home, "main1.b1-old.b1-d2.b1-d3", "claude", "sd3", tmp)
+	btWrite(t, filepath.Join(d3Dir, "parent"), "main1.b1-old.b1-d2\n")
 
 	cases := []struct {
 		name    string
@@ -175,7 +179,7 @@ func TestForkValidationErrors(t *testing.T) {
 		{"bad-uses", []string{"--scope", "S", "--uses", "Phone!"}, "x", "--uses 只能是逗号分隔的小写资源名（如 phone,deploy）：Phone!"},
 		{"bad-agent", []string{"nope", "--scope", "S"}, "x", "不支持的 agent：nope"},
 		{"main-missing", []string{"--scope", "S", "--from", "ghost"}, "x", "主话题不存在：ghost"},
-		{"from-branch", []string{"--scope", "S", "--from", "main1.b1-old"}, "x", "main1.b1-old 本身是分支，从主话题分出：--from main1（或用 --inherit main1.b1-old 继承其上下文）"},
+		{"max-depth-exceeded", []string{"--scope", "S", "--from", "main1.b1-old.b1-d2.b1-d3"}, "x", "已达最大嵌套分支深度（3 层，上限 3）"},
 		{"inherit-missing", []string{"--scope", "S", "--inherit", "ghost"}, "x", "待继承的源话题不存在：ghost"},
 		{"bad-cwd", []string{"--scope", "S", "--cwd", filepath.Join(tmp, "nope")}, "x", "工作目录不存在："},
 	}
@@ -1459,6 +1463,75 @@ func TestForkAutoAnchorColdStartAndConcurrency(t *testing.T) {
 	}
 	if got := len(store.ReadLines(filepath.Join(home, "topics", ancB, "branches"))); got != 1 {
 		t.Fatalf("repoB anchor branches=%d want 1", got)
+	}
+}
+
+func TestNestedRecursiveBranchesAndMultiLevelMerge(t *testing.T) {
+	home := btSetupHome(t)
+	btFakeClaude(t)
+	repo := btSetupRepo(t)
+
+	// Depth 0: Root Architect
+	btMkTopic(t, home, "arch", "claude", "s-arch", repo)
+	btSetCurrent(t, home, "S_NEST", "claude", "arch")
+
+	// Depth 1: Module Lead A
+	a1, _, e1 := btNewApp(t, "负责模块 A")
+	if rc := a1.cmdFork([]string{"claude", "--scope", "S_NEST", "--from", "arch", "--name", "leadA"}); rc != 0 {
+		t.Fatalf("depth-1 fork rc=%d err=%s", rc, e1.String())
+	}
+	a1.LM.ReleaseAll()
+	leadA := "arch.b1-leadA"
+
+	// Depth 2: Lead A forks Sub-Implementer + Sub-Verifier
+	a2, _, e2 := btNewApp(t, "模块 A 子实现")
+	if rc := a2.cmdFork([]string{"claude", "--scope", "S_NEST", "--from", leadA, "--name", "impl"}); rc != 0 {
+		t.Fatalf("depth-2 impl fork rc=%d err=%s", rc, e2.String())
+	}
+	a2.LM.ReleaseAll()
+	a3, _, e3 := btNewApp(t, "模块 A 独立核验")
+	if rc := a3.cmdFork([]string{"claude", "--scope", "S_NEST", "--from", leadA, "--name", "verify"}); rc != 0 {
+		t.Fatalf("depth-2 verify fork rc=%d err=%s", rc, e3.String())
+	}
+	a3.LM.ReleaseAll()
+	subImpl := leadA + ".b1-impl"
+	subVerify := leadA + ".b1-verify"
+
+	// Depth 3: impl forks micro-check (allowed at depth 3)
+	a4, _, e4 := btNewApp(t, "微验证")
+	if rc := a4.cmdFork([]string{"claude", "--scope", "S_NEST", "--from", subImpl, "--name", "micro"}); rc != 0 {
+		t.Fatalf("depth-3 fork rc=%d err=%s", rc, e4.String())
+	}
+	a4.LM.ReleaseAll()
+	micro := subImpl + ".b1-micro"
+
+	// Depth 4: micro trying to fork must be blocked by PEER_MAX_DEPTH (default 3)
+	a5, _, e5 := btNewApp(t, "超深递归")
+	if rc := a5.cmdFork([]string{"claude", "--scope", "S_NEST", "--from", micro, "--name", "tooDeep"}); rc != 1 || !strings.Contains(e5.String(), "已达最大嵌套分支深度") {
+		t.Fatalf("expected depth-4 rejection, rc=%d err=%s", rc, e5.String())
+	}
+
+	// Verify multi-hop RootTopicOf & TopicDepth + shared top board.db
+	cfg := store.LoadConfig()
+	if got := cfg.RootTopicOf(micro); got != "arch" {
+		t.Fatalf("RootTopicOf(%s)=%q want arch", micro, got)
+	}
+	if got := cfg.TopicDepth(micro); got != 3 {
+		t.Fatalf("TopicDepth(%s)=%d want 3", micro, got)
+	}
+	if !btLinesContain(t, filepath.Join(home, "topics", leadA, "branches"), subImpl) ||
+		!btLinesContain(t, filepath.Join(home, "topics", leadA, "branches"), subVerify) {
+		t.Fatalf("leadA branches missing nested children")
+	}
+
+	// Mid-level merge: merge --unmerged --from leadA merges subImpl + subVerify cleanly back into leadA!
+	aMerge, outM, errM := btNewApp(t, "模块 A 汇总")
+	if rc := aMerge.cmdMerge([]string{"--unmerged", "--from", leadA, "--no-ask", "--scope", "S_NEST"}); rc != 0 {
+		t.Fatalf("mid-level merge rc=%d out=%s err=%s", rc, outM.String(), errM.String())
+	}
+	if !brFileExists(filepath.Join(home, "topics", subImpl, "merged")) ||
+		!brFileExists(filepath.Join(home, "topics", subVerify, "merged")) {
+		t.Fatalf("expected depth-2 children marked merged after mid-level merge")
 	}
 }
 

@@ -647,6 +647,16 @@ function TaskTreeRows({
                 <Badge tone={TASK_STATUS_TONE[task.status] || "neutral"} mono>
                   {task.status}
                 </Badge>
+                {task.dependsOn && task.dependsOn.length > 0 ? (
+                  <Badge
+                    tone="blue"
+                    mono
+                    data-flow-task-deps={task.dependsOn.join(",")}
+                    title={`依赖前置任务：${task.dependsOn.map((id) => `T#${id}`).join(", ")}`}
+                  >
+                    after {task.dependsOn.map((id) => `#${id}`).join(",")}
+                  </Badge>
+                ) : null}
                 <span className="flow-task-title">{task.title}</span>
                 {task.owner ? (
                   ownerTarget ? (

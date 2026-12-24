@@ -616,7 +616,8 @@ bq="$(sed -n 's/^session=//p' "$PEER_HOME/topics/$b31/meta")"
 expect '[[ -n "$bq" && "$bq" != "$q30" ]]' "分支是新会话"
 expect 'grep -q "\[并行分支\].*$m30" "$PEER_HOME/topics/$b31/transcript.md" && grep -q "^> 主一$" "$PEER_HOME/topics/$b31/transcript.md" && grep -q "^> 画分支地图$" "$PEER_HOME/topics/$b31/transcript.md"' "分支首轮带主话题摘录和任务"
 expect 'grep -qxF "$b31" "$PEER_HOME/current/S30/.topics"' "分支登记进作用域，status/running 可见"
-"$PEER" fork --scope S30 --from "$b31" <<<"x" >/dev/null 2>&1; expect '[[ $? -eq 1 ]]' "不能从分支再分支"
+"$PEER" fork --scope S30 --from "$b31" --name sub <<<"嵌套子分支" >/dev/null 2>&1; expect '[[ $? -eq 0 && -f "$PEER_HOME/topics/${b31}.b1-sub/meta" ]]' "允许有限深度嵌套分支（depth=2）"
+PEER_MAX_DEPTH=2 "$PEER" fork --scope S30 --from "${b31}.b1-sub" --name tooDeep <<<"超深" >/dev/null 2>&1; expect '[[ $? -eq 1 ]]' "超过 PEER_MAX_DEPTH 上限时 fork 应退出 1"
 "$PEER" fork --scope S30 --name "bad name" <<<"x" >/dev/null 2>&1; expect '[[ $? -eq 1 ]]' "非法分支标签应退出 1"
 # 31a. 无主话题冷启动并发 fork：自动建单一共享 fork-* 锚点，不污染 current/<scope>/<agent>
 "$PEER" fork qoder --scope S31none --name coldA <<<"冷启动并行A" >/dev/null 2>"$T/e31a" & p31a=$!

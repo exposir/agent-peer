@@ -21,6 +21,7 @@ import {
   PinOff,
   Radio,
   TriangleAlert,
+  Waypoints,
 } from "lucide-react";
 
 import type { LatestEventMap } from "../hooks/use-latest-events";
@@ -44,6 +45,7 @@ const MAX_COLLAPSED_CHILDREN_ROWS = 6;
 export interface TopicCardProps {
   topic: TopicSummary;
   columnId: BoardColumnId;
+  hostLabel?: string | null;
   latestEvent?: RawEvent | null;
   latestEvents?: LatestEventMap;
   family?: TopicFamilyRollup;
@@ -130,6 +132,7 @@ function childMetricLabel(child: TopicSummary): string {
 export const TopicCard = memo(function TopicCard({
   topic,
   columnId,
+  hostLabel,
   latestEvent,
   latestEvents,
   family,
@@ -402,6 +405,16 @@ export const TopicCard = memo(function TopicCard({
           <span className="meta-chip is-parent" title={`父话题 ${topic.parent}`}>
             <GitBranch className="h-3 w-3" />
             {truncateMiddle(topic.parent, 22)}
+          </span>
+        )}
+        {!topic.parent && hostLabel && (
+          <span
+            className="meta-chip is-host-origin font-mono"
+            data-topic-host={hostLabel}
+            title={`主会话来源：${hostLabel}`}
+          >
+            <Waypoints className="h-3 w-3" />
+            {hostLabel}
           </span>
         )}
       </div>

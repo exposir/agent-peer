@@ -1,12 +1,23 @@
-import type { TopicStatus, TopicSummary } from "../types";
+import type {
+  ScopeState,
+  TopicStatus,
+  TopicSummary,
+  UsageStats,
+} from "../types";
 import type { BoardScope } from "./board";
 import type { DashboardFilters } from "./filters";
 import {
   buildTopicHierarchy,
   hasPeerCollaboration,
   matchRootFamily,
+  type TopicFamilyCounts,
   type TopicFamilyRollup,
 } from "./hierarchy";
+import {
+  buildScopeLookup,
+  resolveTopicHost,
+  type HostCoordinatorSpec,
+} from "./host-scope";
 
 export type CanvasMode = "active" | "recent";
 
@@ -25,11 +36,13 @@ export interface CanvasCluster {
   height: number;
   activeCount: number;
   isLive: boolean;
+  isSyntheticHost?: boolean;
+  primaryTopicName: string;
 }
 
 export interface CanvasNode {
   id: string;
-  kind: "root" | "child" | "board";
+  kind: "root" | "host" | "child" | "board";
   clusterId: string;
   topic?: TopicSummary;
   rollup?: TopicFamilyRollup;
@@ -39,6 +52,8 @@ export interface CanvasNode {
   width: number;
   height: number;
   depth: number;
+  isSyntheticHost?: boolean;
+  targetTopicName?: string;
 }
 
 export interface CanvasEdge {
@@ -76,6 +91,7 @@ export interface CanvasGraph {
 export interface CanvasLayoutOptions {
   mode: CanvasMode;
   boardScope?: BoardScope;
+  scopes?: readonly ScopeState[];
   recentLimit?: number;
   pinnedClusterOrder?: readonly string[];
   nodeOffsets?: Record<string, PointOffset>;
@@ -108,6 +124,168 @@ const ACTIVE_STATUSES = new Set<TopicStatus>([
 
 const BRANCH_SEQ_RE = /\.b(\d+)(?:$|[-.])/;
 const NAME_TS_RE = /(\d{8})-(\d{6})/;
+const WAVE_GAP_MS = 15 * 60 * 1000;
+
+function aggregateWorkerUsage(workers: TopicSummary[]): UsageStats | null {
+  let has = false;
+  let turns = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let costUsd = 0;
+  let durationMs = 0;
+  for (const w of workers) {
+    if (!w.usage) continue;
+    has = true;
+    turns += w.usage.turns || 0;
+    inputTokens += w.usage.inputTokens || 0;
+    outputTokens += w.usage.outputTokens || 0;
+    cacheReadTokens += w.usage.cacheReadTokens || 0;
+    cacheWriteTokens += w.usage.cacheWriteTokens || 0;
+    costUsd += w.usage.costUsd || 0;
+    durationMs += w.usage.durationMs || 0;
+  }
+  if (!has) return null;
+  return {
+    turns,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens: inputTokens + outputTokens,
+    costUsd: Math.round(costUsd * 1e6) / 1e6,
+    durationMs,
+  };
+}
+
+function synthesizeHostFamily(
+  spec: HostCoordinatorSpec,
+  workers: TopicSummary[],
+): { root: TopicSummary; rollup: TopicFamilyRollup; isSyntheticHost: true; primaryTopicName: string } {
+  const ordered = [...workers].sort(compareStableChildren);
+  const first = ordered[0];
+  const counts: TopicFamilyCounts = {
+    total: ordered.length,
+    running: 0,
+    attention: 0,
+    deadlock: 0,
+    stalled: 0,
+    unmerged: 0,
+    failed: 0,
+    merged: 0,
+    done: 0,
+  };
+  let latestUpdatedAt: string | null = null;
+  let latestUpdatedMs = Number.NEGATIVE_INFINITY;
+  let totalRunningProcs = 0;
+  let maxRunningElapsedSec: number | null = null;
+  for (const w of ordered) {
+    if (w.status === "deadlock") {
+      counts.deadlock += 1;
+      counts.attention += 1;
+    } else if (w.status === "stalled") {
+      counts.stalled += 1;
+      counts.attention += 1;
+    } else if (w.status === "running") {
+      counts.running += 1;
+    } else if (w.status === "unmerged") {
+      counts.unmerged += 1;
+    } else if (w.status === "failed") {
+      counts.failed += 1;
+    } else if (w.status === "merged") {
+      counts.merged += 1;
+      counts.done += 1;
+    } else {
+      counts.done += 1;
+    }
+    totalRunningProcs += w.running?.children?.length || 0;
+    const elapsed = w.running?.elapsedSec;
+    if (typeof elapsed === "number" && Number.isFinite(elapsed)) {
+      maxRunningElapsedSec =
+        maxRunningElapsedSec === null
+          ? elapsed
+          : Math.max(maxRunningElapsedSec, elapsed);
+    }
+    const ms = timestampMs(w.updatedAt);
+    if (ms > latestUpdatedMs) {
+      latestUpdatedMs = ms;
+      latestUpdatedAt = w.updatedAt;
+    }
+  }
+  let effectiveStatus: TopicStatus = "idle";
+  if (counts.deadlock > 0) effectiveStatus = "deadlock";
+  else if (counts.stalled > 0) effectiveStatus = "stalled";
+  else if (counts.running > 0) effectiveStatus = "running";
+  else if (counts.unmerged > 0) effectiveStatus = "unmerged";
+  else if (counts.failed === ordered.length) effectiveStatus = "failed";
+  else if (counts.merged === ordered.length) effectiveStatus = "merged";
+
+  const id = `host:${spec.key}:${first.name}`;
+  const paths: Record<string, string[]> = {};
+  for (const w of ordered) {
+    paths[w.name] = [w.name];
+  }
+  const usage = aggregateWorkerUsage(ordered);
+  const title =
+    spec.repoLabel && !spec.label.includes(spec.repoLabel)
+      ? `${spec.label} · ${spec.repoLabel}`
+      : spec.label;
+  const displaySummary =
+    spec.hostAgent === "ensemble"
+      ? ordered.length === 1
+        ? "同 worktree 运行 1 路队员"
+        : `同 worktree 并发运行 ${ordered.length} 路队员`
+      : ordered.length === 1
+        ? "主会话派发 1 路子 peer"
+        : `主会话并发派发 ${ordered.length} 路子 peer`;
+  const primaryWorker =
+    ordered.find((w) => isActiveFamilyStatus(w.status)) || ordered[ordered.length - 1];
+
+  const syntheticRoot: TopicSummary = {
+    name: id,
+    metaMissing: false,
+    agent: spec.hostAgent,
+    session: "host",
+    cwd: first.cwd,
+    repoName: first.repoName,
+    created: first.created,
+    updatedAt: latestUpdatedAt || first.updatedAt,
+    turns: 0,
+    parent: null,
+    branches: ordered.map((w) => w.name),
+    merged: null,
+    hasPlan: false,
+    quotaFallbackCount: 0,
+    status: effectiveStatus,
+    deadlock: null,
+    running: null,
+    displayTitle: title,
+    displaySummary,
+    summarySource: "heuristic",
+    usage,
+    hasBoard: false,
+  };
+
+  const rollup: TopicFamilyRollup = {
+    rootName: id,
+    descendants: ordered,
+    paths,
+    counts,
+    effectiveStatus,
+    latestUpdatedAt,
+    maxRunningElapsedSec,
+    usage,
+    totalRunningProcs,
+  };
+
+  return {
+    root: syntheticRoot,
+    rollup,
+    isSyntheticHost: true,
+    primaryTopicName: primaryWorker.name,
+  };
+}
 
 function timestampMs(value: string | null | undefined): number {
   const parsed = Date.parse(value || "");
@@ -193,6 +371,8 @@ interface RawClusterLayout {
   height: number;
   activeCount: number;
   isLive: boolean;
+  isSyntheticHost?: boolean;
+  primaryTopicName: string;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
 }
@@ -201,20 +381,25 @@ function layoutSingleCluster(
   root: TopicSummary,
   rollup: TopicFamilyRollup,
   parentOf: Map<string, string>,
+  options?: { isSyntheticHost?: boolean; primaryTopicName?: string },
 ): RawClusterLayout {
+  const isSyntheticHost = Boolean(options?.isSyntheticHost);
+  const primaryTopicName = options?.primaryTopicName || root.name;
   const descendants = rollup.descendants;
-  const hasBoardHub = Boolean(
-    root.hasBoard ||
-      root.boardSummary?.posts ||
-      root.boardSummary?.tasksTotal ||
-      descendants.length > 0,
-  );
+  const hasBoardHub =
+    !isSyntheticHost &&
+    Boolean(
+      root.hasBoard ||
+        root.boardSummary?.posts ||
+        root.boardSummary?.tasksTotal ||
+        descendants.length > 0,
+    );
 
   // Group descendants by depth (1 = direct child, 2 = grandchild, ...)
   const byDepth = new Map<number, TopicSummary[]>();
   let maxDepth = 0;
   for (const child of descendants) {
-    const pathLen = rollup.paths[child.name]?.length ?? 2;
+    const pathLen = isSyntheticHost ? 2 : (rollup.paths[child.name]?.length ?? 2);
     const depth = Math.max(1, pathLen - 1);
     if (depth > maxDepth) maxDepth = depth;
     const bucket = byDepth.get(depth);
@@ -254,21 +439,23 @@ function layoutSingleCluster(
   const nodes: CanvasNode[] = [];
   const edges: CanvasEdge[] = [];
 
-  // Root node at left column, vertically centered
+  // Root (or synthesized Host Coordinator) node at left column, vertically centered
   const rootX = CLUSTER_PAD_X;
   const rootY = CLUSTER_PAD_TOP + Math.round((contentHeight - ROOT_H) / 2);
   nodes.push({
     id: root.name,
-    kind: "root",
+    kind: isSyntheticHost ? "host" : "root",
     clusterId: root.name,
     topic: root,
     rollup,
-    routePath: [root.name],
+    routePath: [primaryTopicName],
     x: rootX,
     y: rootY,
     width: ROOT_W,
     height: ROOT_H,
     depth: 0,
+    isSyntheticHost,
+    targetTopicName: primaryTopicName,
   });
 
   let cursorX = rootX + ROOT_W;
@@ -284,7 +471,9 @@ function layoutSingleCluster(
       const rowIdx = idx % spec.rowsPerCol;
       const x = cursorX + colIdx * (CHILD_W + SUBCOL_GAP);
       const y = startY + rowIdx * (CHILD_H + ROW_GAP);
-      const routePath = rollup.paths[child.name] || [root.name, child.name];
+      const routePath = isSyntheticHost
+        ? [child.name]
+        : rollup.paths[child.name] || [root.name, child.name];
       nodes.push({
         id: child.name,
         kind: "child",
@@ -296,6 +485,8 @@ function layoutSingleCluster(
         width: CHILD_W,
         height: CHILD_H,
         depth: spec.depth,
+        isSyntheticHost,
+        targetTopicName: child.name,
       });
       nodeIds.add(child.name);
 
@@ -362,7 +553,7 @@ function layoutSingleCluster(
   const width = cursorX + CLUSTER_PAD_X;
   const height = CLUSTER_PAD_TOP + contentHeight + CLUSTER_PAD_BOTTOM;
   const activeCount =
-    (isActiveFamilyStatus(root.status) ? 1 : 0) +
+    (isSyntheticHost ? 0 : isActiveFamilyStatus(root.status) ? 1 : 0) +
     rollup.counts.running +
     rollup.counts.attention +
     rollup.counts.unmerged;
@@ -375,6 +566,8 @@ function layoutSingleCluster(
     height,
     activeCount,
     isLive: isActiveFamilyStatus(rollup.effectiveStatus),
+    isSyntheticHost,
+    primaryTopicName,
     nodes,
     edges,
   };
@@ -388,18 +581,85 @@ export function buildCanvasGraph(
   const hierarchy = buildTopicHierarchy(topics);
   const scope: BoardScope = options.boardScope ?? "roots";
   const recentLimit = Math.max(1, options.recentLimit ?? 12);
+  const scopeOfTopic = buildScopeLookup(options.scopes);
 
-  const matchingRoots: Array<{ root: TopicSummary; rollup: TopicFamilyRollup }> =
-    [];
+  interface CandidateFamily {
+    root: TopicSummary;
+    rollup: TopicFamilyRollup;
+    isSyntheticHost?: boolean;
+    primaryTopicName?: string;
+  }
+
+  const matchedFamilies: CandidateFamily[] = [];
+  const standaloneBuckets = new Map<
+    string,
+    { spec: HostCoordinatorSpec; items: Array<{ root: TopicSummary; rollup: TopicFamilyRollup }> }
+  >();
+
   for (const root of hierarchy.roots) {
     const rollup = hierarchy.rollups.get(root.name);
     if (!rollup) continue;
-    if (scope === "orchestrated" && !hasPeerCollaboration(root, rollup)) {
-      continue;
-    }
     if (!matchRootFamily(root, rollup, filters).matched) continue;
-    matchingRoots.push({ root, rollup });
+
+    if (rollup.descendants.length === 0) {
+      const coord = resolveTopicHost(root, scopeOfTopic);
+      if (coord) {
+        const bucket = standaloneBuckets.get(coord.key);
+        if (bucket) bucket.items.push({ root, rollup });
+        else standaloneBuckets.set(coord.key, { spec: coord, items: [{ root, rollup }] });
+        continue;
+      }
+    }
+    matchedFamilies.push({ root, rollup });
   }
+
+  // Group standalone peer roots uniformly under their Host Coordinator (for 1..N peers!)
+  // so even a single `/peer` dispatch clearly shows `Main Agent -> 1 sub-peer` rather than
+  // pretending the sub-peer is an orphan root.
+  for (const { spec, items } of standaloneBuckets.values()) {
+    const sorted = [...items].sort((a, b) =>
+      compareStableChildren(a.root, b.root),
+    );
+    const waves: Array<Array<{ root: TopicSummary; rollup: TopicFamilyRollup }>> = [];
+    for (const item of sorted) {
+      const prevWave = waves[waves.length - 1];
+      if (!prevWave) {
+        waves.push([item]);
+        continue;
+      }
+      const prev = prevWave[prevWave.length - 1];
+      const bothLive =
+        isActiveFamilyStatus(prev.rollup.effectiveStatus) &&
+        isActiveFamilyStatus(item.rollup.effectiveStatus);
+      const prevMs = stableCreatedMs(prev.root);
+      const curMs = stableCreatedMs(item.root);
+      const withinBurst =
+        Number.isFinite(prevMs) &&
+        Number.isFinite(curMs) &&
+        Math.abs(curMs - prevMs) <= WAVE_GAP_MS;
+      if (bothLive || withinBurst) {
+        prevWave.push(item);
+      } else {
+        waves.push([item]);
+      }
+    }
+    for (const wave of waves) {
+      matchedFamilies.push(
+        synthesizeHostFamily(
+          spec,
+          wave.map((entry) => entry.root),
+        ),
+      );
+    }
+  }
+
+  const matchingRoots = matchedFamilies.filter((entry) => {
+    if (scope !== "orchestrated") return true;
+    if (entry.isSyntheticHost) {
+      return entry.rollup.counts.total >= 2;
+    }
+    return hasPeerCollaboration(entry.root, entry.rollup);
+  });
 
   const activeItems = matchingRoots
     .filter(({ rollup }) => isActiveFamilyStatus(rollup.effectiveStatus))
@@ -443,8 +703,11 @@ export function buildCanvasGraph(
           return compareStableClusters(a, b);
         })
       : chosenBase;
-  const rawClusters = chosen.map(({ root, rollup }) =>
-    layoutSingleCluster(root, rollup, hierarchy.parentOf),
+  const rawClusters = chosen.map((entry) =>
+    layoutSingleCluster(entry.root, entry.rollup, hierarchy.parentOf, {
+      isSyntheticHost: entry.isSyntheticHost,
+      primaryTopicName: entry.primaryTopicName,
+    }),
   );
 
   // Arrange clusters in 1 column for 1-2 items, or 2 balanced masonry columns for 3+ items
@@ -502,7 +765,11 @@ export function buildCanvasGraph(
         x: nx,
         y: ny,
       });
-      if (node.kind !== "board" && node.topic?.status === "running") {
+      if (
+        node.kind !== "board" &&
+        node.kind !== "host" &&
+        node.topic?.status === "running"
+      ) {
         runningNodes += 1;
       }
       cMinX = Math.min(cMinX, nx - CLUSTER_PAD_X);
@@ -521,6 +788,8 @@ export function buildCanvasGraph(
       height: cMaxY - cMinY,
       activeCount: raw.activeCount,
       isLive: raw.isLive,
+      isSyntheticHost: raw.isSyntheticHost,
+      primaryTopicName: raw.primaryTopicName,
     });
 
     edges.push(...raw.edges);

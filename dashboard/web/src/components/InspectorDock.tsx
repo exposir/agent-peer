@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import { statusTone } from "../lib/format";
+import type { LatestEventMap } from "../hooks/use-latest-events";
 import { cn } from "../lib/utils";
 import type { NavTransition } from "../store/use-dashboard-store";
-import type { TopicSummary } from "../types";
+import type { ScopeState, TopicSummary } from "../types";
 import { Inspector } from "./Inspector";
 
 function shortTopicLabel(name: string, parentName?: string | null) {
@@ -40,6 +41,8 @@ interface StackMenuItem {
 
 export interface InspectorDockProps {
   topics: TopicSummary[];
+  scopes?: ScopeState[];
+  latestEvents?: LatestEventMap;
   topicStack: string[];
   navHistory: string[][];
   navIndex: number;
@@ -62,6 +65,8 @@ export interface InspectorDockProps {
 
 export function InspectorDock({
   topics,
+  scopes,
+  latestEvents,
   topicStack,
   navHistory,
   navIndex,
@@ -356,6 +361,8 @@ export function InspectorDock({
       >
         <Inspector
           topics={topics}
+          scopes={scopes}
+          latestEvents={latestEvents}
           selectedTopic={activeTopic}
           parentPaneTopic={parentPaneTopic}
           paneDepth={activeIndex}

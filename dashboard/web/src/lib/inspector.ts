@@ -35,10 +35,16 @@ export function defaultInspectorTab(
     "status" | "hasPlan" | "branches" | "parent" | "hasBoard" | "boardSummary"
   > | null,
   detail?: TopicDetail | null,
-  options?: { role?: "primary" | "drilled"; sameFamilyAsParent?: boolean },
+  options?: {
+    role?: "primary" | "drilled";
+    sameFamilyAsParent?: boolean;
+    hasActiveDescendants?: boolean;
+  },
 ): InspectorTab {
   if (!topic) return "transcript";
-  if (LIVE_DEFAULT_STATUSES.has(topic.status)) return "live";
+  if (LIVE_DEFAULT_STATUSES.has(topic.status) || options?.hasActiveDescendants) {
+    return "live";
+  }
   if (
     topic.hasPlan ||
     Boolean(detail?.plan?.nodes?.length) ||

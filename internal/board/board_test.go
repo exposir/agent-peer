@@ -317,3 +317,105 @@ func TestTaskSplitShowStats(t *testing.T) {
 		t.Fatalf("task list format: %s", tl)
 	}
 }
+
+func TestTaskDAGDependenciesAndRefuteBlocking(t *testing.T) {
+	dir := t.TempDir()
+	// Diamond DAG: T1 -> {T2, T3} -> T4
+	t1, err := TaskAddDeps(dir, "API 契约设计", "定义接口", nil, nil, "", "", "lead", "dag", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := TaskAddDeps(dir, "后端实现", "实现路由", nil, []int{t1}, "", "", "lead", "dag", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t3, err := TaskAddDeps(dir, "前端实现", "接入 UI", nil, []int{t1}, "", "", "lead", "dag", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t4, err := TaskAddDeps(dir, "端到端联调验收", "跑通全链路", nil, []int{t2, t3}, "", "", "lead", "dag", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Nonexistent dependency rejected
+	if _, err := TaskAddDeps(dir, "无效依赖", "", nil, []int{999}, "", "", "lead", "dag", false); err == nil {
+		t.Fatalf("expected error for missing dependency #999")
+	}
+
+	// Explicit claim of blocked T2 or T4 must fail with ErrConflict
+	if _, err := TaskClaim(dir, "w2", "dag", &t2); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict claiming blocked T2, got %v", err)
+	}
+	if _, err := TaskClaim(dir, "w4", "dag", &t4); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict claiming blocked T4, got %v", err)
+	}
+
+	// Auto-claim picks ONLY T1; second auto-claim blocks while T1 is claimed
+	c1, err := TaskClaim(dir, "w1", "dag", nil)
+	if err != nil || c1.ID != t1 {
+		t.Fatalf("first auto-claim got %+v err=%v, want T#%d", c1, err, t1)
+	}
+	if _, err := TaskClaim(dir, "w2", "dag", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second auto-claim should be blocked while T1 unproved, got %v", err)
+	}
+
+	// Proving T1 unlocks T2 and T3 in parallel, while T4 stays blocked
+	if _, err := TaskUpdate(dir, t1, "proved", "w1", "契约冻结", "dag", ""); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := TaskClaim(dir, "w2", "dag", nil)
+	if err != nil || c2.ID != t2 {
+		t.Fatalf("expected T2 unlocked, got %+v err=%v", c2, err)
+	}
+	c3, err := TaskClaim(dir, "w3", "dag", nil)
+	if err != nil || c3.ID != t3 {
+		t.Fatalf("expected T3 unlocked, got %+v err=%v", c3, err)
+	}
+	if _, err := TaskClaim(dir, "w4", "dag", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("T4 must stay blocked while T2/T3 claimed, got %v", err)
+	}
+
+	// T3 proved + T2 refuted -> T4 must STILL stay blocked!
+	if _, err := TaskUpdate(dir, t3, "proved", "w3", "前端完成", "dag", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskUpdate(dir, t2, "refuted", "w2", "发现鉴权漏洞", "dag", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaim(dir, "w4", "dag", nil); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "等待前置依赖") {
+		t.Fatalf("T4 should remain blocked when T2 refuted, got %v", err)
+	}
+
+	// Reopen & prove T2 -> T4 unlocks cleanly
+	if _, err := TaskUpdate(dir, t2, "open", "", "重新修复", "dag", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaim(dir, "w2", "dag", &t2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskUpdate(dir, t2, "proved", "w2", "漏洞已修", "dag", ""); err != nil {
+		t.Fatal(err)
+	}
+	c4, err := TaskClaim(dir, "w4", "dag", nil)
+	if err != nil || c4.ID != t4 {
+		t.Fatalf("expected T4 unlocked after T2+T3 proved, got %+v err=%v", c4, err)
+	}
+	if len(c4.DependsOn) != 2 || c4.DependsOn[0] != t2 || c4.DependsOn[1] != t3 {
+		t.Fatalf("unexpected T4 DependsOn: %+v", c4.DependsOn)
+	}
+
+	// Verify tasks.json mirror and FormatTaskList preserve DAG dependencies
+	counts, list, err := TaskList(dir, "", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl := FormatTaskList("dag", counts, list)
+	if !strings.Contains(tl, "after=#2,#3") {
+		t.Fatalf("expected after=#2,#3 in task list:\n%s", tl)
+	}
+	mirrorRaw, err := os.ReadFile(filepath.Join(dir, "tasks.json"))
+	if err != nil || !strings.Contains(string(mirrorRaw), `"depends_on"`) {
+		t.Fatalf("tasks.json mirror missing depends_on: err=%v body=%s", err, string(mirrorRaw))
+	}
+}

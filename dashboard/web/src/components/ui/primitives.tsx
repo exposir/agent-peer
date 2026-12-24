@@ -20,17 +20,14 @@ export function Badge({
   mono = false,
   className,
   children,
-  title,
-}: {
+  ...rest
+}: React.HTMLAttributes<HTMLSpanElement> & {
   tone?: BadgeTone;
   mono?: boolean;
-  className?: string;
-  children: React.ReactNode;
-  title?: string;
 }) {
   return (
     <span
-      title={title}
+      {...rest}
       className={cn(
         "inline-flex h-[20px] items-center gap-1 rounded-[var(--radius-sm)] border px-1.5 text-[10.5px] font-medium leading-none whitespace-nowrap",
         mono && "font-mono tabular",

@@ -217,4 +217,144 @@ describe("@partition canvas-layout DAG engine", () => {
     expect(path.startsWith("M 300 150 C ")).toBe(true);
     expect(path.endsWith(", 400 250")).toBe(true);
   });
+
+  it("groups concurrent standalone topics from the same host scope into a synthetic Host Coordinator cluster and splits distant waves", () => {
+    const topics = [
+      // Wave 1 (16:17, idle)
+      makeTopic("claude-20261224-161728", "idle", {
+        cwd: "/Users/expo/ai-home/repos/meego-all",
+        repoName: "meego-all",
+        created: "2026-12-24T16:17:28Z",
+        updatedAt: "2026-12-24T16:25:00Z",
+      }),
+      makeTopic("claude-20261224-161729", "idle", {
+        cwd: "/Users/expo/ai-home/repos/meego-all",
+        repoName: "meego-all",
+        created: "2026-12-24T16:17:29Z",
+        updatedAt: "2026-12-24T16:26:00Z",
+      }),
+      // Wave 2 (17:12, 55 min later, 4 running)
+      makeTopic("claude-20261224-171258", "running", {
+        cwd: "/Users/expo/ai-home/repos/meego-all",
+        repoName: "meego-all",
+        created: "2026-12-24T17:12:58Z",
+        updatedAt: "2026-12-24T17:20:00Z",
+      }),
+      makeTopic("claude-20261224-171258-2", "running", {
+        cwd: "/Users/expo/ai-home/repos/meego-all",
+        repoName: "meego-all",
+        created: "2026-12-24T17:12:58Z",
+        updatedAt: "2026-12-24T17:20:01Z",
+      }),
+      makeTopic("claude-20261224-171259", "running", {
+        cwd: "/Users/expo/ai-home/repos/meego-all",
+        repoName: "meego-all",
+        created: "2026-12-24T17:12:59Z",
+        updatedAt: "2026-12-24T17:20:02Z",
+      }),
+      makeTopic("claude-20261224-171301", "running", {
+        cwd: "/Users/expo/ai-home/repos/meego-all",
+        repoName: "meego-all",
+        created: "2026-12-24T17:13:01Z",
+        updatedAt: "2026-12-24T17:20:03Z",
+      }),
+      // Single unrelated solo topic (must stay solo, NOT grouped)
+      makeTopic("claude-20261224-165918", "running", {
+        cwd: "/Users/expo/ai-home/repos/cloudflare-page",
+        repoName: "cloudflare-page",
+        created: "2026-12-24T16:59:18Z",
+        updatedAt: "2026-12-24T17:20:04Z",
+      }),
+      // Two ensemble workers sharing one worktree
+      makeTopic("ens-run_aaa", "running", {
+        cwd: "/Users/expo/.ensemble/worktrees/run_9ccf15a3",
+        repoName: "run_9ccf15a3",
+        created: "2026-12-24T17:15:00Z",
+        updatedAt: "2026-12-24T17:20:05Z",
+      }),
+      makeTopic("ens-run_bbb", "running", {
+        cwd: "/Users/expo/.ensemble/worktrees/run_9ccf15a3",
+        repoName: "run_9ccf15a3",
+        created: "2026-12-24T17:15:30Z",
+        updatedAt: "2026-12-24T17:20:06Z",
+      }),
+    ];
+
+    const scopes = [
+      {
+        scope: "agy-10de8786-ec8b-4c87-be00-42028f8005cd",
+        lastAgent: "claude",
+        current: { claude: "claude-20261224-171301" },
+        topics: [
+          "claude-20261224-161728",
+          "claude-20261224-161729",
+          "claude-20261224-171258",
+          "claude-20261224-171258-2",
+          "claude-20261224-171259",
+          "claude-20261224-171301",
+        ],
+      },
+      {
+        scope: "agy-other",
+        lastAgent: "claude",
+        current: { claude: "claude-20261224-165918" },
+        topics: ["claude-20261224-165918"],
+      },
+    ];
+
+    // Active mode + orchestrated scope hides 1-peer cloudflare-page,
+    // keeps BOTH synthesized multi-peer host cluster (4 meego-all) AND ensemble cluster (2 workers)
+    const activeOrch = buildCanvasGraph(topics, EMPTY_FILTERS, {
+      mode: "active",
+      boardScope: "orchestrated",
+      scopes,
+    });
+    expect(activeOrch.clusters).toHaveLength(2);
+    const hostCluster = activeOrch.clusters.find((c) =>
+      c.id.includes("agy-10de8786"),
+    )!;
+    expect(hostCluster.isSyntheticHost).toBe(true);
+    expect(hostCluster.rollup.counts.total).toBe(4);
+    const ensCluster = activeOrch.clusters.find((c) =>
+      c.id.includes("ensemble:run_9ccf15a3"),
+    )!;
+    expect(ensCluster.root.displayTitle).toBe("Ensemble · run_9ccf15a3");
+    expect(activeOrch.counts.runningNodes).toBe(6);
+    expect(
+      activeOrch.nodes.some((n) => n.kind === "board"),
+    ).toBe(false);
+
+    // Active mode + default `roots` scope ALSO wraps 1-peer host-scoped topic under its Host Coordinator
+    // (eliminates the `>= 2` special case so 1-peer dispatches clearly show Main Agent -> 1 sub-peer!)
+    const activeRoots = buildCanvasGraph(topics, EMPTY_FILTERS, {
+      mode: "active",
+      boardScope: "roots",
+      scopes,
+    });
+    expect(activeRoots.clusters).toHaveLength(3);
+    const singlePeerCluster = activeRoots.clusters.find((c) =>
+      c.id.includes("agy-other"),
+    )!;
+    expect(singlePeerCluster.isSyntheticHost).toBe(true);
+    expect(singlePeerCluster.rollup.counts.total).toBe(1);
+    const singlePeerNodes = activeRoots.nodes.filter(
+      (n) => n.clusterId === singlePeerCluster.id,
+    );
+    expect(singlePeerNodes.map((n) => n.kind)).toEqual(["host", "child"]);
+    expect(
+      activeRoots.edges.filter((e) => e.clusterId === singlePeerCluster.id),
+    ).toHaveLength(1);
+
+    // Recent mode separates Wave 1 (16:17, 2 workers) and Wave 2 (17:12, 4 workers)
+    const recentAll = buildCanvasGraph(topics, EMPTY_FILTERS, {
+      mode: "recent",
+      boardScope: "orchestrated",
+      scopes,
+    });
+    const agyWaves = recentAll.clusters.filter((c) =>
+      c.id.includes("agy-10de8786"),
+    );
+    expect(agyWaves).toHaveLength(2);
+    expect(agyWaves.map((w) => w.rollup.counts.total).sort()).toEqual([2, 4]);
+  });
 });

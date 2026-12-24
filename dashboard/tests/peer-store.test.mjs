@@ -484,6 +484,56 @@ test("overview reads config, scopes, resource locks, and quota totals", async (t
   assert.deepEqual(overview.stats.byAgent, { codex: 1 });
 });
 
+test("overview.scopes includes .topics list when present for host-level grouping", async (t) => {
+  const { peerHome } = await fixture(t);
+  await write(
+    path.join(peerHome, "current", "agy-10de8786", ".topics"),
+    "claude-20261224-171258\nclaude-20261224-171259\n",
+  );
+  await write(
+    path.join(peerHome, "current", "agy-10de8786", "claude"),
+    "claude-20261224-171259\n",
+  );
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const overview = await store.getOverview();
+  assert.deepEqual(overview.scopes, [
+    {
+      scope: "agy-10de8786",
+      lastAgent: null,
+      current: { claude: "claude-20261224-171259" },
+      topics: ["claude-20261224-171258", "claude-20261224-171259"],
+    },
+  ]);
+});
+
+test("boardTasks exposes DAG dependsOn and nested depth-2 branch resolves top root board", async (t) => {
+  const { peerHome } = await fixture(t);
+  await write(path.join(peerHome, "topics", "arch", "meta"), "agent=claude\nsession=s0\ncwd=/tmp/r\n");
+  await write(path.join(peerHome, "topics", "arch", "branches"), "arch.b1-lead\n");
+  await write(
+    path.join(peerHome, "topics", "arch", "tasks.json"),
+    JSON.stringify({
+      topic: "arch",
+      tasks: [
+        { id: 1, title: "Spec", status: "proved" },
+        { id: 2, title: "Backend", status: "open", depends_on: [1] },
+        { id: 3, title: "Integration", status: "open", depends_on: [1, 2] },
+      ],
+    }),
+  );
+  await write(path.join(peerHome, "topics", "arch.b1-lead", "meta"), "agent=claude\nsession=s1\ncwd=/tmp/r\n");
+  await write(path.join(peerHome, "topics", "arch.b1-lead", "parent"), "arch\n");
+  await write(path.join(peerHome, "topics", "arch.b1-lead", "branches"), "arch.b1-lead.b1-sub\n");
+  await write(path.join(peerHome, "topics", "arch.b1-lead.b1-sub", "meta"), "agent=claude\nsession=s2\ncwd=/tmp/r\n");
+  await write(path.join(peerHome, "topics", "arch.b1-lead.b1-sub", "parent"), "arch.b1-lead\n");
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const subDetail = await store.getTopic("arch.b1-lead.b1-sub");
+  assert.equal(subDetail.boardTasks.length, 3);
+  assert.deepEqual(subDetail.boardTasks[1].dependsOn, [1]);
+  assert.deepEqual(subDetail.boardTasks[2].dependsOn, [1, 2]);
+});
+
 test("codex NDJSON maps to session/thinking/tool/result/text/usage events", () => {
   const file = "001-codex.log";
   const text = [

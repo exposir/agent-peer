@@ -292,6 +292,7 @@ func ensureSchema(h *handle) error {
 				result     TEXT NOT NULL DEFAULT '',
 				verify_cmd TEXT NOT NULL DEFAULT '',
 				verify_cwd TEXT NOT NULL DEFAULT '',
+				depends_on TEXT NOT NULL DEFAULT '',
 				created_at TEXT NOT NULL,
 				updated_at TEXT NOT NULL
 			)`,
@@ -306,6 +307,7 @@ func ensureSchema(h *handle) error {
 			return struct{}{}, err
 		}
 		hasVerifyCWD := false
+		hasDependsOn := false
 		for rows.Next() {
 			var cid int
 			var name, ctype string
@@ -319,6 +321,9 @@ func ensureSchema(h *handle) error {
 			if name == "verify_cwd" {
 				hasVerifyCWD = true
 			}
+			if name == "depends_on" {
+				hasDependsOn = true
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -327,6 +332,11 @@ func ensureSchema(h *handle) error {
 		rows.Close()
 		if !hasVerifyCWD {
 			if _, err := c.ExecContext(ctx, "ALTER TABLE tasks ADD COLUMN verify_cwd TEXT NOT NULL DEFAULT ''"); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if !hasDependsOn {
+			if _, err := c.ExecContext(ctx, "ALTER TABLE tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT ''"); err != nil {
 				return struct{}{}, err
 			}
 		}
@@ -702,16 +712,117 @@ func mirrorJSONL(rootDir string, p Post) error {
 	})
 }
 
-const taskCols = "id, parent_id, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at"
+const taskCols = "id, parent_id, depends_on, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at"
+
+func parseDependsOn(raw string) []int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	seen := map[int]bool{}
+	var out []int
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		part = strings.TrimPrefix(part, "T#")
+		part = strings.TrimPrefix(part, "#")
+		if part == "" {
+			continue
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n <= 0 || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	sort.Ints(out)
+	return out
+}
+
+func formatDependsOn(ids []int) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	seen := map[int]bool{}
+	clean := make([]int, 0, len(ids))
+	for _, n := range ids {
+		if n > 0 && !seen[n] {
+			seen[n] = true
+			clean = append(clean, n)
+		}
+	}
+	sort.Ints(clean)
+	parts := make([]string, len(clean))
+	for i, n := range clean {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ",")
+}
+
+func formatDepRefs(ids []int) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	parts := make([]string, len(ids))
+	for i, n := range ids {
+		parts[i] = fmt.Sprintf("#%d", n)
+	}
+	return strings.Join(parts, ",")
+}
+
+func taskDepsReady(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, deps []int) (ready bool, pending []int, refuted []int, err error) {
+	if len(deps) == 0 {
+		return true, nil, nil, nil
+	}
+	ph := make([]string, len(deps))
+	args := make([]any, len(deps))
+	for i, id := range deps {
+		ph[i] = "?"
+		args[i] = id
+	}
+	rows, err := q.QueryContext(ctx, "SELECT id, status FROM tasks WHERE id IN ("+strings.Join(ph, ",")+")", args...)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	defer rows.Close()
+	statusByID := make(map[int]string, len(deps))
+	for rows.Next() {
+		var id int
+		var st string
+		if err := rows.Scan(&id, &st); err != nil {
+			return false, nil, nil, err
+		}
+		statusByID[id] = st
+	}
+	if err := rows.Err(); err != nil {
+		return false, nil, nil, err
+	}
+	for _, id := range deps {
+		st := statusByID[id]
+		if st == "proved" {
+			continue
+		}
+		if st == "refuted" {
+			refuted = append(refuted, id)
+		} else {
+			pending = append(pending, id)
+		}
+	}
+	return len(pending) == 0 && len(refuted) == 0, pending, refuted, nil
+}
 
 func scanTaskRow(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var parent sql.NullInt64
-	err := sc.Scan(&t.ID, &parent, &t.Title, &t.Body, &t.Status, &t.Owner, &t.Result, &t.VerifyCmd, &t.VerifyCWD, &t.CreatedAt, &t.UpdatedAt)
+	var dependsRaw string
+	err := sc.Scan(&t.ID, &parent, &dependsRaw, &t.Title, &t.Body, &t.Status, &t.Owner, &t.Result, &t.VerifyCmd, &t.VerifyCWD, &t.CreatedAt, &t.UpdatedAt)
 	if parent.Valid {
 		v := int(parent.Int64)
 		t.ParentID = &v
 	}
+	t.DependsOn = parseDependsOn(dependsRaw)
 	return t, err
 }
 
@@ -1069,8 +1180,13 @@ func zeroStatusCounts() map[string]int {
 	return m
 }
 
-// TaskAdd mirrors board.py task-add.
+// TaskAdd mirrors board.py task-add without explicit DAG dependencies.
 func TaskAdd(rootDir, title, body string, parentID *int, verifyCmd, verifyCWD, author, topic string, noPost bool) (int, error) {
+	return TaskAddDeps(rootDir, title, body, parentID, nil, verifyCmd, verifyCWD, author, topic, noPost)
+}
+
+// TaskAddDeps adds a task with optional DAG dependency IDs (all must exist; guaranteed acyclic by autoincrement order).
+func TaskAddDeps(rootDir, title, body string, parentID *int, dependsOn []int, verifyCmd, verifyCWD, author, topic string, noPost bool) (int, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return 0, errf("task add 需要标题")
@@ -1086,6 +1202,8 @@ func TaskAdd(rootDir, title, body string, parentID *int, verifyCmd, verifyCWD, a
 		return 0, err
 	}
 	defer h.Close()
+	depNorm := parseDependsOn(formatDependsOn(dependsOn))
+	depCSV := formatDependsOn(depNorm)
 	ts := nowISO()
 	tid, err := withTx(h, func(c *sql.Conn) (int, error) {
 		ctx := context.Background()
@@ -1099,7 +1217,17 @@ func TaskAdd(rootDir, title, body string, parentID *int, verifyCmd, verifyCWD, a
 				return 0, err
 			}
 		}
-		res, err := c.ExecContext(ctx, "INSERT INTO tasks(parent_id, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at) VALUES(?,?,?,'open','','',?,?,?,?)", nullInt(parentID), title, body, verifyCmd, verifyCWD, ts, ts)
+		for _, depID := range depNorm {
+			var exists int
+			err := c.QueryRowContext(ctx, "SELECT id FROM tasks WHERE id=?", depID).Scan(&exists)
+			if err == sql.ErrNoRows {
+				return 0, errf("前置依赖任务 #%d 不存在", depID)
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+		res, err := c.ExecContext(ctx, "INSERT INTO tasks(parent_id, depends_on, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at) VALUES(?,?,?,?,'open','','',?,?,?,?)", nullInt(parentID), depCSV, title, body, verifyCmd, verifyCWD, ts, ts)
 		if err != nil {
 			return 0, err
 		}
@@ -1110,9 +1238,16 @@ func TaskAdd(rootDir, title, body string, parentID *int, verifyCmd, verifyCWD, a
 		return 0, err
 	}
 	if !noPost {
-		pnote := ""
+		var metaParts []string
 		if parentID != nil {
-			pnote = fmt.Sprintf("（子任务，parent=#%d）", *parentID)
+			metaParts = append(metaParts, fmt.Sprintf("子任务，parent=#%d", *parentID))
+		}
+		if len(depNorm) > 0 {
+			metaParts = append(metaParts, fmt.Sprintf("after=%s", formatDepRefs(depNorm)))
+		}
+		pnote := ""
+		if len(metaParts) > 0 {
+			pnote = "（" + strings.Join(metaParts, "，") + "）"
 		}
 		text := fmt.Sprintf("新增任务 T#%d%s: %s", tid, pnote, title)
 		if body != "" {
@@ -1128,7 +1263,7 @@ func TaskAdd(rootDir, title, body string, parentID *int, verifyCmd, verifyCWD, a
 	return tid, nil
 }
 
-// TaskClaim mirrors board.py task-claim.
+// TaskClaim mirrors board.py task-claim, enforcing DAG depends_on readiness atomically.
 func TaskClaim(rootDir, owner, topic string, taskID *int) (Task, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
@@ -1144,12 +1279,37 @@ func TaskClaim(rootDir, owner, topic string, taskID *int) (Task, error) {
 	defer h.Close()
 	ts := nowISO()
 	type claimRes struct {
-		task  Task
-		found bool
+		task     Task
+		found    bool
+		blockMsg string
 	}
 	cr, err := withTx(h, func(c *sql.Conn) (claimRes, error) {
 		ctx := context.Background()
 		if taskID != nil {
+			cur, gerr := getTask(ctx, c, *taskID)
+			if gerr == sql.ErrNoRows {
+				return claimRes{found: false}, nil
+			}
+			if gerr != nil {
+				return claimRes{}, gerr
+			}
+			if cur.Status != "open" {
+				return claimRes{found: false}, nil
+			}
+			ready, pending, refuted, derr := taskDepsReady(ctx, c, cur.DependsOn)
+			if derr != nil {
+				return claimRes{}, derr
+			}
+			if !ready {
+				var parts []string
+				if len(pending) > 0 {
+					parts = append(parts, "等待 "+formatDepRefs(pending))
+				}
+				if len(refuted) > 0 {
+					parts = append(parts, "前置已驳回 "+formatDepRefs(refuted))
+				}
+				return claimRes{found: false, blockMsg: fmt.Sprintf("任务 #%d 前置依赖未就绪（%s）", *taskID, strings.Join(parts, "；"))}, nil
+			}
 			res, err := c.ExecContext(ctx, "UPDATE tasks SET status='claimed', owner=?, updated_at=? WHERE id=? AND status='open'", owner, ts, *taskID)
 			if err != nil {
 				return claimRes{}, err
@@ -1164,32 +1324,46 @@ func TaskClaim(rootDir, owner, topic string, taskID *int) (Task, error) {
 			}
 			return claimRes{task: t, found: true}, nil
 		}
-		var tid int
-		err := c.QueryRowContext(ctx, "SELECT id FROM tasks WHERE status='open' ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END DESC, id ASC LIMIT 1").Scan(&tid)
-		if err == sql.ErrNoRows {
-			return claimRes{found: false}, nil
+		openTasks, qerr := queryTasks(ctx, c, "SELECT "+taskCols+" FROM tasks WHERE status='open' ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END DESC, id ASC")
+		if qerr != nil {
+			return claimRes{}, qerr
 		}
-		if err != nil {
-			return claimRes{}, err
+		blockedCount := 0
+		for _, cand := range openTasks {
+			ready, _, _, derr := taskDepsReady(ctx, c, cand.DependsOn)
+			if derr != nil {
+				return claimRes{}, derr
+			}
+			if !ready {
+				blockedCount++
+				continue
+			}
+			res, err := c.ExecContext(ctx, "UPDATE tasks SET status='claimed', owner=?, updated_at=? WHERE id=? AND status='open'", owner, ts, cand.ID)
+			if err != nil {
+				return claimRes{}, err
+			}
+			n, _ := res.RowsAffected()
+			if n == 0 {
+				continue
+			}
+			t, err := getTask(ctx, c, cand.ID)
+			if err != nil {
+				return claimRes{}, err
+			}
+			return claimRes{task: t, found: true}, nil
 		}
-		res, err := c.ExecContext(ctx, "UPDATE tasks SET status='claimed', owner=?, updated_at=? WHERE id=? AND status='open'", owner, ts, tid)
-		if err != nil {
-			return claimRes{}, err
+		if blockedCount > 0 {
+			return claimRes{found: false, blockMsg: fmt.Sprintf("当前无依赖已就绪的 open 任务（%d 个任务正等待前置依赖）", blockedCount)}, nil
 		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
-			return claimRes{found: false}, nil
-		}
-		t, err := getTask(ctx, c, tid)
-		if err != nil {
-			return claimRes{}, err
-		}
-		return claimRes{task: t, found: true}, nil
+		return claimRes{found: false}, nil
 	})
 	if err != nil {
 		return Task{}, err
 	}
 	if !cr.found {
+		if cr.blockMsg != "" {
+			return Task{}, conflictf("%s", cr.blockMsg)
+		}
 		if taskID != nil {
 			return Task{}, conflictf("任务 #%d 不可认领（不存在或已被认领）", *taskID)
 		}
@@ -1646,6 +1820,10 @@ func FormatTaskList(topic string, counts map[string]int, tasks []Task) string {
 		if t.ParentID != nil {
 			parentS = fmt.Sprintf(" <- T#%d", *t.ParentID)
 		}
+		afterS := ""
+		if len(t.DependsOn) > 0 {
+			afterS = " after=" + formatDepRefs(t.DependsOn)
+		}
 		ownerS := ""
 		if t.Owner != "" {
 			ownerS = " @" + t.Owner
@@ -1654,7 +1832,7 @@ func FormatTaskList(topic string, counts map[string]int, tasks []Task) string {
 		if t.Result != "" {
 			resS = " | " + compactText(t.Result, 140)
 		}
-		sb.WriteString(fmt.Sprintf("- T#%d [%s]%s%s: %s%s\n", t.ID, t.Status, ownerS, parentS, t.Title, resS))
+		sb.WriteString(fmt.Sprintf("- T#%d [%s]%s%s%s: %s%s\n", t.ID, t.Status, ownerS, parentS, afterS, t.Title, resS))
 	}
 	return sb.String()
 }

@@ -39,10 +39,11 @@ import {
 } from "../lib/board";
 import { planTopicDrop } from "../lib/board-dnd";
 import { boardCollisionDetection } from "../lib/dnd-collision";
+import { buildScopeLookup, resolveTopicHost } from "../lib/host-scope";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import { useToastStore } from "../store/use-toast-store";
 import type { LatestEventMap } from "../hooks/use-latest-events";
-import type { TopicSummary } from "../types";
+import type { ScopeState, TopicSummary } from "../types";
 import { cn } from "../lib/utils";
 import { useTopicCloseActions } from "../hooks/use-topic-close-actions";
 import { useVirtualWindow } from "../hooks/use-virtual-window";
@@ -69,6 +70,7 @@ function SortableColumn({
   column,
   index,
   topics,
+  scopeLookup,
   latestEvents,
   selectedTopic,
   activeDragType,
@@ -80,6 +82,7 @@ function SortableColumn({
   column: BoardColumnModel;
   index: number;
   topics: TopicSummary[];
+  scopeLookup: Map<string, string>;
   latestEvents: LatestEventMap;
   selectedTopic: string | null;
   activeDragType: "column" | "topic" | null;
@@ -292,6 +295,12 @@ function SortableColumn({
                       key={topic.name}
                       topic={topic}
                       columnId={column.id}
+                      hostLabel={
+                        !topic.parent
+                          ? resolveTopicHost(topic, scopeLookup)?.shortLabel ??
+                            null
+                          : null
+                      }
                       latestEvent={latestEvents[topic.name]}
                       latestEvents={latestEvents}
                       family={column.rollups?.get(topic.name)}
@@ -317,17 +326,20 @@ function SortableColumn({
 
 export function BoardView({
   topics,
+  scopes,
   latestEvents,
   onSelect,
   onSelectChild,
   onRefresh,
 }: {
   topics: TopicSummary[];
+  scopes?: ScopeState[];
   latestEvents: LatestEventMap;
   onSelect: (name: string) => void;
   onSelectChild?: (rootName: string, childName: string, fullPath?: string[]) => void;
   onRefresh?: () => void;
 }) {
+  const scopeLookup = useMemo(() => buildScopeLookup(scopes), [scopes]);
   const filters = useDashboardStore((state) => state.filters);
   const boardScope = useDashboardStore((state) => state.boardScope);
   const columnOrder = useDashboardStore((state) => state.columnOrder);
@@ -473,6 +485,7 @@ export function BoardView({
               column={column}
               index={index}
               topics={column.topics}
+              scopeLookup={scopeLookup}
               latestEvents={latestEvents}
               selectedTopic={selectedTopic}
               activeDragType={activeDrag?.type || null}

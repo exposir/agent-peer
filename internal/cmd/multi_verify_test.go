@@ -1404,4 +1404,92 @@ func TestDiscussAsyncSkipsDoomedShortTailTurnAndCapsPerTurnTimeout(t *testing.T)
 			t.Fatalf("expected per-turn TimeoutSec=45 (not 135), got %d", got)
 		}
 	})
+
+	t.Run("diamond-dag-dependency-pipeline", func(t *testing.T) {
+		app, _, _, _ := newTestApp(t, "")
+		work := t.TempDir()
+		pdir := makeTopic(t, app.Cfg, "root-dag", "qoder", "sid-rdag", work)
+
+		// Diamond DAG: T1 -> {T2, T3} -> T4
+		t1, err := board.TaskAddDeps(pdir, "T1_SPEC", "契约设计", nil, nil, "", "", "coord", "root-dag", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t2, err := board.TaskAddDeps(pdir, "T2_BACKEND", "后端实现", nil, []int{t1}, "", "", "coord", "root-dag", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t3, err := board.TaskAddDeps(pdir, "T3_FRONTEND", "前端实现", nil, []int{t1}, "", "", "coord", "root-dag", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t4, err := board.TaskAddDeps(pdir, "T4_INTEGRATION", "集成联调", nil, []int{t2, t3}, "", "", "coord", "root-dag", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var seqMu sync.Mutex
+		var events []string
+		hookRunAsk(t, func(a *App, opts AskOpts) int {
+			// Identify the specifically claimed task from the prompt's first line
+			// ("...已认领任务 T#N：<title>..."), ignoring the task-pool snapshot lower down.
+			head := strings.SplitN(opts.Msg, "\n", 2)[0]
+			tag := ""
+			for _, tok := range []string{"T1_SPEC", "T2_BACKEND", "T3_FRONTEND", "T4_INTEGRATION"} {
+				if strings.Contains(head, tok) {
+					tag = tok
+					break
+				}
+			}
+			seqMu.Lock()
+			events = append(events, "start:"+tag)
+			seqMu.Unlock()
+			time.Sleep(80 * time.Millisecond)
+			seqMu.Lock()
+			events = append(events, "end:"+tag)
+			seqMu.Unlock()
+			fmt.Fprintf(opts.Out, "done %s\n", tag)
+			return 0
+		})
+
+		dctx := &mvDiscussCtx{
+			a:           app,
+			from:        "root-dag",
+			pdir:        pdir,
+			cwd:         work,
+			scope:       "Sdag",
+			k:           3,
+			optRounds:   4,
+			optTimeout:  30,
+			effParallel: 3,
+			branches: []mvDiscBranch{
+				{name: "root-dag.b1-w1", dir: app.topicDir("root-dag.b1-w1"), cwd: work, tag: "w1", agent: "qoder"},
+				{name: "root-dag.b2-w2", dir: app.topicDir("root-dag.b2-w2"), cwd: work, tag: "w2", agent: "qoder"},
+				{name: "root-dag.b3-w3", dir: app.topicDir("root-dag.b3-w3"), cwd: work, tag: "w3", agent: "qoder"},
+			},
+		}
+		_ = dctx.runAsync()
+
+		counts, tasks, err := board.TaskList(pdir, "", nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if counts["proved"] != 4 || len(tasks) != 4 {
+			t.Fatalf("expected all 4 diamond DAG tasks proved, counts=%v events=%v", counts, events)
+		}
+		idxOf := func(ev string) int {
+			for i, s := range events {
+				if s == ev {
+					return i
+				}
+			}
+			return -1
+		}
+		if !(idxOf("end:T1_SPEC") < idxOf("start:T2_BACKEND") &&
+			idxOf("end:T1_SPEC") < idxOf("start:T3_FRONTEND") &&
+			idxOf("end:T2_BACKEND") < idxOf("start:T4_INTEGRATION") &&
+			idxOf("end:T3_FRONTEND") < idxOf("start:T4_INTEGRATION")) {
+			t.Fatalf("DAG topological ordering violated! events=%v (t1=%d t2=%d t3=%d t4=%d)", events, t1, t2, t3, t4)
+		}
+	})
 }

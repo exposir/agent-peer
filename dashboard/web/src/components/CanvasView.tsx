@@ -24,6 +24,7 @@ import {
   Radio,
   Sparkles,
   TriangleAlert,
+  Waypoints,
 } from "lucide-react";
 
 import type { LatestEventMap } from "../hooks/use-latest-events";
@@ -47,7 +48,7 @@ import { shortChildLabel } from "../lib/hierarchy";
 import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
-import type { TopicSummary } from "../types";
+import type { ScopeState, TopicSummary } from "../types";
 import { Badge, Button } from "./ui/primitives";
 
 const MIN_SCALE = 0.2;
@@ -110,11 +111,13 @@ function nodeTimeText(topic: TopicSummary) {
 
 export function CanvasView({
   topics,
+  scopes,
   latestEvents,
   onSelect,
   onSelectChild,
 }: {
   topics: TopicSummary[];
+  scopes?: ScopeState[];
   latestEvents: LatestEventMap;
   onSelect: (name: string) => void;
   onSelectChild?: (
@@ -158,6 +161,7 @@ export function CanvasView({
       buildCanvasGraph(topics, filters, {
         mode: canvasMode,
         boardScope,
+        scopes,
         recentLimit: 12,
         pinnedClusterOrder,
         nodeOffsets,
@@ -170,6 +174,7 @@ export function CanvasView({
       filters,
       nodeOffsets,
       pinnedClusterOrder,
+      scopes,
       topics,
     ],
   );
@@ -214,6 +219,7 @@ export function CanvasView({
     const fresh = buildCanvasGraph(topics, filters, {
       mode: canvasMode,
       boardScope,
+      scopes,
       recentLimit: 12,
     });
     const el = stageRef.current;
@@ -224,6 +230,7 @@ export function CanvasView({
     boardScope,
     canvasMode,
     filters,
+    scopes,
     stageSize.height,
     stageSize.width,
     topics,
@@ -313,11 +320,26 @@ export function CanvasView({
     return () => el.removeEventListener("wheel", onWheel);
   }, [zoomBy]);
 
+  // Fallback cleanup if pointer releases outside stage before crossing drag threshold
+  useEffect(() => {
+    const clearDrag = () => {
+      if (dragRef.current && !dragRef.current.moved) {
+        dragRef.current = null;
+        setIsPanning(false);
+      }
+    };
+    window.addEventListener("pointerup", clearDrag);
+    window.addEventListener("pointercancel", clearDrag);
+    return () => {
+      window.removeEventListener("pointerup", clearDrag);
+      window.removeEventListener("pointercancel", clearDrag);
+    };
+  }, []);
+
   function startPan(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0 && event.button !== 1) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("[data-canvas-interactive]")) return;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
     dragRef.current = {
       kind: "pan",
       pointerId: event.pointerId,
@@ -336,7 +358,6 @@ export function CanvasView({
   ) {
     if (event.button !== 0) return;
     event.stopPropagation();
-    stageRef.current?.setPointerCapture?.(event.pointerId);
     const origin = nodeOffsets[nodeId] || { dx: 0, dy: 0 };
     dragRef.current = {
       kind: "node",
@@ -355,7 +376,6 @@ export function CanvasView({
   ) {
     if (event.button !== 0) return;
     event.stopPropagation();
-    stageRef.current?.setPointerCapture?.(event.pointerId);
     const origin = clusterOffsets[clusterId] || { dx: 0, dy: 0 };
     dragRef.current = {
       kind: "cluster",
@@ -373,10 +393,19 @@ export function CanvasView({
     if (!drag || drag.pointerId !== event.pointerId) return;
     const rawDx = event.clientX - drag.startClientX;
     const rawDy = event.clientY - drag.startClientY;
-    if (!drag.moved && Math.hypot(rawDx, rawDy) < DRAG_THRESHOLD_PX) {
-      return;
+    if (!drag.moved) {
+      if (Math.hypot(rawDx, rawDy) < DRAG_THRESHOLD_PX) {
+        return;
+      }
+      drag.moved = true;
+      // Lazily capture the pointer ONLY once real drag begins so native click
+      // events on child cards are never retargeted/swallowed by Chromium!
+      try {
+        stageRef.current?.setPointerCapture?.(event.pointerId);
+      } catch {
+        // ignore synthetic/unattached pointer ids
+      }
     }
-    drag.moved = true;
 
     if (drag.kind === "pan") {
       setViewport((prev) => ({
@@ -433,6 +462,14 @@ export function CanvasView({
 
   function handleNodeClick(node: CanvasNode) {
     if (suppressClickRef.current) return;
+    if (node.kind === "host") {
+      if (node.targetTopicName) onSelect(node.targetTopicName);
+      return;
+    }
+    if (node.isSyntheticHost) {
+      if (node.topic) onSelect(node.topic.name);
+      return;
+    }
     if (node.kind === "child" && node.topic && onSelectChild) {
       onSelectChild(node.clusterId, node.topic.name, node.routePath);
       return;
@@ -675,9 +712,13 @@ export function CanvasView({
                     {cluster.root.displayTitle || cluster.root.name}
                   </span>
                   <span className="canvas-cluster-meta font-mono tabular">
-                    {cluster.rollup.counts.total > 0
-                      ? `${cluster.rollup.counts.total + 1} 节点`
-                      : "单节点"}
+                    {cluster.isSyntheticHost
+                      ? cluster.root.agent === "ensemble"
+                        ? `${cluster.rollup.counts.total} 路队员`
+                        : `主 + ${cluster.rollup.counts.total} 子任务`
+                      : cluster.rollup.counts.total > 0
+                        ? `${cluster.rollup.counts.total + 1} 节点`
+                        : "单节点"}
                     {cluster.rollup.counts.running > 0
                       ? ` · ${cluster.rollup.counts.running} 运行中`
                       : ""}
@@ -718,6 +759,87 @@ export function CanvasView({
 
           {/* Draggable Orchestration Nodes */}
           {graph.nodes.map((node) => {
+            if (node.kind === "host" && node.topic && node.rollup) {
+              const hostTopic = node.topic;
+              const tone = statusTone(node.rollup.effectiveStatus);
+              const usage = node.rollup.usage;
+              const isSelected = Boolean(
+                selectedTopic &&
+                  node.rollup.descendants.some((d) => d.name === selectedTopic),
+              );
+              return (
+                <article
+                  key={node.id}
+                  className={cn(
+                    "canvas-node is-host-node",
+                    `tone-${tone}`,
+                    isSelected && "is-selected",
+                  )}
+                  style={{
+                    left: `${node.x}px`,
+                    top: `${node.y}px`,
+                    width: `${node.width}px`,
+                    minHeight: `${node.height}px`,
+                  }}
+                  data-canvas-interactive
+                  data-canvas-node={node.id}
+                  data-canvas-kind="host"
+                  onPointerDown={(event) => startNodeDrag(event, node.id)}
+                  onClick={() => handleNodeClick(node)}
+                >
+                  <div className="canvas-node-head">
+                    <span className="canvas-host-tag font-mono">
+                      <Waypoints className="h-3 w-3" />
+                      {hostTopic.agent === "ensemble"
+                        ? "ENSEMBLE"
+                        : "HOST AGENT"}
+                    </span>
+                    <Badge
+                      tone={node.rollup.counts.running > 0 ? "green" : tone}
+                      mono
+                    >
+                      <GitBranch className="h-2.5 w-2.5" />
+                      {node.rollup.counts.running > 0
+                        ? `${node.rollup.counts.running}/${node.rollup.counts.total}`
+                        : `${node.rollup.counts.total} 路`}
+                    </Badge>
+                  </div>
+                  <div
+                    className="canvas-node-title"
+                    title={hostTopic.displayTitle || hostTopic.name}
+                  >
+                    {hostTopic.displayTitle || hostTopic.name}
+                  </div>
+                  {hostTopic.displaySummary ? (
+                    <p className="canvas-node-summary">
+                      {hostTopic.displaySummary}
+                    </p>
+                  ) : null}
+                  <div className="canvas-node-foot font-mono tabular">
+                    {node.rollup.totalRunningProcs > 0 ? (
+                      <span className="foot-chip">
+                        <Cpu className="h-2.5 w-2.5" />
+                        {node.rollup.totalRunningProcs}
+                      </span>
+                    ) : null}
+                    {hostTopic.repoName ? (
+                      <span className="foot-chip">
+                        <FolderGit2 className="h-2.5 w-2.5" />
+                        {truncateMiddle(hostTopic.repoName, 16)}
+                      </span>
+                    ) : null}
+                    {usage && (usage.totalTokens > 0 || usage.costUsd > 0) ? (
+                      <span className="foot-chip">
+                        <Coins className="h-2.5 w-2.5" />
+                        {formatTokens(usage.totalTokens)} ·{" "}
+                        {formatCostUsd(usage.costUsd)}
+                      </span>
+                    ) : null}
+                  </div>
+                </article>
+              );
+            }
+
             if (node.kind === "board" && node.topic && node.rollup) {
               const bs = node.topic.boardSummary;
               const converged = Boolean(bs?.converged);

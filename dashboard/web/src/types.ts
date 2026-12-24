@@ -64,6 +64,7 @@ export interface UsageStats {
 export interface BoardTask {
   id: number;
   parentId?: number | null;
+  dependsOn?: number[];
   title: string;
   body: string;
   status: string;
@@ -133,6 +134,7 @@ export interface ScopeState {
   scope: string;
   lastAgent: string | null;
   current: Record<string, string>;
+  topics?: string[];
 }
 
 export interface Overview {

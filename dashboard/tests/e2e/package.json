@@ -1,0 +1,6 @@
+{
+  "name": "peer-dashboard-e2e",
+  "private": true,
+  "type": "module",
+  "main": "e2e-electron.mjs"
+}

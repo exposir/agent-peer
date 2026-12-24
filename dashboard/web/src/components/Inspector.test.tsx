@@ -941,4 +941,156 @@ describe("@partition inspector interactions", () => {
     );
     expect(screen.getByText("meta 缺失")).toBeVisible();
   });
+
+  it("renders global live progress for an anchor parent with active children and drills on child click", async () => {
+    const user = userEvent.setup();
+    const onDrill = vi.fn();
+    const anchorRoot = makeTopic("fork-anchor", "idle", {
+      session: "anchor",
+      turns: 0,
+      displayTitle: "Halo 日志画像异常并行取证",
+      branches: ["fork-anchor.b1-audit", "fork-anchor.b2-confirm"],
+      hasBoard: true,
+      boardSummary: { posts: 2, tasksTotal: 2, tasksDone: 1, converged: false },
+    });
+    const childA = makeTopic("fork-anchor.b1-audit", "running", {
+      parent: "fork-anchor",
+      displayTitle: "审计表单报错链路",
+    });
+    const childB = makeTopic("fork-anchor.b2-confirm", "running", {
+      parent: "fork-anchor",
+      displayTitle: "confirm 接口取证",
+    });
+    mocks.detail = makeDetail(anchorRoot, [], {
+      boardTasks: [
+        { id: 1, title: "抓取异常日志", body: "", status: "proved", result: "done" },
+        {
+          id: 2,
+          title: "定位 confirm 根因",
+          body: "",
+          status: "open",
+          dependsOn: [1],
+          result: "",
+        },
+      ],
+      boardEntries: [
+        {
+          seq: 1,
+          time: "18:05",
+          from: "b1-audit",
+          topic: "fork-anchor.b1-audit",
+          kind: "post",
+          text: "已定位到表单提交入口",
+        },
+      ],
+    });
+
+    const { container } = render(
+      <Inspector
+        topics={[anchorRoot, childA, childB]}
+        latestEvents={{
+          "fork-anchor.b1-audit": {
+            seq: 5,
+            kind: "thinking",
+            title: "thinking",
+            detail: "排查表单报错调用栈",
+          },
+          "fork-anchor.b2-confirm": {
+            seq: 8,
+            kind: "tool_result",
+            title: "tool result",
+            detail: "HTTP 403 confirm denied",
+          },
+        }}
+        selectedTopic="fork-anchor"
+        onSelect={vi.fn()}
+        onDrill={onDrill}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    // Defaults to Live tab because descendants are actively running
+    expect(screen.getByRole("tab", { name: /Live/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    // Header reflects active children instead of stale idle-only status
+    expect(
+      container.querySelector("[data-inspector-active-children]"),
+    ).toHaveTextContent("2/2 子路运行中");
+    // Renders global live progress without the dead empty-log screen
+    expect(
+      container.querySelector("[data-live-global-progress]"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("没有可读取的轮次日志")).not.toBeInTheDocument();
+    expect(
+      container.querySelector("[data-live-global-headline]"),
+    ).toHaveTextContent("2/2 路子 Agent 运行中");
+    expect(container.querySelector("[data-live-board-recent]")).toHaveTextContent(
+      "已定位到表单提交入口",
+    );
+    expect(container.querySelector('[data-live-task-deps="1"]')).toHaveTextContent(
+      "after #1",
+    );
+
+    await user.click(
+      container.querySelector(
+        '[data-live-family-node="fork-anchor.b1-audit"]',
+      ) as HTMLElement,
+    );
+    expect(onDrill).toHaveBeenCalledWith("fork-anchor.b1-audit");
+  });
+
+  it("renders latest progress card with parent quick link on single child Live tab", async () => {
+    const user = userEvent.setup();
+    const onDrill = vi.fn();
+    const parent = makeTopic("main-root", "idle", {
+      displayTitle: "主任务根话题",
+      branches: ["main-root.b1-worker"],
+    });
+    const child = makeTopic("main-root.b1-worker", "running", {
+      parent: "main-root",
+      displayTitle: "子任务执行器",
+    });
+    mocks.detail = makeDetail(child, [makeRound("001-codex.log", 1)]);
+    mocks.log = {
+      file: "001-codex.log",
+      offset: 200,
+      events: [
+        {
+          seq: 1,
+          kind: "tool_use",
+          title: "Bash",
+          detail: '{"command":"npm test"}',
+        },
+      ],
+      rawText: "",
+      sequenceGap: false,
+      awaitingSnapshot: false,
+    };
+
+    const { container } = render(
+      <Inspector
+        topics={[parent, child]}
+        selectedTopic="main-root.b1-worker"
+        onSelect={vi.fn()}
+        onDrill={onDrill}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+
+    expect(
+      container.querySelector("[data-live-latest-progress]"),
+    ).toBeInTheDocument();
+    expect(
+      container.querySelector("[data-live-latest-headline]"),
+    ).toHaveTextContent("npm test");
+
+    await user.click(
+      container.querySelector('[data-live-parent-link="main-root"]') as HTMLElement,
+    );
+    expect(onDrill).toHaveBeenCalledWith("main-root");
+  });
 });

@@ -1055,7 +1055,12 @@ export class PeerStore {
       const files = await readdirOrEmpty(dir);
       const current = {};
       let lastAgent = null;
+      let topics = [];
       for (const file of files.filter((item) => item.isFile())) {
+        if (file.name === ".topics") {
+          topics = nonEmptyLines(await readText(path.join(dir, file.name)));
+          continue;
+        }
         const value = trimOrNull(await readText(path.join(dir, file.name)));
         if (file.name === ".last") lastAgent = value;
         else if (!file.name.startsWith(".")) current[file.name] = value;
@@ -1063,11 +1068,13 @@ export class PeerStore {
       const sortedCurrent = Object.fromEntries(
         Object.entries(current).sort(([left], [right]) => left.localeCompare(right)),
       );
-      scopes.push({
+      const scopeEntry = {
         scope: entry.name,
         lastAgent,
         current: sortedCurrent,
-      });
+      };
+      if (topics.length > 0) scopeEntry.topics = topics;
+      scopes.push(scopeEntry);
     }
     return scopes.sort((left, right) => left.scope.localeCompare(right.scope));
   }
@@ -1745,10 +1752,7 @@ export class PeerStore {
 
   async getTopic(topic) {
     const record = await this._collectTopic(topic, { details: true });
-    const boardRoot =
-      record.summary.parent && validTopicName(record.summary.parent)
-        ? record.summary.parent
-        : topic;
+    const boardRoot = await this.resolveRootTopic(topic);
     const board = await readBoard(path.join(this.peerHome, "topics", boardRoot));
     return {
       topic: record.summary,

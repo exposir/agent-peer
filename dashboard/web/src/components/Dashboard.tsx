@@ -123,9 +123,19 @@ export function Dashboard() {
       const graph = buildCanvasGraph(topics, filters, {
         mode: canvasMode,
         boardScope,
+        scopes: overview?.scopes,
         recentLimit: 12,
       });
-      return graph.clusters.map((cluster) => cluster.id);
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const node of graph.nodes) {
+        if (node.kind === "board" || node.kind === "host") continue;
+        const name = node.topic?.name;
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        out.push(name);
+      }
+      return out;
     }
     if (view === "tree") {
       const roots = buildTopicTree(topics);
@@ -146,7 +156,7 @@ export function Dashboard() {
       }
     }
     return out;
-  }, [boardColumns, boardScope, canvasMode, filters, topics, view]);
+  }, [boardColumns, boardScope, canvasMode, filters, overview?.scopes, topics, view]);
 
   const currentRootTopic = topicStack[0] ?? null;
   const currentListIndex = currentRootTopic
@@ -248,13 +258,11 @@ export function Dashboard() {
   }, []);
 
   const toggleInspectorWide = useCallback(() => {
-    setInspectorWide((current) => {
-      const next = !current;
-      inspectorRef.current?.expand();
-      inspectorRef.current?.resize(next ? 74 : 48);
-      return next;
-    });
-  }, []);
+    const next = !inspectorWide;
+    setInspectorWide(next);
+    inspectorRef.current?.expand();
+    inspectorRef.current?.resize(next ? 74 : 48);
+  }, [inspectorWide]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -502,6 +510,7 @@ export function Dashboard() {
             {view === "board" ? (
               <BoardView
                 topics={topics}
+                scopes={overview?.scopes}
                 latestEvents={latestEvents}
                 onSelect={selectTopic}
                 onSelectChild={selectChildTopic}
@@ -511,6 +520,7 @@ export function Dashboard() {
               <Suspense fallback={null}>
                 <CanvasView
                   topics={topics}
+                  scopes={overview?.scopes}
                   latestEvents={latestEvents}
                   onSelect={selectTopic}
                   onSelectChild={selectChildTopic}
@@ -569,6 +579,8 @@ export function Dashboard() {
           >
             <InspectorDock
               topics={topics}
+              scopes={overview?.scopes}
+              latestEvents={latestEvents}
               topicStack={topicStack}
               navHistory={navHistory}
               navIndex={navIndex}

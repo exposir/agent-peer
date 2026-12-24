@@ -93,15 +93,7 @@ func bcScopeActiveMainTopic(a *App, scope string) string {
 }
 
 func bcRootTopicOf(a *App, topic string) string {
-	p := filepath.Join(a.topicDir(topic), "parent")
-	if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-		b, err := os.ReadFile(p)
-		if err == nil {
-			return strings.TrimSpace(string(b))
-		}
-		return topic
-	}
-	return topic
+	return a.Cfg.RootTopicOf(topic)
 }
 
 // bcResolveBoardTopic mirrors peer.sh resolve_board_topic. On invalid topic it prints
@@ -455,10 +447,11 @@ func (a *App) cmdTask(args []string) int {
 	switch action {
 	case "add":
 		vcwd := ""
+		afterRaw := ""
 		for i := 0; i < len(args); {
 			f := args[i]
 			switch f {
-			case "--topic", "--scope", "--from", "--author", "--parent", "--verify-cmd", "--verify-cwd", "--cwd", "--title":
+			case "--topic", "--scope", "--from", "--author", "--parent", "--after", "--depends-on", "--verify-cmd", "--verify-cwd", "--cwd", "--title":
 				if i+1 >= len(args) {
 					a.errf("peer: %s 需要参数", f)
 					return 1
@@ -474,6 +467,12 @@ func (a *App) cmdTask(args []string) int {
 					owner = v
 				case "--parent":
 					parent = v
+				case "--after", "--depends-on":
+					if afterRaw != "" {
+						afterRaw += "," + v
+					} else {
+						afterRaw = v
+					}
 				case "--verify-cmd":
 					verifyCmd = v
 				case "--verify-cwd", "--cwd":
@@ -535,8 +534,29 @@ func (a *App) cmdTask(args []string) int {
 			n, _ := strconv.Atoi(parent)
 			parentPtr = &n
 		}
+		var dependsOn []int
+		if strings.TrimSpace(afterRaw) != "" {
+			for _, part := range strings.Split(afterRaw, ",") {
+				p := strings.TrimSpace(part)
+				p = strings.TrimPrefix(p, "T#")
+				p = strings.TrimPrefix(p, "#")
+				if p == "" {
+					continue
+				}
+				if !bcDigitsRe.MatchString(p) {
+					a.errf("peer: --after 必须是正整数任务编号（逗号分隔）：%s", part)
+					return 1
+				}
+				n, _ := strconv.Atoi(p)
+				if n <= 0 {
+					a.errf("peer: --after 必须是正整数任务编号：%s", part)
+					return 1
+				}
+				dependsOn = append(dependsOn, n)
+			}
+		}
 		body := strings.Trim(a.readStdinIfNotTTY(), "\n")
-		newID, err := board.TaskAdd(a.topicDir(root), title, body, parentPtr, verifyCmd, vcwd, owner, bcTopicArg(a, root), false)
+		newID, err := board.TaskAddDeps(a.topicDir(root), title, body, parentPtr, dependsOn, verifyCmd, vcwd, owner, bcTopicArg(a, root), false)
 		if err != nil {
 			return bcBoardErr(a, err)
 		}

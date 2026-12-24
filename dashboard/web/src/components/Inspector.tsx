@@ -48,6 +48,7 @@ import {
 } from "lucide-react";
 
 import { useLogStream } from "../hooks/use-log-stream";
+import type { LatestEventMap } from "../hooks/use-latest-events";
 import { useTopicDetail } from "../hooks/use-topic-detail";
 import { useTopicCloseActions } from "../hooks/use-topic-close-actions";
 import { ensureTopicSummaries, killChild } from "../lib/api";
@@ -70,11 +71,17 @@ import {
   textMetrics,
   turnExpansionKey,
 } from "../lib/inspector-fold";
+import { buildScopeLookup, resolveTopicHost } from "../lib/host-scope";
 import {
   defaultInspectorTab,
   orderInspectorTabs,
   type InspectorTab,
 } from "../lib/inspector";
+import {
+  buildFamilyLiveProgress,
+  buildSingleTopicLiveProgress,
+  type FamilyLiveProgress,
+} from "../lib/live-progress";
 import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn, errorMessage } from "../lib/utils";
 import { useDashboardStore, type NavTransition } from "../store/use-dashboard-store";
@@ -85,6 +92,7 @@ import type {
   PeerState,
   Plan,
   RawEvent,
+  ScopeState,
   TopicSummary,
   Turn,
 } from "../types";
@@ -511,13 +519,37 @@ function TranscriptTab({ turns }: { turns: Turn[] }) {
   );
 }
 
+function shortBranchLabel(name: string, parentName?: string | null) {
+  if (parentName) {
+    const prefix = `${parentName}.`;
+    if (name.startsWith(prefix) && name.length > prefix.length) {
+      return name.slice(prefix.length);
+    }
+  }
+  const lastDot = name.lastIndexOf(".");
+  if (lastDot > 0 && lastDot < name.length - 1) {
+    return name.slice(lastDot + 1);
+  }
+  return name;
+}
+
 function LiveTab({
   topic,
   rounds,
+  turns,
+  latestEvents,
+  familyProgress,
+  parentTopic,
+  onDrill,
   onRequestKill,
 }: {
   topic: TopicSummary;
   rounds: { logFile: string; round: number; mtime: string | null; logBytes: number }[];
+  turns: Turn[];
+  latestEvents?: LatestEventMap;
+  familyProgress: FamilyLiveProgress | null;
+  parentTopic: TopicSummary | null;
+  onDrill: (name: string) => void;
   onRequestKill: (pid: number, command: string) => void;
 }) {
   const initialFile = rounds.at(-1)?.logFile || null;
@@ -527,19 +559,31 @@ function LiveTab({
   const [expandedEventKeys, setExpandedEventKeys] = useState<Set<string>>(
     () => new Set(),
   );
+  const hasFamily = Boolean(familyProgress && familyProgress.descendants.length > 0);
+  const defaultRawExpanded =
+    !hasFamily ||
+    topic.status === "running" ||
+    topic.status === "stalled" ||
+    topic.status === "deadlock" ||
+    !familyProgress?.hasActiveDescendants;
+  const [rawSectionOpen, setRawSectionOpen] = useState(defaultRawExpanded);
   const previousTopic = useRef(topic.name);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const { log, status, error } = useLogStream(topic.name, file, true);
+  const streamEnabled = Boolean(file) && (!hasFamily || rawSectionOpen);
+  const { log, status, error } = useLogStream(topic.name, file, streamEnabled);
 
   useEffect(() => {
     const topicChanged = previousTopic.current !== topic.name;
     previousTopic.current = topic.name;
+    if (topicChanged) {
+      setRawSectionOpen(defaultRawExpanded);
+    }
     const availableFiles = rounds.map((round) => round.logFile);
     const latestFile = availableFiles.at(-1) || null;
     if (topicChanged || !file || !availableFiles.includes(file)) {
       setFile(latestFile);
     }
-  }, [file, rounds, topic.name]);
+  }, [defaultRawExpanded, file, rounds, topic.name]);
 
   useEffect(() => {
     if (!autoScroll || !scrollRef.current) return;
@@ -549,6 +593,16 @@ function LiveTab({
   useEffect(() => {
     setExpandedEventKeys(new Set());
   }, [file, topic.name]);
+
+  const singleProgress = useMemo(
+    () =>
+      buildSingleTopicLiveProgress(topic, {
+        latestEvent: latestEvents?.[topic.name] || null,
+        logEvents: log.events,
+        turns,
+      }),
+    [latestEvents, log.events, topic, turns],
+  );
 
   const eventRows = useMemo(
     () =>
@@ -602,46 +656,8 @@ function LiveTab({
     });
   }
 
-  if (!rounds.length) {
-    return (
-      <EmptyState
-        title="没有可读取的轮次日志"
-        description="该话题还没有 raw/00N-agent.log 文件。"
-      />
-    );
-  }
-
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      {topic.running?.children.length ? (
-        <section className="inspector-subsection">
-          <div className="subsection-head">
-            <MicroLabel>child processes</MicroLabel>
-            <span className="font-mono text-[10px] tabular text-[var(--subtle-foreground)]">
-              {topic.running.children.length}
-            </span>
-          </div>
-          <div className="process-list">
-            {topic.running.children.map((child) => (
-              <div className="process-row" key={child.pid}>
-                <Cpu className="h-3 w-3 text-[var(--subtle-foreground)]" />
-                <span className="font-mono tabular text-[11px]">PID {child.pid}</span>
-                <span className="process-command" title={child.command}>
-                  {child.command}
-                </span>
-                <Button
-                  size="xs"
-                  variant="danger"
-                  onClick={() => onRequestKill(child.pid, child.command)}
-                >
-                  终止
-                </Button>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
+  const rawLogPanel = rounds.length ? (
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5" data-live-raw-panel>
       <div className="live-toolbar">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Radio
@@ -751,6 +767,383 @@ function LiveTab({
         )}
       </div>
     </div>
+  ) : null;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      {familyProgress ? (
+        <section
+          className="live-progress-card is-global"
+          aria-label="全局实时进展"
+          data-live-global-progress
+        >
+          <div className="live-progress-head">
+            <div className="live-progress-title-group">
+              <span
+                className={cn(
+                  "live-pulse-dot",
+                  `tone-${statusTone(familyProgress.effectiveStatus)}`,
+                  familyProgress.hasActiveDescendants && "is-live",
+                )}
+              />
+              <MicroLabel>全局实时进展</MicroLabel>
+              <Badge tone={statusTone(familyProgress.effectiveStatus)} mono>
+                {statusLabel(familyProgress.effectiveStatus)}
+              </Badge>
+            </div>
+            <span className="font-mono text-[10.5px] tabular text-[var(--muted-foreground)]">
+              {familyProgress.tasksSummary
+                ? `任务 ${familyProgress.tasksSummary.proved}/${familyProgress.tasksSummary.total}`
+                : `子路 ${familyProgress.counts.done}/${familyProgress.counts.total}`}
+              {" · "}
+              {familyProgress.completionPct}%
+            </span>
+          </div>
+
+          <p className="live-progress-headline" data-live-global-headline>
+            {familyProgress.headline}
+          </p>
+
+          <div className="live-progress-bar" aria-hidden="true">
+            <span
+              className={cn(
+                "live-progress-bar-fill",
+                `tone-${statusTone(familyProgress.effectiveStatus)}`,
+              )}
+              style={{
+                width: `${Math.max(
+                  familyProgress.hasActiveDescendants ? 12 : 0,
+                  familyProgress.completionPct,
+                )}%`,
+              }}
+            />
+          </div>
+
+          <div className="live-progress-kpis">
+            {familyProgress.counts.running > 0 ? (
+              <Badge tone="green" mono>
+                运行中 {familyProgress.counts.running}
+              </Badge>
+            ) : null}
+            {familyProgress.counts.attention > 0 ? (
+              <Badge tone="red" mono>
+                异常 {familyProgress.counts.attention}
+              </Badge>
+            ) : null}
+            {familyProgress.counts.unmerged > 0 ? (
+              <Badge tone="amber" mono>
+                待合并 {familyProgress.counts.unmerged}
+              </Badge>
+            ) : null}
+            <Badge tone="neutral" mono>
+              已完成 {familyProgress.counts.done}/{familyProgress.counts.total}
+            </Badge>
+            {familyProgress.recentBoard.length > 0 ? (
+              <Badge tone="blue" mono>
+                黑板 {topic.boardSummary?.posts ?? familyProgress.recentBoard.length} posts
+              </Badge>
+            ) : null}
+          </div>
+
+          <div className="live-family-list" data-live-family-list>
+            {familyProgress.descendants.map((node) => {
+              const title =
+                node.topic.displayTitle ||
+                shortBranchLabel(node.topic.name, node.parentName);
+              return (
+                <button
+                  key={node.topic.name}
+                  type="button"
+                  className={cn(
+                    "live-family-row",
+                    node.isActive && "is-active",
+                    node.isAttention && "is-attention",
+                  )}
+                  data-live-family-node={node.topic.name}
+                  data-depth={node.depth}
+                  onClick={() => onDrill(node.topic.name)}
+                >
+                  <div className="live-family-row-top">
+                    <span
+                      className={cn(
+                        "live-pulse-dot",
+                        `tone-${statusTone(node.topic.status)}`,
+                        node.topic.status === "running" && "is-live",
+                      )}
+                    />
+                    {node.depth > 1 ? (
+                      <span className="live-depth-pill font-mono tabular">
+                        L{node.depth}
+                      </span>
+                    ) : null}
+                    <span className="live-family-name" title={node.topic.name}>
+                      {title}
+                    </span>
+                    <span className="live-family-meta font-mono tabular">
+                      {node.topic.agent ? (
+                        <span className="text-[var(--subtle-foreground)]">
+                          {node.topic.agent}
+                        </span>
+                      ) : null}
+                      {node.elapsedSec != null ? (
+                        <span>{formatDuration(node.elapsedSec)}</span>
+                      ) : node.topic.updatedAt ? (
+                        <span>{formatRelativeTime(node.topic.updatedAt)}</span>
+                      ) : null}
+                      <Badge tone={statusTone(node.topic.status)} mono>
+                        {statusLabel(node.topic.status)}
+                      </Badge>
+                    </span>
+                  </div>
+                  <div className="live-family-activity">
+                    {node.liveAction && node.isActive ? (
+                      <span
+                        className={cn(
+                          "live-action-pill font-mono",
+                          `tone-${node.liveAction.tone}`,
+                        )}
+                      >
+                        {node.liveAction.badge}
+                      </span>
+                    ) : null}
+                    <span className="truncate">{node.progressText}</span>
+                    <ArrowUpRight className="ml-auto h-3 w-3 shrink-0 text-[var(--subtle-foreground)]" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {familyProgress.tasksSummary ? (
+            <div className="live-subblock" data-live-tasks>
+              <div className="live-subblock-head">
+                <MicroLabel>共享任务池（DAG）</MicroLabel>
+                <span className="font-mono text-[10px] tabular text-[var(--subtle-foreground)]">
+                  {familyProgress.tasksSummary.proved}/{familyProgress.tasksSummary.total} proved
+                  {familyProgress.tasksSummary.claimed > 0
+                    ? ` · ${familyProgress.tasksSummary.claimed} 进行中`
+                    : ""}
+                  {familyProgress.tasksSummary.blocked > 0
+                    ? ` · ${familyProgress.tasksSummary.blocked} 待前置`
+                    : ""}
+                </span>
+              </div>
+              <div className="live-task-list">
+                {familyProgress.tasksSummary.items.slice(0, 6).map(({ task, blockedBy }) => (
+                  <div
+                    key={task.id}
+                    className="live-task-row"
+                    data-live-task-id={task.id}
+                  >
+                    <span className="font-mono text-[10px] tabular text-[var(--muted-foreground)]">
+                      T#{task.id}
+                    </span>
+                    <Badge
+                      tone={
+                        blockedBy.length > 0
+                          ? "amber"
+                          : (TASK_STATUS_TONE[task.status] ?? "neutral")
+                      }
+                      mono
+                    >
+                      {blockedBy.length > 0 ? "blocked" : task.status}
+                    </Badge>
+                    {task.dependsOn && task.dependsOn.length > 0 ? (
+                      <span
+                        className="font-mono text-[9.5px] tabular text-[var(--subtle-foreground)]"
+                        data-live-task-deps={task.dependsOn.join(",")}
+                      >
+                        after {task.dependsOn.map((id) => `#${id}`).join(",")}
+                      </span>
+                    ) : null}
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--foreground)]">
+                      {task.title}
+                    </span>
+                    {task.owner ? (
+                      <span className="font-mono text-[10px] text-[var(--subtle-foreground)]">
+                        @{task.owner}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {familyProgress.recentBoard.length > 0 ? (
+            <div className="live-subblock" data-live-board-recent>
+              <div className="live-subblock-head">
+                <MicroLabel>最新黑板动态</MicroLabel>
+                <span className="font-mono text-[10px] tabular text-[var(--subtle-foreground)]">
+                  最近 {familyProgress.recentBoard.length} 条
+                </span>
+              </div>
+              <div className="live-board-list">
+                {familyProgress.recentBoard.map((entry) => (
+                  <div
+                    key={`${entry.seq}-${entry.time}`}
+                    className="live-board-row"
+                    data-live-board-entry={entry.seq}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--subtle-foreground)]">
+                      <span className="font-mono tabular text-[var(--foreground)]">
+                        #{entry.seq}
+                      </span>
+                      <span className="font-medium text-[var(--foreground)]">
+                        {entry.from}
+                      </span>
+                      <Badge tone="neutral" mono>
+                        {entry.kind}
+                      </Badge>
+                      {entry.time ? (
+                        <span className="ml-auto font-mono tabular">
+                          {entry.time}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="live-board-text">{entry.text}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : (
+        <section
+          className="live-progress-card is-single"
+          aria-label="最新进展"
+          data-live-latest-progress
+        >
+          <div className="live-progress-head">
+            <div className="live-progress-title-group">
+              <span
+                className={cn(
+                  "live-pulse-dot",
+                  `tone-${statusTone(topic.status)}`,
+                  topic.status === "running" && "is-live",
+                )}
+              />
+              <MicroLabel>最新进展</MicroLabel>
+              {singleProgress.phaseLabel ? (
+                <Badge tone={statusTone(topic.status)} mono>
+                  {singleProgress.phaseLabel}
+                </Badge>
+              ) : null}
+              {singleProgress.elapsedSec != null ? (
+                <span className="font-mono text-[10px] tabular text-[var(--muted-foreground)]">
+                  {formatDuration(singleProgress.elapsedSec)}
+                </span>
+              ) : null}
+            </div>
+            {parentTopic ? (
+              <button
+                type="button"
+                className="live-parent-link"
+                data-live-parent-link={parentTopic.name}
+                onClick={() => onDrill(parentTopic.name)}
+              >
+                <GitBranch className="h-3 w-3" />
+                <span className="truncate">
+                  主任务：{parentTopic.displayTitle || parentTopic.name}
+                </span>
+              </button>
+            ) : null}
+          </div>
+
+          <p className="live-progress-headline" data-live-latest-headline>
+            {singleProgress.liveAction && singleProgress.isActive ? (
+              <span
+                className={cn(
+                  "live-action-pill mr-1.5 font-mono",
+                  `tone-${singleProgress.liveAction.tone}`,
+                )}
+              >
+                {singleProgress.liveAction.badge}
+              </span>
+            ) : null}
+            {singleProgress.headline}
+          </p>
+
+          {singleProgress.lastOutput ? (
+            <p className="live-progress-subline" data-live-latest-output>
+              <span className="font-mono text-[9.5px] uppercase text-[var(--subtle-foreground)]">
+                最近输出
+              </span>
+              {" · "}
+              {singleProgress.lastOutput}
+            </p>
+          ) : null}
+        </section>
+      )}
+
+      {topic.running?.children.length ? (
+        <section className="inspector-subsection">
+          <div className="subsection-head">
+            <MicroLabel>child processes</MicroLabel>
+            <span className="font-mono text-[10px] tabular text-[var(--subtle-foreground)]">
+              {topic.running.children.length}
+            </span>
+          </div>
+          <div className="process-list">
+            {topic.running.children.map((child) => (
+              <div className="process-row" key={child.pid}>
+                <Cpu className="h-3 w-3 text-[var(--subtle-foreground)]" />
+                <span className="font-mono tabular text-[11px]">PID {child.pid}</span>
+                <span className="process-command" title={child.command}>
+                  {child.command}
+                </span>
+                <Button
+                  size="xs"
+                  variant="danger"
+                  onClick={() => onRequestKill(child.pid, child.command)}
+                >
+                  终止
+                </Button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {hasFamily ? (
+        rounds.length ? (
+          <section className="live-raw-collapsible" data-live-parent-raw-section>
+            <button
+              type="button"
+              className="live-raw-toggle"
+              aria-expanded={rawSectionOpen}
+              onClick={() => setRawSectionOpen((open) => !open)}
+              data-live-parent-raw-toggle
+            >
+              {rawSectionOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>主话题自身原始日志</span>
+              <span className="ml-auto font-mono text-[10px] tabular text-[var(--subtle-foreground)]">
+                {rounds.length} 轮
+              </span>
+            </button>
+            {rawSectionOpen ? (
+              <div className="mt-2 flex min-h-[260px] flex-col gap-2.5">
+                {rawLogPanel}
+              </div>
+            ) : null}
+          </section>
+        ) : (
+          <p className="live-anchor-footnote" data-live-anchor-footnote>
+            主锚点无自身原始日志，以上实时汇总全部 {familyProgress?.counts.total ?? 0} 路子 Agent 与共享黑板动态；点击任意子项即可下钻查看原始流。
+          </p>
+        )
+      ) : rawLogPanel ? (
+        rawLogPanel
+      ) : (
+        <p className="live-anchor-footnote" data-live-no-raw-footnote>
+          当前话题尚无 raw/00N-agent.log 原始日志，轮次启动后将自动实时接入。
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -835,6 +1228,8 @@ function PlanTab({ plan }: { plan: Plan }) {
 
 export function Inspector({
   topics,
+  scopes,
+  latestEvents,
   selectedTopic,
   highlightedTopic,
   parentPaneTopic,
@@ -853,6 +1248,8 @@ export function Inspector({
   closeLabel = "收起检视器",
 }: {
   topics: TopicSummary[];
+  scopes?: ScopeState[];
+  latestEvents?: LatestEventMap;
   selectedTopic: string | null;
   highlightedTopic?: string | null;
   parentPaneTopic?: string | null;
@@ -913,6 +1310,11 @@ export function Inspector({
   const topic = detail?.topic
     ? { ...detail.topic, ...(summary || {}) }
     : summary;
+  const scopeLookup = useMemo(() => buildScopeLookup(scopes), [scopes]);
+  const hostInfo = useMemo(
+    () => (topic && !topic.parent ? resolveTopicHost(topic, scopeLookup) : null),
+    [scopeLookup, topic],
+  );
   const branches = useMemo(() => {
     if (!topic) return [];
     const names = new Set(topic.branches);
@@ -920,6 +1322,27 @@ export function Inspector({
       (item) => item.parent === topic.name || names.has(item.name),
     );
   }, [topic, topics]);
+  const familyProgress = useMemo(
+    () =>
+      topic
+        ? buildFamilyLiveProgress(
+            topic,
+            topics,
+            latestEvents,
+            detail?.boardTasks,
+            detail?.boardEntries,
+          )
+        : null,
+    [detail?.boardEntries, detail?.boardTasks, latestEvents, topic, topics],
+  );
+  const parentTopic = useMemo(
+    () =>
+      topic?.parent
+        ? topics.find((item) => item.name === topic.parent) || null
+        : null,
+    [topic?.parent, topics],
+  );
+  const hasActiveDescendants = Boolean(familyProgress?.hasActiveDescendants);
   const familySignature = useMemo(() => {
     if (!topic) return overviewGeneratedAt ?? null;
     const rootName = topic.parent || topic.name;
@@ -987,6 +1410,7 @@ export function Inspector({
           defaultInspectorTab(topic, detail, {
             role: paneRole,
             sameFamilyAsParent,
+            hasActiveDescendants,
           }),
         );
       }
@@ -997,11 +1421,13 @@ export function Inspector({
         defaultInspectorTab(topic, detail, {
           role: paneRole,
           sameFamilyAsParent,
+          hasActiveDescendants,
         }),
       );
     }
   }, [
     detail,
+    hasActiveDescendants,
     layerKey,
     paneRole,
     sameFamilyAsParent,
@@ -1141,9 +1567,28 @@ export function Inspector({
                 </p>
               ) : null}
               <div className="inspector-badges">
-              <Badge tone={statusTone(topic.status)} mono>
-                {statusLabel(topic.status)}
-              </Badge>
+              {(() => {
+                const headerStatus =
+                  familyProgress &&
+                  familyProgress.hasActiveDescendants &&
+                  topic.status === "idle"
+                    ? familyProgress.effectiveStatus
+                    : topic.status;
+                return (
+                  <Badge tone={statusTone(headerStatus)} mono>
+                    {statusLabel(headerStatus)}
+                  </Badge>
+                );
+              })()}
+              {familyProgress && familyProgress.counts.running > 0 ? (
+                <Badge
+                  tone="green"
+                  mono
+                  data-inspector-active-children
+                >
+                  {familyProgress.counts.running}/{familyProgress.counts.total} 子路运行中
+                </Badge>
+              ) : null}
               {topic.metaMissing && topic.status !== "running" && (
                 <Badge tone="amber">meta 缺失</Badge>
               )}
@@ -1239,6 +1684,12 @@ export function Inspector({
           <span><MicroLabel>repo</MicroLabel>{displayValue(topic.repoName, "—")}</span>
           <span><MicroLabel>session</MicroLabel>{displayValue(topic.session, "—")}</span>
           <span><MicroLabel>updated</MicroLabel>{formatRelativeTime(topic.updatedAt)}</span>
+          {hostInfo ? (
+            <span className="inspector-meta-wide" data-inspector-host={hostInfo.shortLabel}>
+              <MicroLabel>host</MicroLabel>
+              {hostInfo.label}
+            </span>
+          ) : null}
           <span className="inspector-meta-wide"><MicroLabel>cwd</MicroLabel>{displayValue(topic.cwd, "—")}</span>
         </div>
 
@@ -1296,8 +1747,12 @@ export function Inspector({
           >
             {orderedTabs.map((tabId) => {
               const count =
-                tabId === "live" && detail?.rounds.length
-                  ? detail.rounds.length
+                tabId === "live"
+                  ? familyProgress?.counts.active
+                    ? `${familyProgress.counts.active}`
+                    : detail?.rounds.length
+                      ? detail.rounds.length
+                      : null
                   : tabId === "flow" && (branches.length > 0 || topic.parent)
                     ? branches.length > 0
                       ? branches.length + 1
@@ -1369,6 +1824,11 @@ export function Inspector({
             key={topic.name}
             topic={topic}
             rounds={detail?.rounds || []}
+            turns={detail?.turns || []}
+            latestEvents={latestEvents}
+            familyProgress={familyProgress}
+            parentTopic={parentTopic}
+            onDrill={drillTo}
             onRequestKill={(pid, command) => setPending({ type: "kill", pid, command })}
           />
         ) : tab === "transcript" ? (

@@ -23,6 +23,7 @@ type Post struct {
 type Task struct {
 	ID        int    `json:"id"`
 	ParentID  *int   `json:"parent_id"`
+	DependsOn []int  `json:"depends_on,omitempty"`
 	Title     string `json:"title"`
 	Body      string `json:"body"`
 	Status    string `json:"status"`

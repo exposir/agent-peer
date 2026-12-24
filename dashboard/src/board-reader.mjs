@@ -5,6 +5,7 @@ const TASK_COUNT_KEYS = ["open", "claimed", "proved", "refuted", "split", "done"
 const SQLITE_TASK_COLUMNS = [
   "id",
   "parent_id",
+  "depends_on",
   "title",
   "body",
   "status",
@@ -15,6 +16,25 @@ const SQLITE_TASK_COLUMNS = [
   "created_at",
   "updated_at",
 ];
+
+function parseDependsOnField(value) {
+  const nums = [];
+  const seen = new Set();
+  const push = (raw) => {
+    const n = integerOrNull(raw);
+    if (n !== null && !seen.has(n)) {
+      seen.add(n);
+      nums.push(n);
+    }
+  };
+  if (Array.isArray(value)) {
+    for (const item of value) push(item);
+  } else if (typeof value === "string" && value.trim()) {
+    for (const part of value.split(",")) push(part);
+  }
+  nums.sort((a, b) => a - b);
+  return nums;
+}
 const SUMMARY_CACHE = new Map();
 
 function trimOrNull(value) {
@@ -146,19 +166,24 @@ function parseMirrorTasks(text) {
   if (!parsed || !Array.isArray(parsed.tasks)) return [];
   return parsed.tasks
     .filter((item) => item && typeof item === "object")
-    .map((item) => ({
-      id: integerOrNull(item.id) ?? 0,
-      parentId: integerOrNull(item.parent_id),
-      title: typeof item.title === "string" ? item.title : "",
-      body: typeof item.body === "string" ? item.body : "",
-      status: trimOrNull(item.status) ?? "open",
-      owner: trimOrNull(item.owner),
-      result: typeof item.result === "string" ? item.result : "",
-      verifyCmd: typeof item.verify_cmd === "string" ? item.verify_cmd : "",
-      verifyCwd: typeof item.verify_cwd === "string" ? item.verify_cwd : "",
-      createdAt: trimOrNull(item.created_at),
-      updatedAt: trimOrNull(item.updated_at),
-    }))
+    .map((item) => {
+      const dependsOn = parseDependsOnField(item.depends_on ?? item.dependsOn);
+      const task = {
+        id: integerOrNull(item.id) ?? 0,
+        parentId: integerOrNull(item.parent_id),
+        title: typeof item.title === "string" ? item.title : "",
+        body: typeof item.body === "string" ? item.body : "",
+        status: trimOrNull(item.status) ?? "open",
+        owner: trimOrNull(item.owner),
+        result: typeof item.result === "string" ? item.result : "",
+        verifyCmd: typeof item.verify_cmd === "string" ? item.verify_cmd : "",
+        verifyCwd: typeof item.verify_cwd === "string" ? item.verify_cwd : "",
+        createdAt: trimOrNull(item.created_at),
+        updatedAt: trimOrNull(item.updated_at),
+      };
+      if (dependsOn.length > 0) task.dependsOn = dependsOn;
+      return task;
+    })
     .filter((item) => item.id > 0);
 }
 
@@ -182,7 +207,8 @@ function mapSqlitePost(row) {
 }
 
 function mapSqliteTask(row) {
-  return {
+  const dependsOn = parseDependsOnField(row.depends_on);
+  const task = {
     id: integerOrNull(row.id) ?? 0,
     parentId: integerOrNull(row.parent_id),
     title: typeof row.title === "string" ? row.title : "",
@@ -195,6 +221,8 @@ function mapSqliteTask(row) {
     createdAt: trimOrNull(row.created_at),
     updatedAt: trimOrNull(row.updated_at),
   };
+  if (dependsOn.length > 0) task.dependsOn = dependsOn;
+  return task;
 }
 
 export function zeroTaskCounts() {

@@ -178,11 +178,7 @@ func brPeerFrom() string {
 }
 
 func brRootTopicOf(a *App, topic string) string {
-	pfile := filepath.Join(a.topicDir(topic), "parent")
-	if brFileExists(pfile) {
-		return brReadFileStripNL(pfile)
-	}
-	return topic
+	return a.Cfg.RootTopicOf(topic)
 }
 
 func brBoardAppend(a *App, root, from, topic, kind, text string) {
@@ -719,9 +715,13 @@ func (a *App) cmdFork(args []string) int {
 	if !brFileExists(filepath.Join(pdir, "meta")) {
 		return brFail(a, "主话题不存在：%s", from)
 	}
-	if brFileExists(filepath.Join(pdir, "parent")) {
-		parent := brReadFileStripNL(filepath.Join(pdir, "parent"))
-		return brFail(a, "%s 本身是分支，从主话题分出：--from %s（或用 --inherit %s 继承其上下文）", from, parent, from)
+	maxDepth := brEnvInt("PEER_MAX_DEPTH", 3)
+	if maxDepth < 1 {
+		maxDepth = 1
+	}
+	if curDepth := a.Cfg.TopicDepth(from); curDepth >= maxDepth {
+		topRoot := a.Cfg.RootTopicOf(from)
+		return brFail(a, "%s 已达最大嵌套分支深度（%d 层，上限 %d），请回到上层主话题分支：--from %s（或用 --inherit %s 继承其上下文）", from, curDepth, maxDepth, topRoot, from)
 	}
 
 	ctxTopic := from
@@ -828,12 +828,13 @@ func (a *App) cmdFork(args []string) int {
 	if wtBranch != "" {
 		forkText += " [branch=" + wtBranch + "]"
 	}
-	brBoardAppend(a, rootFrom, brPeerFrom(), b, "fork", forkText)
+	boardRoot := a.Cfg.RootTopicOf(rootFrom)
+	brBoardAppend(a, boardRoot, brPeerFrom(), b, "fork", forkText)
 
 	forkLines := brEnvInt("PEER_FORK_LINES", 200)
 	forkChars := brEnvInt("PEER_FORK_CHARS", 16000)
 	ctx := brForkContext(srcDir, forkLines, forkChars)
-	prompt := brForkPrompt(rootFrom, inheritNote, ctxTopic, ctx, task, wtNote)
+	prompt := brForkPrompt(boardRoot, inheritNote, ctxTopic, ctx, task, wtNote)
 
 	return a.runAsk(AskOpts{
 		Topic:    b,
@@ -958,10 +959,10 @@ func (a *App) cmdMerge(args []string) int {
 		if !brFileExists(filepath.Join(pdirU, "meta")) {
 			return brFail(a, "主话题不存在：%s", from)
 		}
-		if brFileExists(filepath.Join(pdirU, "parent")) {
-			return brFail(a, "%s 本身是分支，不能作为 --from 主话题", from)
-		}
 		if !brFileExists(filepath.Join(pdirU, "branches")) {
+			if brFileExists(filepath.Join(pdirU, "parent")) {
+				return brFail(a, "%s 本身是分支，不能作为 --from 主话题", from)
+			}
 			return brFail(a, "主话题 %s 没有任何分支", from)
 		}
 		for _, bc := range store.ReadLines(filepath.Join(pdirU, "branches")) {

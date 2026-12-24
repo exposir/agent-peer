@@ -17,6 +17,7 @@
     "dev:web": "npm --prefix web run dev",
     "test:web": "npm --prefix web run typecheck && npm --prefix web run test",
     "test:node": "node --test tests/*.test.mjs",
+    "test:e2e": "electron tests/e2e",
     "test": "npm run build:web && npm run test:node && npm run test:web",
     "electron:pack": "npm run build:web && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --dir",
     "electron:dist": "npm run build:web && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64"
