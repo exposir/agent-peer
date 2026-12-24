@@ -143,6 +143,7 @@ export function CanvasView({
   const [clusterOffsets, setClusterOffsets] = useState<
     Record<string, PointOffset>
   >({});
+  const [pinnedClusterOrder, setPinnedClusterOrder] = useState<string[]>([]);
   const [isPanning, setIsPanning] = useState(false);
 
   const dragRef = useRef<DragSession | null>(null);
@@ -158,11 +159,41 @@ export function CanvasView({
         mode: canvasMode,
         boardScope,
         recentLimit: 12,
+        pinnedClusterOrder,
         nodeOffsets,
         clusterOffsets,
       }),
-    [boardScope, canvasMode, clusterOffsets, filters, nodeOffsets, topics],
+    [
+      boardScope,
+      canvasMode,
+      clusterOffsets,
+      filters,
+      nodeOffsets,
+      pinnedClusterOrder,
+      topics,
+    ],
   );
+
+  // Pin each cluster's spatial slot once it appears so live SSE updates never
+  // reshuffle existing clusters while newly spawned ones append cleanly.
+  useEffect(() => {
+    const visibleIds = graph.clusters.map((cluster) => cluster.id);
+    if (visibleIds.length === 0) return;
+    setPinnedClusterOrder((prev) => {
+      const visibleSet = new Set(visibleIds);
+      const retained = prev.filter((id) => visibleSet.has(id));
+      const retainedSet = new Set(retained);
+      const additions = visibleIds.filter((id) => !retainedSet.has(id));
+      const next = [...retained, ...additions];
+      if (
+        next.length === prev.length &&
+        next.every((id, idx) => id === prev[idx])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [graph.clusters]);
 
   const nodeMap = useMemo(
     () => new Map(graph.nodes.map((node) => [node.id, node])),
@@ -179,6 +210,7 @@ export function CanvasView({
   const resetLayout = useCallback(() => {
     setNodeOffsets({});
     setClusterOffsets({});
+    setPinnedClusterOrder([]);
     const fresh = buildCanvasGraph(topics, filters, {
       mode: canvasMode,
       boardScope,
@@ -411,6 +443,7 @@ export function CanvasView({
   function switchMode(next: CanvasMode) {
     if (next === canvasMode) return;
     autoFittedModeRef.current = null;
+    setPinnedClusterOrder([]);
     setCanvasMode(next);
   }
 

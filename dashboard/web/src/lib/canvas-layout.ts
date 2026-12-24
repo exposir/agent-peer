@@ -77,6 +77,7 @@ export interface CanvasLayoutOptions {
   mode: CanvasMode;
   boardScope?: BoardScope;
   recentLimit?: number;
+  pinnedClusterOrder?: readonly string[];
   nodeOffsets?: Record<string, PointOffset>;
   clusterOffsets?: Record<string, PointOffset>;
 }
@@ -105,19 +106,54 @@ const ACTIVE_STATUSES = new Set<TopicStatus>([
   "unmerged",
 ]);
 
-const ACTIVE_RANK: Record<TopicStatus, number> = {
-  deadlock: 0,
-  stalled: 1,
-  running: 2,
-  unmerged: 3,
-  failed: 4,
-  merged: 5,
-  idle: 6,
-};
+const BRANCH_SEQ_RE = /\.b(\d+)(?:$|[-.])/;
+const NAME_TS_RE = /(\d{8})-(\d{6})/;
 
 function timestampMs(value: string | null | undefined): number {
   const parsed = Date.parse(value || "");
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+/**
+ * Extracts a stable, immutable creation timestamp so spatial layout never
+ * jumps when live log lines bump `updatedAt` every second.
+ */
+function stableCreatedMs(topic: TopicSummary): number {
+  const created = timestampMs(topic.created);
+  if (Number.isFinite(created)) return created;
+  const match = NAME_TS_RE.exec(topic.name);
+  if (match) {
+    const [, ymd, hms] = match;
+    const iso = `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}T${hms.slice(0, 2)}:${hms.slice(2, 4)}:${hms.slice(4, 6)}`;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+function branchSequenceNumber(name: string): number {
+  const match = BRANCH_SEQ_RE.exec(name);
+  return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
+}
+
+function compareStableChildren(a: TopicSummary, b: TopicSummary): number {
+  const seqA = branchSequenceNumber(a.name);
+  const seqB = branchSequenceNumber(b.name);
+  if (seqA !== seqB) return seqA - seqB;
+  const createdA = stableCreatedMs(a);
+  const createdB = stableCreatedMs(b);
+  if (createdA !== createdB) return createdA - createdB;
+  return a.name.localeCompare(b.name, undefined, { numeric: true });
+}
+
+function compareStableClusters(
+  a: { root: TopicSummary; rollup: TopicFamilyRollup },
+  b: { root: TopicSummary; rollup: TopicFamilyRollup },
+): number {
+  const createdA = stableCreatedMs(a.root);
+  const createdB = stableCreatedMs(b.root);
+  if (createdA !== createdB) return createdA - createdB;
+  return a.root.name.localeCompare(b.root.name, undefined, { numeric: true });
 }
 
 export function isActiveFamilyStatus(status: TopicStatus): boolean {
@@ -197,7 +233,7 @@ function layoutSingleCluster(
   }
   const depthSpecs: DepthColumnSpec[] = [];
   for (let d = 1; d <= maxDepth; d += 1) {
-    const items = byDepth.get(d) || [];
+    const items = [...(byDepth.get(d) || [])].sort(compareStableChildren);
     if (items.length === 0) continue;
     const subCols =
       items.length > MAX_SINGLE_COL_CHILDREN
@@ -365,21 +401,13 @@ export function buildCanvasGraph(
     matchingRoots.push({ root, rollup });
   }
 
-  const activeItems = matchingRoots.filter(({ rollup }) =>
-    isActiveFamilyStatus(rollup.effectiveStatus),
-  );
-  activeItems.sort((a, b) => {
-    const byRank =
-      ACTIVE_RANK[a.rollup.effectiveStatus] -
-      ACTIVE_RANK[b.rollup.effectiveStatus];
-    if (byRank !== 0) return byRank;
-    return (
-      timestampMs(b.rollup.latestUpdatedAt) -
-        timestampMs(a.rollup.latestUpdatedAt) ||
-      a.root.name.localeCompare(b.root.name)
-    );
-  });
+  const activeItems = matchingRoots
+    .filter(({ rollup }) => isActiveFamilyStatus(rollup.effectiveStatus))
+    .sort(compareStableClusters);
 
+  // For `recent`, select the top N most recently active families, then arrange
+  // them in stable spatial order (pinned / immutable creation order) so live
+  // SSE log ticks never shuffle card coordinates across the whiteboard.
   const recentItems = [...matchingRoots]
     .sort((a, b) => {
       const aLive = isActiveFamilyStatus(a.rollup.effectiveStatus) ? 0 : 1;
@@ -394,9 +422,27 @@ export function buildCanvasGraph(
         a.root.name.localeCompare(b.root.name)
       );
     })
-    .slice(0, recentLimit);
+    .slice(0, recentLimit)
+    .sort(compareStableClusters);
 
-  const chosen = options.mode === "active" ? activeItems : recentItems;
+  const chosenBase = options.mode === "active" ? activeItems : recentItems;
+  const pinnedIndex = new Map<string, number>();
+  if (options.pinnedClusterOrder) {
+    options.pinnedClusterOrder.forEach((id, idx) => {
+      if (!pinnedIndex.has(id)) pinnedIndex.set(id, idx);
+    });
+  }
+  const chosen =
+    pinnedIndex.size > 0
+      ? [...chosenBase].sort((a, b) => {
+          const ia = pinnedIndex.get(a.root.name);
+          const ib = pinnedIndex.get(b.root.name);
+          if (ia !== undefined && ib !== undefined) return ia - ib;
+          if (ia !== undefined) return -1;
+          if (ib !== undefined) return 1;
+          return compareStableClusters(a, b);
+        })
+      : chosenBase;
   const rawClusters = chosen.map(({ root, rollup }) =>
     layoutSingleCluster(root, rollup, hierarchy.parentOf),
   );

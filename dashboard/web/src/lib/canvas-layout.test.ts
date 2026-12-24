@@ -67,10 +67,102 @@ describe("@partition canvas-layout DAG engine", () => {
       boardScope: "orchestrated",
     });
     // Excludes solo-idle when boardScope === "orchestrated"
-    expect(recentGraph.clusters.map((c) => c.id)).toEqual([
-      "live-root",
-      "done-root",
+    expect(new Set(recentGraph.clusters.map((c) => c.id))).toEqual(
+      new Set(["live-root", "done-root"]),
+    );
+  });
+
+  it("keeps cluster and child coordinates strictly invariant across rapid live updatedAt/status ticks", () => {
+    const buildTick = (
+      updatedTimes: Record<string, string>,
+      statusOverrides: Record<string, "running" | "stalled" | "idle"> = {},
+      reverseInput = false,
+    ) => {
+      const list = [
+        makeTopic("fork-20261224-165757", "idle", {
+          created: "2026-12-24T16:57:57Z",
+          updatedAt: updatedTimes.fork,
+          branches: [
+            "fork-20261224-165757.b1-world",
+            "fork-20261224-165757.b2-china",
+            "fork-20261224-165757.b3-ai",
+          ],
+          hasBoard: true,
+        }),
+        makeTopic("fork-20261224-165757.b1-world", statusOverrides.b1 ?? "running", {
+          parent: "fork-20261224-165757",
+          updatedAt: updatedTimes.b1,
+        }),
+        makeTopic("fork-20261224-165757.b2-china", statusOverrides.b2 ?? "running", {
+          parent: "fork-20261224-165757",
+          updatedAt: updatedTimes.b2,
+        }),
+        makeTopic("fork-20261224-165757.b3-ai", statusOverrides.b3 ?? "running", {
+          parent: "fork-20261224-165757",
+          updatedAt: updatedTimes.b3,
+        }),
+        makeTopic("ens-run-a", "running", {
+          created: "2026-12-24T16:50:00Z",
+          updatedAt: updatedTimes.a,
+        }),
+        makeTopic("ens-run-b", "running", {
+          created: "2026-12-24T16:55:00Z",
+          updatedAt: updatedTimes.b,
+        }),
+        makeTopic("qoder-deadlock", "deadlock", {
+          created: "2026-12-24T12:00:00Z",
+          updatedAt: updatedTimes.d,
+        }),
+      ];
+      return buildCanvasGraph(reverseInput ? [...list].reverse() : list, EMPTY_FILTERS, {
+        mode: "active",
+      });
+    };
+
+    const tick1 = buildTick({
+      d: "2026-12-24T12:00:00Z",
+      a: "2026-12-24T16:58:01Z",
+      b: "2026-12-24T16:58:02Z",
+      fork: "2026-12-24T16:58:00Z",
+      b1: "2026-12-24T16:58:05Z",
+      b2: "2026-12-24T16:58:03Z",
+      b3: "2026-12-24T16:58:01Z",
+    });
+
+    // Tick 2: completely reversed updatedAt timestamps + reversed input order + b1 finishes while b3 stalls
+    const tick2 = buildTick(
+      {
+        d: "2026-12-24T12:00:00Z",
+        a: "2026-12-24T16:59:20Z",
+        b: "2026-12-24T16:59:10Z",
+        fork: "2026-12-24T16:58:00Z",
+        b1: "2026-12-24T16:58:05Z",
+        b2: "2026-12-24T16:59:18Z",
+        b3: "2026-12-24T16:59:25Z",
+      },
+      { b1: "idle", b3: "stalled" },
+      true,
+    );
+
+    const clusterCoords = (g: ReturnType<typeof buildCanvasGraph>) =>
+      g.clusters.map((c) => [c.id, c.x, c.y]);
+    const nodeCoords = (g: ReturnType<typeof buildCanvasGraph>) =>
+      g.nodes.map((n) => [n.id, n.x, n.y]);
+
+    expect(clusterCoords(tick2)).toEqual(clusterCoords(tick1));
+    expect(nodeCoords(tick2)).toEqual(nodeCoords(tick1));
+
+    // Children inside fork-20261224-165757 stay strictly ordered b1 -> b2 -> b3 top-to-bottom
+    const childNodes = tick2.nodes.filter(
+      (n) => n.clusterId === "fork-20261224-165757" && n.kind === "child",
+    );
+    expect(childNodes.map((n) => n.id)).toEqual([
+      "fork-20261224-165757.b1-world",
+      "fork-20261224-165757.b2-china",
+      "fork-20261224-165757.b3-ai",
     ]);
+    expect(childNodes[0].y).toBeLessThan(childNodes[1].y);
+    expect(childNodes[1].y).toBeLessThan(childNodes[2].y);
   });
 
   it("supports multi-depth nested routes and expands cluster bounds when nodes or clusters are dragged", () => {

@@ -122,4 +122,48 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
     await user.click(rootCard);
     expect(onSelect).toHaveBeenCalledWith("active-root");
   });
+
+  it("pins cluster positions across live SSE updates so cards never jump", () => {
+    const t1 = makeTopic("cluster-a", "running", {
+      created: "2026-12-24T16:50:00Z",
+      updatedAt: "2026-12-24T16:58:01Z",
+    });
+    const t2 = makeTopic("cluster-b", "running", {
+      created: "2026-12-24T16:52:00Z",
+      updatedAt: "2026-12-24T16:58:02Z",
+    });
+    const t3 = makeTopic("cluster-c", "running", {
+      created: "2026-12-24T16:54:00Z",
+      updatedAt: "2026-12-24T16:58:03Z",
+    });
+
+    const { container, rerender } = render(
+      <CanvasView topics={[t1, t2, t3]} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+
+    const readPositions = () =>
+      [...container.querySelectorAll<HTMLElement>("[data-canvas-cluster]")].map(
+        (el) => [
+          el.getAttribute("data-canvas-cluster"),
+          el.style.left,
+          el.style.top,
+        ],
+      );
+    const before = readPositions();
+
+    // Simulate SSE refresh with flipped updatedAt timestamps and reversed order
+    rerender(
+      <CanvasView
+        topics={[
+          { ...t3, updatedAt: "2026-12-24T16:59:00Z" },
+          { ...t1, updatedAt: "2026-12-24T16:59:59Z" },
+          { ...t2, updatedAt: "2026-12-24T16:59:30Z" },
+        ]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    expect(readPositions()).toEqual(before);
+  });
 });
