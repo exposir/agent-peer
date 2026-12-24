@@ -12,7 +12,7 @@ const AGENT_ALIASES = new Map([
   ["dsh-tui", "dst"],
 ]);
 
-export const NDJSON_AGENTS = new Set(["codex", "dst", "opencode", "pi"]);
+export const NDJSON_AGENTS = new Set(["claude", "codex", "dst", "opencode", "pi"]);
 
 export function detectAgent(fileName = "") {
   const match = String(fileName).match(/^\d+-([^.]+)(?:\.|$)/);
@@ -307,7 +307,93 @@ function parseDst(payload) {
   return [event("raw", type || "event", stringify(payload))];
 }
 
+function parseClaude(payload) {
+  const type = payload.type;
+  if (type === "system") {
+    const subtype = payload.subtype || "";
+    if (subtype === "init") {
+      return [
+        event(
+          "session",
+          "session started",
+          [payload.model, payload.session_id].filter(Boolean).join(" · "),
+        ),
+      ];
+    }
+    if (subtype === "hook_started" || subtype === "hook_response") {
+      return [];
+    }
+    return [event("status", subtype || "system", stringify(payload))];
+  }
+
+  if (type === "assistant") {
+    const content = payload.message?.content;
+    if (!Array.isArray(content)) return [];
+    const events = [];
+    for (const block of content) {
+      if (!block || typeof block !== "object") continue;
+      if (block.type === "thinking") {
+        const text = block.thinking || block.text || "";
+        if (text) events.push(event("thinking", "thinking", text));
+      } else if (block.type === "tool_use") {
+        const name = block.name || "tool";
+        events.push(event("tool_use", name, stringify(block.input ?? block)));
+      } else if (block.type === "text" && block.text) {
+        events.push(event("text", "assistant", block.text));
+      }
+    }
+    return events;
+  }
+
+  if (type === "user") {
+    const content = payload.message?.content;
+    if (!Array.isArray(content)) return [];
+    const events = [];
+    for (const block of content) {
+      if (!block || typeof block !== "object") continue;
+      if (block.type === "tool_result") {
+        const isErr = Boolean(block.is_error);
+        const body =
+          typeof block.content === "string"
+            ? block.content
+            : stringify(block.content ?? "");
+        events.push(
+          event(isErr ? "error" : "tool_result", isErr ? "tool error" : "tool result", body),
+        );
+      }
+    }
+    return events;
+  }
+
+  if (type === "result") {
+    if (payload.is_error) {
+      return [
+        event(
+          "error",
+          "turn failed",
+          payload.result || payload.error?.message || stringify(payload.error || payload),
+        ),
+      ];
+    }
+    const cost =
+      typeof payload.total_cost_usd === "number" && Number.isFinite(payload.total_cost_usd)
+        ? `cost=$${payload.total_cost_usd.toFixed(4)}`
+        : "";
+    const detail = [usageDetail(payload.usage), cost].filter(Boolean).join(" ");
+    return [event("usage", "turn completed", detail)];
+  }
+
+  if (type === "error") {
+    return [
+      event("error", "error", payload.error?.message || payload.message || stringify(payload)),
+    ];
+  }
+
+  return [event("raw", type || "event", stringify(payload))];
+}
+
 function parseNdjsonPayload(agent, payload) {
+  if (agent === "claude") return parseClaude(payload);
   if (agent === "codex") return parseCodex(payload);
   if (agent === "opencode") return parseOpencode(payload);
   if (agent === "pi") return parsePi(payload);

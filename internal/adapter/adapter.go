@@ -114,6 +114,19 @@ func buildEnv(opts RunOpts) ([]string, error) {
 	return proc.BuildChildEnv(os.Environ(), eopts), nil
 }
 
+// OutputMode declares whether an adapter streams incremental progress events to
+// RawLog ("stream") or buffers output until process exit ("buffered").
+func OutputMode(agent string) string {
+	switch agent {
+	case "claude", "codex", "dst", "opencode", "pi":
+		return "stream"
+	case "qoder":
+		return "buffered"
+	default:
+		return "unknown"
+	}
+}
+
 func modelForAgent(opts RunOpts, agent string) string {
 	if opts.Model != "" {
 		return opts.Model

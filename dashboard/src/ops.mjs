@@ -424,6 +424,17 @@ export async function clearDeadlock(options = {}) {
     });
   const token = parseRoundToken(roundText);
 
+  const ownerText = await fs
+    .readFile(path.join(lockDir, "owner"), "utf8")
+    .catch((error) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return "";
+      throw error;
+    });
+  const ownerStartMatch = ownerText.match(/^start=(.+)$/m);
+  const expectedStart = ownerStartMatch
+    ? ownerStartMatch[1].trim().replace(/\s+/g, " ")
+    : "";
+
   const lockPid = detail.topic.deadlock.pid;
   if (lockPid) {
     const inspection = await inspectForDeadlock(
@@ -431,9 +442,17 @@ export async function clearDeadlock(options = {}) {
       options.procInspector,
       lockPid,
     );
+    const actualStart = inspection?.lstart
+      ? String(inspection.lstart).trim().replace(/\s+/g, " ")
+      : "";
+    const ownerMismatch = Boolean(
+      expectedStart && actualStart && expectedStart !== actualStart,
+    );
     if (
       inspection &&
+      !inspection.unknown &&
       !inspection.zombie &&
+      !ownerMismatch &&
       isPeerScriptCommand(inspection.command)
     ) {
       throw new OpsError(
@@ -456,6 +475,34 @@ export async function clearDeadlock(options = {}) {
       409,
       "LOCK_CHANGED",
     );
+  }
+
+  // Prefer the Go engine's narrow single-topic reclaim when available so any
+  // surviving orphan `sid` session processes are reaped BEFORE deleting lock/
+  // and rounds/<token> (preventing untrackable permanent orphan agents).
+  if (token && options.peerSh && validExecutable(options.peerSh)) {
+    const gcRes = await runPeerGc(["gc", "--yes", "--topic", topic], {
+      peerHome,
+      peerSh: options.peerSh,
+      env: options.env,
+      timeoutMs: options.timeoutMs ?? 15_000,
+    });
+    if (gcRes.ok) {
+      const stillThere = await fs
+        .lstat(lockDir)
+        .then(() => true)
+        .catch(() => false);
+      if (!stillThere) {
+        return {
+          ok: true,
+          topic,
+          cleared: true,
+          markerRemoved: true,
+          reapedByEngine: true,
+          message: `已回收 ${topic} 残留锁及孤儿会话进程`,
+        };
+      }
+    }
   }
 
   const quarantineDir = path.join(

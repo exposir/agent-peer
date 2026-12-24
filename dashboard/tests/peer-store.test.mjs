@@ -2049,3 +2049,154 @@ test("watched PeerStore caches overview and orchestration snapshots and invalida
   assert.equal(snap3.revision, 2);
   assert.notStrictEqual(snap3, snap1);
 });
+
+test("claude stream-json parser maps init/thinking/tool_use/tool_result/text/result and skips hook noise", () => {
+  const sample = [
+    JSON.stringify({ type: "system", subtype: "hook_started", hook_name: "SessionStart:startup" }),
+    JSON.stringify({ type: "system", subtype: "init", model: "group/deepseek1214[1m]", session_id: "sid-1" }),
+    '[claude-code:unrecognized_model] {"model":"group/deepseek1214[1m]"}',
+    JSON.stringify({
+      type: "assistant",
+      message: {
+        content: [
+          { type: "thinking", thinking: "checking lock logic" },
+          { type: "tool_use", name: "Bash", input: { command: "ls" } },
+        ],
+      },
+    }),
+    JSON.stringify({
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "t1", content: "ok", is_error: false }],
+      },
+    }),
+    JSON.stringify({
+      type: "assistant",
+      message: { content: [{ type: "text", text: "PONG" }] },
+    }),
+    JSON.stringify({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      result: "PONG",
+      total_cost_usd: 0.1234,
+      usage: { input_tokens: 100, output_tokens: 12 },
+    }),
+  ].join("\n");
+
+  const events = parseLogText(sample, { agent: "claude" });
+  assert.deepEqual(
+    events.map((e) => e.kind),
+    ["session", "raw", "thinking", "tool_use", "tool_result", "text", "usage"],
+  );
+  assert.equal(events[3].title, "Bash");
+  assert.equal(events[5].detail, "PONG");
+  assert.ok(events[6].detail.includes("cost=$0.1234"));
+});
+
+test("stalled and deadlock detection avoid false positives for queued/buffered/current-round/ps-unknown and catch PID reuse", async (t) => {
+  const { peerHome } = await fixture(t);
+  const now = Date.parse("2026-12-24T12:00:00.000Z");
+
+  // 1) Resource queuing >300s with old previous-turn log must NOT stall.
+  const queueDir = path.join(peerHome, "topics", "queued-topic");
+  await write(path.join(queueDir, "meta"), "agent=claude\n");
+  await write(path.join(queueDir, "lock", "pid"), "6101\n");
+  await write(path.join(queueDir, "lock", "info"), "agent=claude\nuses=deploy\noutput_mode=stream\n");
+  await write(
+    path.join(queueDir, "lock", "phase"),
+    `phase=queue_resources\nupdated=${Math.floor((now - 420_000) / 1000)}\n`,
+  );
+  const oldLog = path.join(queueDir, "raw", "001-claude.log");
+  await write(oldLog, "old turn\n");
+  await setMtime(oldLog, now - 900_000);
+
+  // 2) Buffered adapter (qoder) >300s without log writes must NOT stall.
+  const bufDir = path.join(peerHome, "topics", "buffered-topic");
+  await write(path.join(bufDir, "meta"), "agent=qoder\n");
+  await write(path.join(bufDir, "lock", "pid"), "6102\n");
+  await write(path.join(bufDir, "lock", "info"), "agent=qoder\noutput_mode=buffered\n");
+  const bufLog = path.join(bufDir, "raw", "001-qoder.log");
+  await write(bufLog, "");
+  await setMtime(bufLog, now - 600_000);
+
+  // 3) Current-round raw_file anchor ignores stale previous-turn log mtime.
+  const anchorDir = path.join(peerHome, "topics", "anchor-topic");
+  await write(path.join(anchorDir, "meta"), "agent=claude\n");
+  await write(path.join(anchorDir, "lock", "pid"), "6103\n");
+  await write(path.join(anchorDir, "lock", "info"), "agent=claude\noutput_mode=stream\n");
+  await write(
+    path.join(anchorDir, "lock", "phase"),
+    `phase=running\nraw_file=002-claude.log\nupdated=${Math.floor((now - 15_000) / 1000)}\n`,
+  );
+  const prevTurnLog = path.join(anchorDir, "raw", "001-claude.log");
+  await write(prevTurnLog, "turn 1\n");
+  await setMtime(prevTurnLog, now - 900_000);
+
+  // 4) ps unknown/error must NOT produce false deadlock.
+  const unknownDir = path.join(peerHome, "topics", "ps-unknown-topic");
+  await write(path.join(unknownDir, "meta"), "agent=claude\n");
+  await write(path.join(unknownDir, "lock", "pid"), "6104\n");
+
+  // 5) PID reused by another peer-bin with different start-time fingerprint IS detected as stale lock.
+  const reusedDir = path.join(peerHome, "topics", "pid-reused-topic");
+  await write(path.join(reusedDir, "meta"), "agent=claude\n");
+  await write(path.join(reusedDir, "lock", "pid"), "6105\n");
+  await write(
+    path.join(reusedDir, "lock", "owner"),
+    "pid=6105\nstart=Mon Jan 01 00:00:00 2025\ncreated=1700000000\n",
+  );
+
+  const store = new PeerStore({
+    peerHome,
+    now: () => new Date(now),
+    procInspector: {
+      async inspectProcess(pid) {
+        if (pid === 6104) return { unknown: true, error: "ps timeout" };
+        if (pid === 6105) {
+          return {
+            pid: 6105,
+            stat: "Ss+",
+            etime: "00:10",
+            lstart: "Thu Dec 24 11:59:50 2026",
+            command: "/Users/expo/.local/bin/peer-bin say claude",
+          };
+        }
+        return {
+          pid,
+          stat: "Ss+",
+          etime: "07:00",
+          command: "/Users/expo/.local/bin/peer-bin say claude",
+        };
+      },
+      async listChildren() {
+        return [];
+      },
+    },
+  });
+
+  const overview = await store.getOverview();
+  const byName = Object.fromEntries(overview.topics.map((item) => [item.name, item]));
+
+  assert.equal(byName["queued-topic"].status, "running");
+  assert.equal(byName["queued-topic"].running.stalled, false);
+  assert.equal(byName["queued-topic"].running.phase, "queue_resources");
+
+  assert.equal(byName["buffered-topic"].status, "running");
+  assert.equal(byName["buffered-topic"].running.stalled, false);
+  assert.equal(byName["buffered-topic"].running.outputMode, "buffered");
+
+  assert.equal(byName["anchor-topic"].status, "running");
+  assert.equal(byName["anchor-topic"].running.stalled, false);
+  assert.equal(byName["anchor-topic"].running.lastLogAgeSec, 15);
+
+  assert.equal(byName["ps-unknown-topic"].status, "running");
+  assert.equal(byName["ps-unknown-topic"].deadlock, null);
+  assert.equal(byName["ps-unknown-topic"].running.inspectWarning, "ps timeout");
+
+  assert.equal(byName["pid-reused-topic"].status, "deadlock");
+  assert.equal(byName["pid-reused-topic"].deadlock.reason, "pid-reused");
+
+  assert.equal(isPeerScriptCommand("bash /tmp/peer-shim.sh say claude"), true);
+  assert.equal(isPeerScriptCommand("env PEER_HOME=/tmp /usr/local/bin/peer-bin say claude"), true);
+});

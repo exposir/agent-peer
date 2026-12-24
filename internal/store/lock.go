@@ -1,11 +1,13 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,10 +21,27 @@ type LockManager struct {
 	mu      sync.Mutex
 	held    []string
 	mainDir string
+	ctx     context.Context
 }
 
 func NewLockManager() *LockManager {
 	return &LockManager{}
+}
+
+func (lm *LockManager) SetContext(ctx context.Context) {
+	lm.mu.Lock()
+	defer lm.mu.Unlock()
+	lm.ctx = ctx
+}
+
+func (lm *LockManager) Context() context.Context {
+	lm.mu.Lock()
+	ctx := lm.ctx
+	lm.mu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }
 
 func (lm *LockManager) Hold(lockDir string) {
@@ -56,20 +75,69 @@ func (lm *LockManager) ReleaseAll() {
 	}
 }
 
-// LockAlive returns (pid, true) if $topicDir/lock is held by a live process or freshly created (<60s without pid).
-func LockAlive(topicDir string) (int, bool) {
-	ldir := filepath.Join(topicDir, "lock")
-	st, err := os.Stat(ldir)
+var (
+	selfStartOnce sync.Once
+	selfStartStr  string
+)
+
+func selfProcessStart() string {
+	selfStartOnce.Do(func() {
+		if s, alive, err := PIDStartTime(os.Getpid()); err == nil && alive {
+			selfStartStr = s
+		}
+	})
+	return selfStartStr
+}
+
+func writeLockOwner(lockDir string) {
+	pid := os.Getpid()
+	pidStr := strconv.Itoa(pid)
+	_ = os.WriteFile(filepath.Join(lockDir, "pid"), []byte(pidStr+"\n"), 0o644)
+	start := selfProcessStart()
+	owner := fmt.Sprintf("pid=%s\nstart=%s\ncreated=%d\n", pidStr, start, time.Now().Unix())
+	_ = os.WriteFile(filepath.Join(lockDir, "owner"), []byte(owner), 0o644)
+}
+
+func readOwnerStart(lockDir string) string {
+	b, err := os.ReadFile(filepath.Join(lockDir, "owner"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "start=") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "start="))
+		}
+	}
+	return ""
+}
+
+// LockOwnerAlive checks whether lockDir is held by its original live owner process
+// (verifying both PID liveness and immutable start-time fingerprint when recorded,
+// guarding against PID reuse) or freshly created (<60s without pid).
+func LockOwnerAlive(lockDir string) (int, bool) {
+	st, err := os.Stat(lockDir)
 	if err != nil || !st.IsDir() {
 		return 0, false
 	}
-	pidStr := ReadTrim(filepath.Join(ldir, "pid"))
+	pidStr := ReadTrim(filepath.Join(lockDir, "pid"))
 	if pidStr != "" {
 		pid, err := strconv.Atoi(pidStr)
-		if err == nil && PIDAlive(pid) {
+		if err != nil {
+			return 0, false
+		}
+		lstart, alive, ierr := PIDStartTime(pid)
+		if ierr != nil {
+			// Unknown liveness (e.g. transient ps error): never falsely declare stale.
 			return pid, true
 		}
-		return 0, false
+		if !alive {
+			return 0, false
+		}
+		expectedStart := readOwnerStart(lockDir)
+		if expectedStart != "" && lstart != "" && expectedStart != lstart {
+			return 0, false
+		}
+		return pid, true
 	}
 	if time.Since(st.ModTime()) < 60*time.Second {
 		return 0, true
@@ -77,7 +145,12 @@ func LockAlive(topicDir string) (int, bool) {
 	return 0, false
 }
 
-// TryMutex atomically acquires a directory mutex compatible with peer-dashboard (lock/{pid,info,round}),
+// LockAlive returns (pid, true) if $topicDir/lock is held by a live owner or freshly created (<60s without pid).
+func LockAlive(topicDir string) (int, bool) {
+	return LockOwnerAlive(filepath.Join(topicDir, "lock"))
+}
+
+// TryMutex atomically acquires a directory mutex compatible with peer-dashboard (lock/{pid,owner,info,round}),
 // using a sibling flock guard during stale-lock takeover to eliminate the rm -rf + mkdir race!
 func TryMutex(lockDir string, stderr io.Writer) bool {
 	parent := filepath.Dir(lockDir)
@@ -85,7 +158,7 @@ func TryMutex(lockDir string, stderr io.Writer) bool {
 	myPID := strconv.Itoa(os.Getpid())
 
 	if os.Mkdir(lockDir, 0o755) == nil {
-		_ = os.WriteFile(filepath.Join(lockDir, "pid"), []byte(myPID+"\n"), 0o644)
+		writeLockOwner(lockDir)
 		return true
 	}
 
@@ -102,7 +175,7 @@ func TryMutex(lockDir string, stderr io.Writer) bool {
 
 	// Retry mkdir once inside guard in case lock was just released.
 	if os.Mkdir(lockDir, 0o755) == nil {
-		_ = os.WriteFile(filepath.Join(lockDir, "pid"), []byte(myPID+"\n"), 0o644)
+		writeLockOwner(lockDir)
 		return true
 	}
 
@@ -111,7 +184,7 @@ func TryMutex(lockDir string, stderr io.Writer) bool {
 		if pidStr == myPID {
 			return true
 		}
-		if pid, err := strconv.Atoi(pidStr); err == nil && PIDAlive(pid) {
+		if _, alive := LockOwnerAlive(lockDir); alive {
 			return false
 		}
 		if StaleReaper != nil {
@@ -119,7 +192,7 @@ func TryMutex(lockDir string, stderr io.Writer) bool {
 		}
 		_ = os.RemoveAll(lockDir)
 		if os.Mkdir(lockDir, 0o755) == nil {
-			_ = os.WriteFile(filepath.Join(lockDir, "pid"), []byte(myPID+"\n"), 0o644)
+			writeLockOwner(lockDir)
 			return true
 		}
 		return false
@@ -132,7 +205,7 @@ func TryMutex(lockDir string, stderr io.Writer) bool {
 		}
 		_ = os.RemoveAll(lockDir)
 		if os.Mkdir(lockDir, 0o755) == nil {
-			_ = os.WriteFile(filepath.Join(lockDir, "pid"), []byte(myPID+"\n"), 0o644)
+			writeLockOwner(lockDir)
 			return true
 		}
 	}
@@ -211,8 +284,12 @@ func (c *Config) Admit(lm *LockManager, topic, scope string, waitFlag bool, stde
 	}
 	said := false
 	waited := 0
+	ctx := lm.Context()
 
 	for {
+		if ctx.Err() != nil {
+			return 143
+		}
 		if adm != "" {
 			if err := WaitFastMutex(adm, fmt.Sprintf("作用域 %s 的并发名额登记", scope), lim, stderr); err != nil {
 				fmt.Fprintln(stderr, err.Error())
@@ -269,7 +346,11 @@ func (c *Config) Admit(lm *LockManager, topic, scope string, waitFlag bool, stde
 				return 2
 			}
 		}
-		time.Sleep(time.Duration(step) * time.Second)
+		select {
+		case <-ctx.Done():
+			return 143
+		case <-time.After(time.Duration(step) * time.Second):
+		}
 		waited += step
 	}
 }

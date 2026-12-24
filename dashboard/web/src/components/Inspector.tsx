@@ -1121,7 +1121,7 @@ export function Inspector({
                 data-inspector-action="clear-deadlock"
               >
                 <LockKeyholeOpen className="h-3 w-3" />
-                解除死锁
+                清理残留锁
               </Button>
             )}
             {active && (

@@ -1332,15 +1332,85 @@ func opsOpencodeServePids() string {
 	return strings.Join(strings.Fields(string(out)), " ")
 }
 
+func (a *App) cmdGCTopicLock(topic string, yes bool) int {
+	lockDir := filepath.Join(a.Cfg.TopicDir(topic), "lock")
+	if !opsIsDir(lockDir) {
+		a.outf("残留锁（无）：%s", lockDir)
+		return 0
+	}
+	if pid, alive := store.LockOwnerAlive(lockDir); alive {
+		if pid > 0 {
+			a.errf("peer: 话题 %s 的锁仍被活跃进程 %d 持有，拒绝清理", topic, pid)
+		} else {
+			a.errf("peer: 话题 %s 的锁刚创建（60 秒宽限期内），拒绝清理", topic)
+		}
+		return 1
+	}
+	pidPath := filepath.Join(lockDir, "pid")
+	pid := ""
+	if opsIsFile(pidPath) {
+		if b, err := os.ReadFile(pidPath); err == nil {
+			pid = opsFirstLineReadR(string(b))
+		}
+	}
+	pidShow := pid
+	if pidShow == "" {
+		pidShow = "?"
+	}
+	mark := "可删"
+	if yes {
+		mark = "已删"
+	}
+	a.outf("残留锁（%s）：%s（进程 %s 已退出或非原持锁进程）", mark, lockDir, pidShow)
+	if !yes {
+		return 0
+	}
+	roundPath := filepath.Join(lockDir, "round")
+	if opsIsFile(roundPath) {
+		proc.ReapStale(lockDir, a.Cfg.RoundsDir(), a.Stderr)
+	}
+	curPid := ""
+	if opsIsFile(pidPath) {
+		if b, err := os.ReadFile(pidPath); err == nil {
+			curPid = opsFirstLineReadR(string(b))
+		}
+	}
+	if curPid != pid {
+		a.errf("peer: 清理期间锁已被新进程 %s 接管，已放弃删除", curPid)
+		return 1
+	}
+	if err := os.RemoveAll(lockDir); err != nil {
+		a.errf("peer: 删除残留锁失败：%v", err)
+		return 1
+	}
+	return 0
+}
+
 func (a *App) cmdGC(args []string) int {
 	yes := false
-	for _, arg := range args {
+	onlyTopic := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--yes" {
 			yes = true
+		} else if arg == "--topic" {
+			if i+1 >= len(args) {
+				a.errf("peer: --topic 需要参数")
+				return 1
+			}
+			i++
+			onlyTopic = args[i]
+			if err := coreCheckTopic(onlyTopic); err != nil {
+				a.errf("peer: %v", err)
+				return 1
+			}
 		} else {
 			a.errf("peer: 未知参数：%s", arg)
 			return 1
 		}
+	}
+	if onlyTopic != "" {
+		return a.cmdGCTopicLock(onlyTopic, yes)
 	}
 	daysStr := os.Getenv("PEER_GC_DAYS")
 	if daysStr == "" {
@@ -1404,20 +1474,14 @@ func (a *App) cmdGC(args []string) int {
 				pid = opsFirstLineReadR(string(b))
 			}
 		}
-		if pid != "" {
-			if opsPIDLiveStr(pid) {
-				continue
-			}
-		} else {
-			if !opsOlderThanFile(l, time.Minute) {
-				continue
-			}
+		if _, alive := store.LockOwnerAlive(l); alive {
+			continue
 		}
 		pidShow := pid
 		if pidShow == "" {
 			pidShow = "?"
 		}
-		a.outf("死锁（%s）：%s（进程 %s 已退出）", mark, l, pidShow)
+		a.outf("残留锁（%s）：%s（进程 %s 已退出或非原持锁进程）", mark, l, pidShow)
 		nl++
 		if !yes {
 			continue

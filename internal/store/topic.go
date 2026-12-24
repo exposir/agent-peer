@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -428,18 +430,38 @@ func ReadLines(path string) []string {
 	return out
 }
 
+// PIDStartTime inspects pid via ps and returns its normalized immutable lstart
+// string alongside liveness (zombie 'Z' counts as dead). Returns err != nil
+// only when liveness cannot be determined (e.g. ps failed and kill(0) is not ESRCH).
+func PIDStartTime(pid int) (string, bool, error) {
+	if pid <= 0 {
+		return "", false, nil
+	}
+	out, err := exec.Command("ps", "-o", "stat=,lstart=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		if kerr := syscall.Kill(pid, 0); errors.Is(kerr, syscall.ESRCH) {
+			return "", false, nil
+		} else if kerr != nil && !errors.Is(kerr, syscall.EPERM) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 || strings.HasPrefix(fields[0], "Z") {
+		return "", false, nil
+	}
+	lstart := ""
+	if len(fields) > 1 {
+		lstart = strings.Join(fields[1:], " ")
+	}
+	return lstart, true, nil
+}
+
 // PIDAlive checks whether pid exists and is not a zombie ('Z').
 func PIDAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	_, alive, err := PIDStartTime(pid)
 	if err != nil {
-		return false
+		return true
 	}
-	st := strings.TrimSpace(string(out))
-	if st == "" || strings.HasPrefix(st, "Z") {
-		return false
-	}
-	return true
+	return alive
 }

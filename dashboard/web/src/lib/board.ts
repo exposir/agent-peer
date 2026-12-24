@@ -4,6 +4,14 @@ import {
   matchesTopicFilters,
   type DashboardFilters,
 } from "./filters";
+import {
+  buildTopicHierarchy,
+  hasActiveTopicFilters,
+  matchRootFamily,
+  type TopicFamilyRollup,
+} from "./hierarchy";
+
+export type BoardScope = "roots" | "all";
 
 export const BOARD_COLUMNS = [
   {
@@ -15,7 +23,7 @@ export const BOARD_COLUMNS = [
   {
     id: "attention",
     title: "Attention",
-    description: "死锁与卡住",
+    description: "残留锁与卡住",
     tone: "red",
   },
   {
@@ -53,6 +61,7 @@ export interface BoardPreferences {
   pinnedTopicNames: string[];
   manualOrders: ManualOrders;
   columnOrder: ColumnOrder;
+  boardScope?: BoardScope;
 }
 
 export interface BoardColumnModel {
@@ -61,6 +70,8 @@ export interface BoardColumnModel {
   description: string;
   tone: string;
   topics: TopicSummary[];
+  rollups?: Map<string, TopicFamilyRollup>;
+  matchedDescendants?: Map<string, Set<string>>;
 }
 
 export const DEFAULT_COLUMN_ORDER: ColumnOrder = BOARD_COLUMNS.map(
@@ -75,20 +86,37 @@ export function naturalColumnForStatus(status: TopicStatus): ReadonlyColumnId {
   return "done";
 }
 
-function timestamp(topic: TopicSummary) {
-  const value = Date.parse(topic.updatedAt || "");
+function timestamp(
+  topic: TopicSummary,
+  rollups?: Map<string, TopicFamilyRollup>,
+) {
+  const iso = rollups?.get(topic.name)?.latestUpdatedAt || topic.updatedAt || "";
+  const value = Date.parse(iso);
   return Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
 }
 
-function defaultCompare(columnId: BoardColumnId, left: TopicSummary, right: TopicSummary) {
+function effectiveStatusFor(
+  topic: TopicSummary,
+  rollups?: Map<string, TopicFamilyRollup>,
+): TopicStatus {
+  return rollups?.get(topic.name)?.effectiveStatus || topic.status;
+}
+
+function defaultCompare(
+  columnId: BoardColumnId,
+  left: TopicSummary,
+  right: TopicSummary,
+  rollups?: Map<string, TopicFamilyRollup>,
+) {
   if (columnId === "attention") {
     const rank = (topic: TopicSummary) =>
-      topic.status === "deadlock" ? 0 : 1;
+      effectiveStatusFor(topic, rollups) === "deadlock" ? 0 : 1;
     const byStatus = rank(left) - rank(right);
     if (byStatus) return byStatus;
   }
   return (
-    timestamp(right) - timestamp(left) || left.name.localeCompare(right.name)
+    timestamp(right, rollups) - timestamp(left, rollups) ||
+    left.name.localeCompare(right.name)
   );
 }
 
@@ -96,10 +124,11 @@ function applyManualOrder(
   topics: TopicSummary[],
   order: string[] | undefined,
   columnId: BoardColumnId,
+  rollups?: Map<string, TopicFamilyRollup>,
 ) {
   if (!order?.length) {
     return [...topics].sort((left, right) =>
-      defaultCompare(columnId, left, right),
+      defaultCompare(columnId, left, right, rollups),
     );
   }
   const positions = new Map(order.map((name, index) => [name, index]));
@@ -111,7 +140,7 @@ function applyManualOrder(
     }
     if (leftIndex !== undefined) return -1;
     if (rightIndex !== undefined) return 1;
-    return defaultCompare(columnId, left, right);
+    return defaultCompare(columnId, left, right, rollups);
   });
 }
 
@@ -132,13 +161,9 @@ export function buildBoardColumns(
   topics: TopicSummary[],
   filters: DashboardFilters,
   preferences: BoardPreferences,
-) {
-  const visible = topics.filter((topic) => matchesTopicFilters(topic, filters));
+): BoardColumnModel[] {
+  const scope: BoardScope = preferences.boardScope ?? "roots";
   const pinnedSet = new Set(preferences.pinnedTopicNames);
-  const byId = new Map(visible.map((topic) => [topic.name, topic]));
-  const pinned = preferences.pinnedTopicNames
-    .map((name) => byId.get(name))
-    .filter((topic): topic is TopicSummary => Boolean(topic));
   const grouped: Record<ReadonlyColumnId, TopicSummary[]> = {
     attention: [],
     running: [],
@@ -146,6 +171,71 @@ export function buildBoardColumns(
     done: [],
     failed: [],
   };
+
+  if (scope === "roots") {
+    const hierarchy = buildTopicHierarchy(topics);
+    const filtersActive = hasActiveTopicFilters(filters);
+    const matchedDescendants = new Map<string, Set<string>>();
+    const pinned: TopicSummary[] = [];
+
+    for (const name of preferences.pinnedTopicNames) {
+      const topic = hierarchy.byName.get(name);
+      if (!topic) continue;
+      const rollup = hierarchy.rollups.get(name);
+      if (rollup) {
+        const match = matchRootFamily(topic, rollup, filters);
+        if (!match.matched) continue;
+        if (filtersActive && match.matchedDescendantNames.size > 0) {
+          matchedDescendants.set(name, match.matchedDescendantNames);
+        }
+        pinned.push(topic);
+      } else if (matchesTopicFilters(topic, filters)) {
+        pinned.push(topic);
+      }
+    }
+
+    for (const root of hierarchy.roots) {
+      if (pinnedSet.has(root.name)) continue;
+      const rollup = hierarchy.rollups.get(root.name);
+      const match = matchRootFamily(root, rollup, filters);
+      if (!match.matched) continue;
+      if (filtersActive && match.matchedDescendantNames.size > 0) {
+        matchedDescendants.set(root.name, match.matchedDescendantNames);
+      }
+      const status = rollup ? rollup.effectiveStatus : root.status;
+      grouped[naturalColumnForStatus(status)].push(root);
+    }
+
+    for (const status of Object.keys(grouped) as ReadonlyColumnId[]) {
+      grouped[status] = applyManualOrder(
+        grouped[status],
+        preferences.manualOrders[status],
+        status,
+        hierarchy.rollups,
+      );
+    }
+
+    const values: Record<BoardColumnId, TopicSummary[]> = {
+      pinned,
+      ...grouped,
+    };
+
+    return orderColumns(preferences.columnOrder).map((id) => {
+      const definition = BOARD_COLUMNS.find((column) => column.id === id)!;
+      return {
+        ...definition,
+        topics: values[id],
+        rollups: hierarchy.rollups,
+        matchedDescendants,
+      };
+    });
+  }
+
+  const visible = topics.filter((topic) => matchesTopicFilters(topic, filters));
+  const byId = new Map(visible.map((topic) => [topic.name, topic]));
+  const pinned = preferences.pinnedTopicNames
+    .map((name) => byId.get(name))
+    .filter((topic): topic is TopicSummary => Boolean(topic));
   for (const topic of visible) {
     if (pinnedSet.has(topic.name)) continue;
     grouped[naturalColumnForStatus(topic.status)].push(topic);

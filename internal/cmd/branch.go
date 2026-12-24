@@ -194,18 +194,7 @@ func brBoardAppend(a *App, root, from, topic, kind, text string) {
 }
 
 func brLockAlive(a *App, topicDir string) (int, bool) {
-	pidStr := store.ReadTrim(filepath.Join(topicDir, "lock", "pid"))
-	if pidStr == "" {
-		return 0, false
-	}
-	pid, err := strconv.Atoi(pidStr)
-	if err != nil {
-		return 0, false
-	}
-	if !store.PIDAlive(pid) {
-		return 0, false
-	}
-	return pid, true
+	return store.LockOwnerAlive(filepath.Join(topicDir, "lock"))
 }
 
 func brLinesContain(path, want string) bool {

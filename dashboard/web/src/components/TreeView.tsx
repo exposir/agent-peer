@@ -60,12 +60,15 @@ const TreeRow = memo(function TreeRow({
   onSelect: (name: string) => void;
 }) {
   const hasChildren = node.children.length > 0;
+  const effectiveStatus =
+    hasChildren && node.rollup ? node.rollup.effectiveStatus : node.status;
+  const activeBranchCount = hasChildren && node.rollup ? node.rollup.counts.running : 0;
   return (
     <div
       className={cn(
         "tree-row",
         selected && "is-selected",
-        `tone-${statusTone(node.status)}`,
+        `tone-${statusTone(effectiveStatus)}`,
       )}
       style={{ paddingLeft: `${10 + depth * 18}px` }}
       onClick={() => onSelect(node.name)}
@@ -116,7 +119,12 @@ const TreeRow = memo(function TreeRow({
           <span>{displayValue(node.agent, "agent?")}</span>
           <span>/</span>
           <span>{displayValue(node.repoName, "repo?")}</span>
-          {hasChildren && <span>· {node.children.length} branches</span>}
+          {hasChildren && (
+            <span>
+              · {node.children.length} branches
+              {activeBranchCount > 0 ? ` (${activeBranchCount} 运行中)` : ""}
+            </span>
+          )}
           {node.displaySummary ? (
             <span className="truncate text-[var(--muted-foreground)]">
               · {node.displaySummary}
@@ -124,11 +132,13 @@ const TreeRow = memo(function TreeRow({
           ) : null}
         </div>
       </div>
-      <Badge tone={statusTone(node.status)} mono>
-        {statusLabel(node.status)}
+      <Badge tone={statusTone(effectiveStatus)} mono>
+        {statusLabel(effectiveStatus)}
       </Badge>
       <span className="tree-updated font-mono tabular">
-        {formatRelativeTime(node.updatedAt)}
+        {formatRelativeTime(
+          (hasChildren && node.rollup?.latestUpdatedAt) || node.updatedAt,
+        )}
       </span>
     </div>
   );

@@ -73,6 +73,7 @@ function SortableColumn({
   selectedTopic,
   activeDragType,
   onSelect,
+  onSelectChild,
   onRequestClose,
   onRequestClearDeadlocks,
 }: {
@@ -83,6 +84,7 @@ function SortableColumn({
   selectedTopic: string | null;
   activeDragType: "column" | "topic" | null;
   onSelect: (name: string) => void;
+  onSelectChild?: (rootName: string, childName: string) => void;
   onRequestClose: (topic: TopicSummary) => void;
   onRequestClearDeadlocks: (topics: TopicSummary[]) => void;
 }) {
@@ -134,10 +136,27 @@ function SortableColumn({
     [topics, virtual.end, virtual.start, virtual.virtualized],
   );
   const Icon = COLUMN_ICONS[column.id];
-  const deadlockTopics =
-    column.id === "attention"
-      ? column.topics.filter((topic) => topic.status === "deadlock")
-      : [];
+  const deadlockTopics = useMemo(() => {
+    if (column.id !== "attention") return [];
+    const seen = new Set<string>();
+    const out: TopicSummary[] = [];
+    for (const topic of column.topics) {
+      if (topic.status === "deadlock" && !seen.has(topic.name)) {
+        seen.add(topic.name);
+        out.push(topic);
+      }
+      const family = column.rollups?.get(topic.name);
+      if (family) {
+        for (const child of family.descendants) {
+          if (child.status === "deadlock" && !seen.has(child.name)) {
+            seen.add(child.name);
+            out.push(child);
+          }
+        }
+      }
+    }
+    return out;
+  }, [column.id, column.rollups, column.topics]);
   const itemIds = useMemo(
     () => visibleTopics.map((topic) => `topic:${column.id}:${topic.name}`),
     [column.id, visibleTopics],
@@ -234,7 +253,7 @@ function SortableColumn({
                 onClick={() => onRequestClearDeadlocks(deadlockTopics)}
               >
                 <LockKeyholeOpen className="h-3 w-3" />
-                清死锁
+                清残留锁
               </Button>
             )}
             <IconButton
@@ -274,9 +293,14 @@ function SortableColumn({
                       topic={topic}
                       columnId={column.id}
                       latestEvent={latestEvents[topic.name]}
+                      latestEvents={latestEvents}
+                      family={column.rollups?.get(topic.name)}
+                      matchedDescendants={column.matchedDescendants?.get(topic.name)}
                       selected={selectedTopic === topic.name}
+                      selectedTopic={selectedTopic}
                       pinned={pinnedSet.has(topic.name)}
                       onSelect={onSelect}
+                      onSelectChild={onSelectChild}
                       onTogglePin={togglePinned}
                       onRequestClose={onRequestClose}
                     />
@@ -295,14 +319,17 @@ export function BoardView({
   topics,
   latestEvents,
   onSelect,
+  onSelectChild,
   onRefresh,
 }: {
   topics: TopicSummary[];
   latestEvents: LatestEventMap;
   onSelect: (name: string) => void;
+  onSelectChild?: (rootName: string, childName: string) => void;
   onRefresh?: () => void;
 }) {
   const filters = useDashboardStore((state) => state.filters);
+  const boardScope = useDashboardStore((state) => state.boardScope);
   const columnOrder = useDashboardStore((state) => state.columnOrder);
   const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
   const manualOrders = useDashboardStore((state) => state.manualOrders);
@@ -326,8 +353,9 @@ export function BoardView({
         pinnedTopicNames,
         manualOrders,
         columnOrder,
+        boardScope,
       }),
-    [columnOrder, filters, manualOrders, pinnedTopicNames, topics],
+    [boardScope, columnOrder, filters, manualOrders, pinnedTopicNames, topics],
   );
 
   function onDragStart(event: DragStartEvent) {
@@ -386,13 +414,16 @@ export function BoardView({
     const targetColumnModel = columns.find(
       (column) => column.id === targetColumn,
     );
+    const effectiveStatus =
+      targetColumnModel?.rollups?.get(topicName)?.effectiveStatus ||
+      topic.status;
     const overTopicName =
       target?.type === "topic" ? (target.topicName as string) : null;
     const plan = planTopicDrop({
       sourceColumn,
       targetColumn,
       topicName,
-      topicStatus: topic.status,
+      topicStatus: effectiveStatus,
       overTopicName,
       pinnedTopicNames,
       targetColumnNames: (targetColumnModel?.topics || []).map(
@@ -446,6 +477,7 @@ export function BoardView({
               selectedTopic={selectedTopic}
               activeDragType={activeDrag?.type || null}
               onSelect={onSelect}
+              onSelectChild={onSelectChild}
               onRequestClose={closeActions.requestTopicClose}
               onRequestClearDeadlocks={closeActions.requestDeadlocksClose}
             />

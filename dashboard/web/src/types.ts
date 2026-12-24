@@ -20,6 +20,9 @@ export interface RunningRound {
   elapsedSec: number | null;
   timeoutSec: number | null;
   uses: string[];
+  phase?: "queue_resources" | "starting" | "running" | "finalizing" | string | null;
+  outputMode?: "stream" | "buffered" | string | null;
+  inspectWarning?: string | null;
   lastLogAgeSec: number;
   stalled: boolean;
   latestLogFile: string | null;
@@ -89,7 +92,11 @@ export interface TopicSummary {
   hasPlan: boolean;
   quotaFallbackCount: number;
   status: TopicStatus;
-  deadlock: { pid: number | null; lockAgeSec: number } | null;
+  deadlock: {
+    pid: number | null;
+    lockAgeSec: number;
+    reason?: "owner-dead" | "pid-reused" | "no-owner-timeout" | string;
+  } | null;
   running: RunningRound | null;
   project?: string | null;
   worktreeBranch?: string | null;

@@ -291,19 +291,37 @@ function parseElapsedSeconds(value) {
   return null;
 }
 
+function normalizeSpaces(value) {
+  return String(value ?? "").trim().replace(/\s+/g, " ");
+}
+
 function normalizeInspection(result) {
   if (!result) return null;
   if (result === true) {
     return {
       alive: true,
+      unknown: false,
       zombie: false,
       stat: "S",
       command: "peer.sh",
+      lstart: null,
       elapsedSec: null,
     };
   }
   if (result === false) return null;
   if (typeof result !== "object") return null;
+  if (result.unknown) {
+    return {
+      alive: false,
+      unknown: true,
+      zombie: false,
+      stat: "",
+      command: "",
+      lstart: null,
+      elapsedSec: null,
+      error: result.error ? String(result.error) : "process inspection unavailable",
+    };
+  }
   const stat = String(result.stat || result.state || result.status || "").trim();
   const alive = result.alive !== false && stat !== "X";
   if (!alive) return null;
@@ -312,8 +330,10 @@ function normalizeInspection(result) {
     ppid: integerOrNull(result.ppid),
     pgid: integerOrNull(result.pgid),
     stat,
+    unknown: false,
     zombie: stat.startsWith("Z"),
     etime: result.etime ? String(result.etime) : null,
+    lstart: result.lstart ? normalizeSpaces(result.lstart) : null,
     elapsedSec:
       Number.isFinite(result.elapsedSec) && result.elapsedSec >= 0
         ? Math.floor(result.elapsedSec)
@@ -328,14 +348,14 @@ export function isPeerScriptCommand(command) {
   const tokens = String(command ?? "").trim().split(/\s+/).filter(Boolean);
   if (!tokens.length) return false;
   const first = tokens[0].replaceAll("\\", "/").split("/").pop();
-  if (first === "peer.sh" || first === "peer-bin") return true;
-  if (["bash", "sh", "zsh", "dash"].includes(first)) {
+  if (first === "peer.sh" || first === "peer-bin" || first === "peer-shim.sh") return true;
+  if (["bash", "sh", "zsh", "dash", "env", "nohup"].includes(first)) {
     const rest = tokens
       .slice(1)
       .join(" ")
       .replaceAll("\\", "/")
       .replace(/["']/g, "");
-    return /(?:^|\s|\/)(?:peer\.sh|peer-bin)(?:\s|$)/.test(rest);
+    return /(?:^|\s|\/)(?:peer\.sh|peer-bin|peer-shim\.sh)(?:\s|$)/.test(rest);
   }
   return false;
 }
@@ -385,25 +405,55 @@ export function createProcInspector(options = {}) {
     async inspectProcess(pid) {
       const numeric = integerOrNull(pid);
       if (!numeric) return null;
-      const output = await execText("ps", [
-        "-o",
-        "pid=,ppid=,pgid=,stat=,etime=,command=",
-        "-p",
-        String(numeric),
-      ]);
-      const line = output.trim();
+      let stdout = "";
+      try {
+        const res = await execFileAsync(
+          "ps",
+          ["-o", "pid=,ppid=,pgid=,stat=,etime=,lstart=,command=", "-p", String(numeric)],
+          { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 5000 },
+        );
+        stdout = res.stdout || "";
+      } catch (error) {
+        if (error.stdout) {
+          stdout = String(error.stdout);
+        } else if (error.code === 1 && !error.killed) {
+          // Standard BSD/POSIX ps exit 1 with empty stdout means PID does not exist.
+          return null;
+        } else {
+          return normalizeInspection({
+            unknown: true,
+            error: error.message || "ps failed",
+          });
+        }
+      }
+      const line = stdout.trim();
       if (!line) return null;
       const match = line.match(
-        /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/,
+        /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/,
       );
-      if (!match) return null;
+      if (!match) {
+        const fallback = line.match(
+          /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/,
+        );
+        if (!fallback) return null;
+        return normalizeInspection({
+          pid: Number(fallback[1]),
+          ppid: Number(fallback[2]),
+          pgid: Number(fallback[3]),
+          stat: fallback[4],
+          etime: fallback[5],
+          command: fallback[6],
+          alive: true,
+        });
+      }
       return normalizeInspection({
         pid: Number(match[1]),
         ppid: Number(match[2]),
         pgid: Number(match[3]),
         stat: match[4],
         etime: match[5],
-        command: match[6],
+        lstart: match[6],
+        command: match[7],
         alive: true,
       });
     },
@@ -1060,6 +1110,8 @@ export class PeerStore {
       metaText,
       infoText,
       lockPidText,
+      ownerText,
+      phaseText,
       roundText,
       parentText,
       branchesText,
@@ -1072,6 +1124,8 @@ export class PeerStore {
       hasRoot("meta") ? readText(path.join(dir, "meta")) : "",
       hasRoot("lock") ? readText(path.join(dir, "lock", "info")) : "",
       hasRoot("lock") ? readText(path.join(dir, "lock", "pid")) : "",
+      hasRoot("lock") ? readText(path.join(dir, "lock", "owner")) : "",
+      hasRoot("lock") ? readText(path.join(dir, "lock", "phase")) : "",
       hasRoot("lock") ? readText(path.join(dir, "lock", "round")) : "",
       hasRoot("parent") ? readText(path.join(dir, "parent")) : "",
       hasRoot("branches") ? readText(path.join(dir, "branches")) : "",
@@ -1084,6 +1138,8 @@ export class PeerStore {
 
     const meta = parseKeyValue(metaText);
     const info = parseKeyValue(infoText);
+    const owner = parseKeyValue(ownerText);
+    const phaseKv = parseKeyValue(phaseText);
     const round = parseKeyValue(roundText);
     const topicState = parseStateJson(stateText);
     const worktreeKv = parseKeyValue(worktreeText);
@@ -1131,21 +1187,43 @@ export class PeerStore {
     if (lockExists && lockPid) {
       try {
         process = await this.inspectProcess(lockPid);
-      } catch {
-        process = null;
+      } catch (error) {
+        process = normalizeInspection({
+          unknown: true,
+          error: error?.message || "inspect error",
+        });
       }
     }
+    const processUnknown = Boolean(process?.unknown);
+    const expectedStart = normalizeSpaces(owner.start);
+    const ownerMismatch = Boolean(
+      process &&
+        !processUnknown &&
+        expectedStart &&
+        process.lstart &&
+        expectedStart !== normalizeSpaces(process.lstart),
+    );
     const processMatches =
       Boolean(process) &&
+      !processUnknown &&
       !process.zombie &&
+      !ownerMismatch &&
       isPeerScriptCommand(process.command);
 
     let deadlock = null;
-    if (lockExists) {
+    if (lockExists && !processUnknown) {
       if (lockPid && !processMatches) {
-        deadlock = { pid: lockPid, lockAgeSec };
+        deadlock = {
+          pid: lockPid,
+          lockAgeSec,
+          reason: ownerMismatch ? "pid-reused" : "owner-dead",
+        };
       } else if (!lockPid && lockAgeSec > DEADLOCK_GRACE_SEC) {
-        deadlock = { pid: null, lockAgeSec };
+        deadlock = {
+          pid: null,
+          lockAgeSec,
+          reason: "no-owner-timeout",
+        };
       }
     }
 
@@ -1161,16 +1239,39 @@ export class PeerStore {
       : null;
 
     let running = null;
-    if (lockExists && !deadlock && processMatches) {
+    if (lockExists && !deadlock && (processMatches || processUnknown)) {
+      const phase = trimOrNull(phaseKv.phase);
+      const outputMode =
+        trimOrNull(info.output_mode) ||
+        (agent === "qoder" ? "buffered" : "stream");
+      const phaseRawFile =
+        phaseKv.raw_file && LOG_RE.test(phaseKv.raw_file)
+          ? phaseKv.raw_file
+          : null;
+      const currentRoundLogStat = phaseRawFile
+        ? await statOrNull(path.join(dir, "raw", phaseRawFile))
+        : latestLogStat;
+      const phaseUpdatedSec = integerOrNull(phaseKv.updated);
+      const phaseUpdatedMs = phaseUpdatedSec ? phaseUpdatedSec * 1000 : null;
+      const anchorMs = phaseRawFile
+        ? (currentRoundLogStat?.mtimeMs ??
+            phaseUpdatedMs ??
+            lockDirStat?.mtimeMs ??
+            this.nowMs())
+        : phase === "queue_resources" || phase === "starting"
+          ? (phaseUpdatedMs ?? lockDirStat?.mtimeMs ?? this.nowMs())
+          : (latestLogStat?.mtimeMs ?? lockDirStat?.mtimeMs ?? this.nowMs());
       const lastLogAgeSec = Math.max(
         0,
-        Math.floor(
-          (this.nowMs() -
-            (latestLogStat?.mtimeMs ?? lockDirStat?.mtimeMs ?? this.nowMs())) /
-            1000,
-        ),
+        Math.floor((this.nowMs() - anchorMs) / 1000),
       );
-      const stalled = lastLogAgeSec >= STALLED_THRESHOLD_SEC;
+      const suppressStalled =
+        processUnknown ||
+        phase === "queue_resources" ||
+        phase === "starting" ||
+        phase === "finalizing" ||
+        outputMode === "buffered";
+      const stalled = !suppressStalled && lastLogAgeSec >= STALLED_THRESHOLD_SEC;
       const sid = integerOrNull(round.sid);
       const token = trimOrNull(round.token);
       let children = [];
@@ -1187,15 +1288,18 @@ export class PeerStore {
       }
       running = {
         pid: lockPid,
-        alive: true,
+        alive: !processUnknown,
         elapsedSec: process?.elapsedSec ?? lockAgeSec,
         timeoutSec: numberOrNull(info.timeout),
         uses: String(info.uses || "")
           .split(/[,\s]+/)
           .filter(Boolean),
+        phase,
+        outputMode,
+        inspectWarning: processUnknown ? (process?.error || "ps unavailable") : null,
         lastLogAgeSec,
         stalled,
-        latestLogFile: latestLogName,
+        latestLogFile: phaseRawFile || latestLogName,
         sid,
         token,
         children: Array.isArray(children) ? children : [],

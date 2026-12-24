@@ -284,23 +284,23 @@ expect '"$PEER" show t3 | grep -q "qoder 回答：再问 qd"' "show 输出记录
 ans="$("$PEER" say claude --scope SC1 <<<"第一问 claude" 2>"$T/err")"; rc=$?
 expect '[[ $rc -eq 0 && "$ans" == "claude 回答：第一问 claude" ]]' "claude 首轮回答（实际 rc=$rc）"
 expect '! grep -q "unbound variable" "$T/err"' "claude 新话题取名不报未绑定变量（$(cat "$T/err")）"
-expect 'grep -q "^claude -p --output-format json --dangerously-skip-permissions -- 第一问 claude$" "$CALLS"' "claude 首轮参数"
+expect 'grep -q "^claude -p --output-format stream-json --verbose --dangerously-skip-permissions -- 第一问 claude$" "$CALLS"' "claude 首轮参数"
 cid="$(sed -n "s/^session=//p" "$PEER_HOME/topics/$(cat "$PEER_HOME/current/SC1/claude")/meta")"
 expect '[[ "$cid" == c1a0de00-0000-0000-0000-000000000001 ]]' "claude 会话号取自 result.session_id（$cid）"
 "$PEER" say claude --scope SC1 <<<"第二问 claude" >/dev/null 2>&1
-expect 'grep -q "^claude -p --output-format json --dangerously-skip-permissions --resume $cid -- 第二问 claude$" "$CALLS"' "claude 续聊传 --resume"
+expect 'grep -q "^claude -p --output-format stream-json --verbose --dangerously-skip-permissions --resume $cid -- 第二问 claude$" "$CALLS"' "claude 续聊传 --resume"
 # 别名归一化
 "$PEER" ask tclaudea --agent claude-code <<<"别名" >/dev/null 2>&1
 expect '[[ "$(sed -n "s/^agent=//p" "$PEER_HOME/topics/tclaudea/meta")" == claude ]]' "claude-code 别名归一化为 claude"
 # 模型覆盖：--model 支持 model#effort；配置文件与 PEER_CLAUDE_MODEL 也生效
 "$PEER" new claude --scope SC1b --model foo/bar#high <<<"模型覆盖" >/dev/null 2>&1
-expect 'grep -q "^claude -p --output-format json --dangerously-skip-permissions --model foo/bar --effort high -- 模型覆盖$" "$CALLS"' "claude --model 支持 model#effort"
+expect 'grep -q "^claude -p --output-format stream-json --verbose --dangerously-skip-permissions --model foo/bar --effort high -- 模型覆盖$" "$CALLS"' "claude --model 支持 model#effort"
 printf 'claude_model = conf/claude#max\n' > "$PEER_HOME/config"
 "$PEER" new claude --scope SC1c <<<"配置模型" >/dev/null 2>&1
-expect 'grep -q "^claude -p --output-format json --dangerously-skip-permissions --model conf/claude --effort max -- 配置模型$" "$CALLS"' "claude 用 peer 配置的模型"
+expect 'grep -q "^claude -p --output-format stream-json --verbose --dangerously-skip-permissions --model conf/claude --effort max -- 配置模型$" "$CALLS"' "claude 用 peer 配置的模型"
 rm -f "$PEER_HOME/config"
 PEER_CLAUDE_MODEL=env/claude "$PEER" new claude --scope SC1d <<<"环境模型" >/dev/null 2>&1
-expect 'grep -q "^claude -p --output-format json --dangerously-skip-permissions --model env/claude -- 环境模型$" "$CALLS"' "PEER_CLAUDE_MODEL 覆盖配置"
+expect 'grep -q "^claude -p --output-format stream-json --verbose --dangerously-skip-permissions --model env/claude -- 环境模型$" "$CALLS"' "PEER_CLAUDE_MODEL 覆盖配置"
 # 失败、首轮额度与会话丢失
 FAKE_MODE=fail "$PEER" ask tclaude --agent claude <<<"失败" >/dev/null 2>&1; rc=$?
 expect '[[ $rc -eq 2 ]]' "claude 调用失败退出 2（实际 $rc）"
@@ -315,7 +315,7 @@ rm -rf "$PEER_HOME/topics/tclaude"
 # - 开头消息自动插入 --
 ans="$("$PEER" new claude --scope SC2 <<<"--not-a-flag" 2>/dev/null)"; rc=$?
 expect '[[ $rc -eq 0 && "$ans" == "claude 回答：--not-a-flag" ]]' "claude - 开头消息正常返回（实际 rc=$rc）"
-expect 'grep -q -- "^claude -p --output-format json --dangerously-skip-permissions -- --not-a-flag$" "$CALLS"' "claude - 开头消息自动插入 --"
+expect 'grep -q -- "^claude -p --output-format stream-json --verbose --dangerously-skip-permissions -- --not-a-flag$" "$CALLS"' "claude - 开头消息自动插入 --"
 
 # 11. say：同作用域同 agent 一直接着当前话题；new 换新话题；换作用域（例如 /clear 后的新会话）重新开始
 "$PEER" say qoder --scope S1 <<<"say 一" >/dev/null 2>&1
@@ -1026,7 +1026,7 @@ expect '[[ "$sp_anchor" == spawn-* && "$(sed -n "s/^session=//p" "$PEER_HOME/top
 expect '[[ ! -e "$PEER_HOME/current/S46a/claude" && ! -e "$PEER_HOME/current/S46a/.last" ]]' "spawn 锚点不污染单 agent 当前续聊指针"
 expect '[[ $(wc -l < "$PEER_HOME/topics/$sp_anchor/branches" | tr -d " ") -eq 15 ]]' "锚点下登记 15 个分支"
 # 验证 15 路 claude 均启用只读禁写工具与 deepseek1214[1m]#max 映射
-expect '[[ $(grep -c "^claude -p --output-format json --dangerously-skip-permissions --disallowedTools Write,Edit,NotebookEdit --model group/deepseek1214\[1m\] --effort max -- " "$CALLS") -eq 15 ]]' "15 路 claude 均启用禁写工具与 group/deepseek1214[1m]#max"
+expect '[[ $(grep -c "^claude -p --output-format stream-json --verbose --dangerously-skip-permissions --disallowedTools Write,Edit,NotebookEdit --model group/deepseek1214\[1m\] --effort max -- " "$CALLS") -eq 15 ]]' "15 路 claude 均启用禁写工具与 group/deepseek1214[1m]#max"
 # 显式 --mix dst:1,claude:1,codex:1 仍完整支持三 CLI 交错只读与 deepseek1214 适配
 : > "$CALLS"
 PEER_SPAWN_STAGGER=0 "$PEER" spawn --mix dst:1,claude:1,codex:1 --scope S46mix <<'EOF' > "$T/sp46mix.out" 2>/dev/null

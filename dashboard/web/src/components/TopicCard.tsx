@@ -1,8 +1,15 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { memo, type KeyboardEventHandler, type PointerEventHandler } from "react";
+import {
+  memo,
+  useState,
+  type KeyboardEventHandler,
+  type PointerEventHandler,
+} from "react";
 import {
   Bot,
+  ChevronDown,
+  ChevronRight,
   CircleStop,
   Clock3,
   Coins,
@@ -17,6 +24,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
+import type { LatestEventMap } from "../hooks/use-latest-events";
 import type { BoardColumnId } from "../lib/board";
 import {
   formatDuration,
@@ -25,45 +33,117 @@ import {
   statusTone,
   truncateMiddle,
 } from "../lib/format";
+import { shortChildLabel, type TopicFamilyRollup } from "../lib/hierarchy";
 import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn } from "../lib/utils";
 import type { RawEvent, TopicSummary } from "../types";
 import { Badge, IconButton } from "./ui/primitives";
 
+const MAX_COLLAPSED_CHILDREN_ROWS = 6;
+
 export interface TopicCardProps {
   topic: TopicSummary;
   columnId: BoardColumnId;
   latestEvent?: RawEvent | null;
+  latestEvents?: LatestEventMap;
+  family?: TopicFamilyRollup;
+  matchedDescendants?: Set<string>;
   selected: boolean;
+  selectedTopic?: string | null;
   pinned: boolean;
   onSelect: (name: string) => void;
+  onSelectChild?: (rootName: string, childName: string) => void;
   onTogglePin: (name: string) => void;
   onRequestClose: (topic: TopicSummary) => void;
 }
 
-function timeLabel(topic: TopicSummary) {
-  if (topic.status === "deadlock") {
-    return `锁 ${formatDuration(topic.deadlock?.lockAgeSec)}`;
+function timeLabel(topic: TopicSummary, family?: TopicFamilyRollup) {
+  const effectiveStatus = family?.effectiveStatus || topic.status;
+  if (effectiveStatus === "deadlock") {
+    if (topic.deadlock) {
+      return `锁已建 ${formatDuration(topic.deadlock.lockAgeSec)}`;
+    }
+    const firstDeadlock = family?.descendants.find(
+      (child) => child.status === "deadlock" && child.deadlock,
+    );
+    if (firstDeadlock?.deadlock) {
+      return `锁已建 ${formatDuration(firstDeadlock.deadlock.lockAgeSec)}`;
+    }
+    return formatRelativeTime(family?.latestUpdatedAt || topic.updatedAt);
   }
-  if (topic.status === "stalled") {
-    return `日志 ${formatDuration(topic.running?.lastLogAgeSec)} 未动`;
+  if (effectiveStatus === "stalled") {
+    if (topic.running) {
+      return `日志 ${formatDuration(topic.running.lastLogAgeSec)} 未动`;
+    }
+    const firstStalled = family?.descendants.find(
+      (child) => child.status === "stalled" && child.running,
+    );
+    if (firstStalled?.running) {
+      return `日志 ${formatDuration(firstStalled.running.lastLogAgeSec)} 未动`;
+    }
+    return formatRelativeTime(family?.latestUpdatedAt || topic.updatedAt);
   }
-  if (topic.status === "running") {
-    return formatDuration(topic.running?.elapsedSec);
+  if (effectiveStatus === "running") {
+    const elapsed =
+      family && family.maxRunningElapsedSec !== null
+        ? family.maxRunningElapsedSec
+        : topic.running?.elapsedSec;
+    return formatDuration(elapsed);
   }
-  return formatRelativeTime(topic.updatedAt);
+  return formatRelativeTime(family?.latestUpdatedAt || topic.updatedAt);
+}
+
+function childSummaryLine(family: TopicFamilyRollup): string {
+  const { counts } = family;
+  const parts: string[] = [`${counts.total} 个子 Agent`];
+  if (counts.attention > 0) parts.push(`${counts.attention} 异常`);
+  if (counts.running > 0) parts.push(`${counts.running} 运行中`);
+  if (counts.unmerged > 0) parts.push(`${counts.unmerged} 待合入`);
+  if (counts.failed > 0) parts.push(`${counts.failed} 失败`);
+  if (
+    counts.attention === 0 &&
+    counts.running === 0 &&
+    counts.unmerged === 0 &&
+    counts.failed === 0 &&
+    counts.merged > 0
+  ) {
+    parts.push(`${counts.merged} 已合入`);
+  }
+  return parts.join(" · ");
+}
+
+function childMetricLabel(child: TopicSummary): string {
+  if (child.status === "deadlock") return "残留锁";
+  if (child.status === "stalled") return "卡住";
+  if (child.status === "running") {
+    if (child.running?.phase === "queue_resources") return "排队中";
+    return formatDuration(child.running?.elapsedSec);
+  }
+  if (child.status === "unmerged") return "待合入";
+  if (child.status === "failed") return "失败";
+  if (child.usage && child.usage.costUsd > 0) {
+    return formatCostUsd(child.usage.costUsd);
+  }
+  return formatRelativeTime(child.updatedAt);
 }
 
 export const TopicCard = memo(function TopicCard({
   topic,
   columnId,
   latestEvent,
+  latestEvents,
+  family,
+  matchedDescendants,
   selected,
+  selectedTopic,
   pinned,
   onSelect,
+  onSelectChild,
   onTogglePin,
   onRequestClose,
 }: TopicCardProps) {
+  const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
+  const [showAllChildren, setShowAllChildren] = useState(false);
   const {
     attributes,
     listeners,
@@ -76,7 +156,7 @@ export const TopicCard = memo(function TopicCard({
     data: {
       type: "topic",
       topicName: topic.name,
-      status: topic.status,
+      status: family?.effectiveStatus || topic.status,
       columnId,
     },
   });
@@ -86,9 +166,41 @@ export const TopicCard = memo(function TopicCard({
   const keyboardDown = listeners?.onKeyDown as
     | KeyboardEventHandler<HTMLButtonElement>
     | undefined;
+
+  const hasFamilyChildren = Boolean(family && family.descendants.length > 0);
+  const effectiveStatus = family?.effectiveStatus || topic.status;
+  const familyUsage = hasFamilyChildren ? family?.usage : topic.usage;
+  const liveProcCount = hasFamilyChildren
+    ? family?.totalRunningProcs || 0
+    : topic.running?.children.length || 0;
+
+  const hasSelectedDescendant = Boolean(
+    hasFamilyChildren &&
+      selectedTopic &&
+      family?.descendants.some((child) => child.name === selectedTopic),
+  );
+  const defaultExpanded = Boolean(
+    hasFamilyChildren &&
+      family &&
+      (family.counts.running > 0 ||
+        family.counts.attention > 0 ||
+        family.counts.unmerged > 0 ||
+        (matchedDescendants && matchedDescendants.size > 0) ||
+        hasSelectedDescendant),
+  );
+  const childrenExpanded =
+    expandedOverride !== null ? expandedOverride : defaultExpanded;
+
   const eventText = latestEvent
     ? latestEvent.title || latestEvent.detail || latestEvent.kind
     : null;
+
+  const allChildren = family?.descendants || [];
+  const visibleChildren =
+    showAllChildren || allChildren.length <= MAX_COLLAPSED_CHILDREN_ROWS
+      ? allChildren
+      : allChildren.slice(0, MAX_COLLAPSED_CHILDREN_ROWS);
+  const hiddenChildrenCount = allChildren.length - visibleChildren.length;
 
   return (
     <article
@@ -101,10 +213,12 @@ export const TopicCard = memo(function TopicCard({
       className={cn(
         "topic-card",
         selected && "is-selected",
-        topic.status === "deadlock" && "tone-deadlock",
-        topic.status === "stalled" && "tone-stalled",
+        hasSelectedDescendant && !selected && "has-selected-child",
+        effectiveStatus === "deadlock" && "tone-deadlock",
+        effectiveStatus === "stalled" && "tone-stalled",
       )}
       data-topic-card={topic.name}
+      data-family-children={hasFamilyChildren ? allChildren.length : undefined}
       tabIndex={0}
       aria-label={`打开话题 ${topic.name}`}
       onKeyDown={(event) => {
@@ -121,14 +235,59 @@ export const TopicCard = memo(function TopicCard({
       }}
     >
       <div className="topic-card-head">
-        <div className="flex items-center gap-1.5">
-          {topic.status === "running" && <span className="running-pulse" />}
-          <Badge tone={statusTone(topic.status)} mono>
-            {(topic.status === "deadlock" || topic.status === "stalled") && (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {effectiveStatus === "running" &&
+            topic.running?.phase !== "queue_resources" && (
+              <span className="running-pulse" />
+            )}
+          <Badge
+            tone={
+              effectiveStatus === "running" &&
+              topic.running?.phase === "queue_resources"
+                ? "blue"
+                : statusTone(effectiveStatus)
+            }
+            mono
+          >
+            {(effectiveStatus === "deadlock" ||
+              effectiveStatus === "stalled") && (
               <TriangleAlert className="h-2.5 w-2.5" />
             )}
-            {statusLabel(topic.status)}
+            {effectiveStatus === "running" &&
+            topic.running?.phase === "queue_resources"
+              ? topic.running.uses.length
+                ? `等资源 ${topic.running.uses.join(",")}`
+                : "排队等资源"
+              : statusLabel(effectiveStatus)}
           </Badge>
+          {effectiveStatus === "running" &&
+          topic.running?.outputMode === "buffered" &&
+          !hasFamilyChildren ? (
+            <Badge tone="neutral" mono>
+              非流式
+            </Badge>
+          ) : null}
+          {hasFamilyChildren && family && family.counts.running > 0 ? (
+            <Badge tone="green" mono>
+              {family.counts.running}/{family.counts.total} 子Agent
+            </Badge>
+          ) : null}
+          {hasFamilyChildren &&
+          family &&
+          family.counts.attention > 0 &&
+          effectiveStatus !== "running" ? (
+            <Badge tone="red" mono>
+              {family.counts.attention}/{family.counts.total} 异常
+            </Badge>
+          ) : null}
+          {hasFamilyChildren &&
+          family &&
+          family.counts.failed > 0 &&
+          effectiveStatus !== "failed" ? (
+            <Badge tone="red" mono>
+              {family.counts.failed} 失败
+            </Badge>
+          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {(topic.status === "deadlock" ||
@@ -137,7 +296,7 @@ export const TopicCard = memo(function TopicCard({
             <IconButton
               label={
                 topic.status === "deadlock"
-                  ? `解除死锁 ${topic.name}`
+                  ? `清理残留锁 ${topic.name}`
                   : `停止轮次 ${topic.name}`
               }
               size="xs"
@@ -224,7 +383,10 @@ export const TopicCard = memo(function TopicCard({
           <Bot className="h-3 w-3" />
           {topic.agent || "agent?"}
         </span>
-        <span className="meta-chip" title={topic.repoName || topic.cwd || "repo 未记录"}>
+        <span
+          className="meta-chip"
+          title={topic.repoName || topic.cwd || "repo 未记录"}
+        >
           <FolderGit2 className="h-3 w-3" />
           {topic.repoName || "repo?"}
         </span>
@@ -243,33 +405,143 @@ export const TopicCard = memo(function TopicCard({
         </div>
       )}
 
+      {hasFamilyChildren && family && (
+        <div
+          className="topic-children-box"
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="topic-children-toggle"
+            data-children-toggle={topic.name}
+            aria-expanded={childrenExpanded}
+            onClick={(event) => {
+              event.stopPropagation();
+              setExpandedOverride(!childrenExpanded);
+            }}
+          >
+            {childrenExpanded ? (
+              <ChevronDown className="h-3 w-3 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0" />
+            )}
+            <GitBranch className="h-3 w-3 shrink-0 text-[var(--blue)]" />
+            <span className="topic-children-label">
+              {childSummaryLine(family)}
+            </span>
+          </button>
+
+          {childrenExpanded && (
+            <div className="topic-children-list" data-children-list={topic.name}>
+              {visibleChildren.map((child) => {
+                const childEvent = latestEvents?.[child.name];
+                const childEventText = childEvent
+                  ? childEvent.title || childEvent.detail || childEvent.kind
+                  : null;
+                const childTitle =
+                  child.displayTitle || shortChildLabel(child.name, topic.name);
+                const isChildSelected = selectedTopic === child.name;
+                const isFilterMatch = Boolean(
+                  matchedDescendants?.has(child.name),
+                );
+                const childTone = statusTone(child.status);
+                return (
+                  <button
+                    key={child.name}
+                    type="button"
+                    className={cn(
+                      "topic-child-row",
+                      isChildSelected && "is-selected",
+                      isFilterMatch && "is-filter-match",
+                    )}
+                    data-child-row={child.name}
+                    title={[
+                      child.displayTitle
+                        ? `${child.displayTitle} (${child.name})`
+                        : child.name,
+                      child.displaySummary,
+                      childEventText ? `实时: ${childEventText}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join("\n")}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (onSelectChild) {
+                        onSelectChild(topic.name, child.name);
+                      } else {
+                        onSelect(child.name);
+                      }
+                    }}
+                  >
+                    <span
+                      className={cn(
+                        "topic-child-dot",
+                        `tone-${childTone}`,
+                        child.status === "running" && "is-pulsing",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="topic-child-title">{childTitle}</span>
+                    <span
+                      className={cn(
+                        "topic-child-meta font-mono tabular",
+                        `tone-${childTone}`,
+                      )}
+                    >
+                      {childMetricLabel(child)}
+                    </span>
+                  </button>
+                );
+              })}
+              {hiddenChildrenCount > 0 && (
+                <button
+                  type="button"
+                  className="topic-children-more"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setShowAllChildren(true);
+                  }}
+                >
+                  展开其余 {hiddenChildrenCount} 个子 Agent
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="topic-card-foot">
         <span className="foot-chip">
           <Clock3 className="h-3 w-3" />
-          {timeLabel(topic)}
+          {timeLabel(topic, family)}
         </span>
-        {topic.running?.children.length ? (
+        {liveProcCount > 0 ? (
           <span className="foot-chip">
             <Cpu className="h-3 w-3" />
-            {topic.running.children.length} proc
+            {liveProcCount} proc
           </span>
         ) : null}
-        {topic.branches.length > 0 && (
+        {!hasFamilyChildren && topic.branches.length > 0 && (
           <span className="foot-chip">
             <GitBranch className="h-3 w-3" />
             {topic.branches.length}
           </span>
         )}
-        {topic.usage &&
-        (topic.usage.totalTokens > 0 || topic.usage.costUsd > 0) ? (
+        {familyUsage &&
+        (familyUsage.totalTokens > 0 || familyUsage.costUsd > 0) ? (
           <span
             className="foot-chip"
             data-topic-usage
-            title={`tokens ${topic.usage.totalTokens} · cost $${topic.usage.costUsd.toFixed(4)} · cache ${topic.usage.cacheReadTokens}↓/${topic.usage.cacheWriteTokens}↑`}
+            title={
+              hasFamilyChildren
+                ? `家族汇总（主任务 + ${allChildren.length} 个子 Agent）· tokens ${familyUsage.totalTokens} · cost $${familyUsage.costUsd.toFixed(4)} · cache ${familyUsage.cacheReadTokens}↓/${familyUsage.cacheWriteTokens}↑`
+                : `tokens ${familyUsage.totalTokens} · cost $${familyUsage.costUsd.toFixed(4)} · cache ${familyUsage.cacheReadTokens}↓/${familyUsage.cacheWriteTokens}↑`
+            }
           >
             <Coins className="h-3 w-3" />
-            {formatTokens(topic.usage.totalTokens)} ·{" "}
-            {formatCostUsd(topic.usage.costUsd)}
+            {formatTokens(familyUsage.totalTokens)} ·{" "}
+            {formatCostUsd(familyUsage.costUsd)}
           </span>
         ) : null}
         {topic.quotaFallbackCount > 0 && (

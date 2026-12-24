@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -766,5 +768,57 @@ func TestCLIHelpAndTrailingAgent(t *testing.T) {
 		if rc != 1 || !strings.Contains(errS, tc.want) {
 			t.Fatalf("%v rc=%d err=%q want %q", tc.args, rc, errS, tc.want)
 		}
+	}
+}
+
+func TestLockOwnerReuseAndNarrowGCTopic(t *testing.T) {
+	e := newCoreTestEnv(t)
+
+	// 1) Owner start-time mismatch detects PID reuse even when PID is alive (os.Getpid()).
+	reusedDir := filepath.Join(e.topicDir("reused-lock"), "lock")
+	if err := os.MkdirAll(reusedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reusedDir, "pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reusedDir, "owner"), []byte("pid="+strconv.Itoa(os.Getpid())+"\nstart=Mon Jan 01 00:00:00 1999\ncreated=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, alive := store.LockOwnerAlive(reusedDir); alive {
+		t.Fatal("expected LockOwnerAlive to return false when owner start fingerprint mismatches live PID")
+	}
+
+	// gc --yes --topic reclaims the stale reused lock without touching unrelated topics.
+	otherLock := filepath.Join(e.topicDir("other-stale"), "lock")
+	_ = os.MkdirAll(otherLock, 0o755)
+	_ = os.WriteFile(filepath.Join(otherLock, "pid"), []byte("999999\n"), 0o644)
+
+	rc, out, errS := e.run([]string{"gc", "--yes", "--topic", "reused-lock"}, "")
+	if rc != 0 {
+		t.Fatalf("gc --yes --topic reused-lock failed: rc=%d out=%q err=%q", rc, out, errS)
+	}
+	if coreDirExists(reusedDir) {
+		t.Fatal("reused-lock/lock should have been removed")
+	}
+	if !coreDirExists(otherLock) {
+		t.Fatal("narrow --topic gc must not touch other topics")
+	}
+
+	// 2) Live owner lock (matching start time) is refused by gc --yes --topic.
+	liveDir := filepath.Join(e.topicDir("live-lock"), "lock")
+	if !store.TryMutex(liveDir, io.Discard) {
+		t.Fatal("TryMutex failed on live-lock")
+	}
+	defer os.RemoveAll(liveDir)
+	if _, alive := store.LockOwnerAlive(liveDir); !alive {
+		t.Fatal("expected LockOwnerAlive true for freshly acquired lock")
+	}
+	rc, _, errS = e.run([]string{"gc", "--yes", "--topic", "live-lock"}, "")
+	if rc == 0 || !strings.Contains(errS, "拒绝清理") {
+		t.Fatalf("expected gc --yes --topic live-lock to refuse live lock, got rc=%d err=%q", rc, errS)
+	}
+	if !coreDirExists(liveDir) {
+		t.Fatal("live-lock must not be deleted")
 	}
 }

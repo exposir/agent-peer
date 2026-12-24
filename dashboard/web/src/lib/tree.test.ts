@@ -45,4 +45,18 @@ describe("tree view", () => {
     expect(filtered[0].name).toBe("main");
     expect(filtered[0].children[0].name).toBe("child");
   });
+
+  it("attaches family rollup status onto roots so active anchors reflect running children", () => {
+    const root = topic("discuss-anchor", null, ["discuss-anchor.b1"]);
+    const runningChild: TopicSummary = {
+      ...topic("discuss-anchor.b1", "discuss-anchor"),
+      status: "running",
+      updatedAt: "2026-12-24T11:41:00.000Z",
+    };
+    const roots = buildTopicTree([root, runningChild]);
+    expect(roots).toHaveLength(1);
+    expect(roots[0].rollup?.effectiveStatus).toBe("running");
+    expect(roots[0].rollup?.counts.running).toBe(1);
+    expect(roots[0].rollup?.latestUpdatedAt).toBe("2026-12-24T11:41:00.000Z");
+  });
 });

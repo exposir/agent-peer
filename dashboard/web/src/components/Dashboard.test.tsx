@@ -170,4 +170,34 @@ describe("@partition dashboard interactions", () => {
     await new Promise((r) => setTimeout(r, 320));
     expect(hooks.ensureTopicSummaries).toHaveBeenCalledTimes(1);
   });
+
+  it("auto-selects active root task and opens child via [root, child] infinite route stack when nested child row is clicked", async () => {
+    const user = userEvent.setup();
+    const root = makeTopic("discuss-root", "idle", {
+      turns: 0,
+      displayTitle: "全局盘点主任务",
+      branches: ["discuss-root.b1"],
+    });
+    const child = makeTopic("discuss-root.b1", "running", {
+      parent: "discuss-root",
+      displayTitle: "子分支盘点",
+    });
+    hooks.overview = makeOverview([root, child]);
+
+    const { container } = render(<Dashboard />);
+    // Auto-selects the root orchestration task promoted to Running
+    expect(screen.getByTestId("inspector-mock")).toHaveTextContent("discuss-root");
+    expect(useDashboardStore.getState().topicStack).toEqual(["discuss-root"]);
+
+    // Clicking nested child opens [root, child] stack so back navigates directly to root
+    const childRow = container.querySelector(
+      '[data-child-row="discuss-root.b1"]',
+    ) as HTMLElement;
+    await user.click(childRow);
+    expect(screen.getByTestId("inspector-mock")).toHaveTextContent("discuss-root.b1");
+    expect(useDashboardStore.getState().topicStack).toEqual([
+      "discuss-root",
+      "discuss-root.b1",
+    ]);
+  });
 });

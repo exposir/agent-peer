@@ -97,7 +97,7 @@ describe("@partition board interactions", () => {
       '[data-column="attention"]',
     ) as HTMLElement;
     expect(
-      within(attention).queryByRole("button", { name: "清死锁" }),
+      within(attention).queryByRole("button", { name: "清残留锁" }),
     ).toBeNull();
     await user.click(
       within(attention).getByRole("button", { name: "折叠 Attention" }),
@@ -154,14 +154,14 @@ describe("@partition board interactions", () => {
       '[data-topic-card="deadlock-a"]',
     ) as HTMLElement;
     await user.click(
-      within(card).getByRole("button", { name: "解除死锁 deadlock-a" }),
+      within(card).getByRole("button", { name: "清理残留锁 deadlock-a" }),
     );
     expect(onSelect).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("dialog", { name: "解除死锁" }),
+      screen.getByRole("dialog", { name: "清理残留锁" }),
     ).toHaveTextContent("历史数据全部保留");
 
-    await user.click(screen.getByRole("button", { name: "确认解除" }));
+    await user.click(screen.getByRole("button", { name: "确认清理" }));
     await waitFor(() => {
       expect(apiMocks.clearDeadlock).toHaveBeenCalledWith("deadlock-a");
       expect(onRefresh).toHaveBeenCalledTimes(1);
@@ -210,17 +210,17 @@ describe("@partition board interactions", () => {
       '[data-column="attention"]',
     ) as HTMLElement;
     const clear = within(attention).getByRole("button", {
-      name: "清死锁",
+      name: "清残留锁",
     });
     expect(clear).toHaveAttribute("data-column-action", "clear-deadlocks");
     await user.click(clear);
     const dialog = screen.getByRole("dialog", {
-      name: "批量解除 2 个死锁",
+      name: "批量清理 2 个残留锁",
     });
     expect(dialog).toHaveTextContent("deadlock-a");
     expect(within(dialog).getByText(/deadlock-a/)).toBeInTheDocument();
     await user.click(
-      screen.getByRole("button", { name: "确认解除 2 个" }),
+      screen.getByRole("button", { name: "确认清理 2 个" }),
     );
     await waitFor(() => {
       expect(apiMocks.clearDeadlocks).toHaveBeenCalledWith([
@@ -246,5 +246,126 @@ describe("@partition board interactions", () => {
     expect(within(card).getByText("今日新闻三路并行检索")).toBeVisible();
     expect(within(card).getByText("3 路检索已归档，汇总 21 条核实新闻。")).toBeVisible();
     expect(within(card).getByText("claude-20261222-173329")).toBeVisible();
+  });
+
+  it("nests running child agents inside their root card, routes child click via onSelectChild, and folds done children by default", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const onSelectChild = vi.fn();
+
+    const activeRoot = makeTopic("discuss-20261224-113740", "idle", {
+      turns: 0,
+      displayTitle: "本机可升级项全局盘点",
+      branches: ["discuss-20261224-113740.b1-brew", "discuss-20261224-113740.b2-cli"],
+    });
+    const child1 = makeTopic("discuss-20261224-113740.b1-brew", "running", {
+      parent: "discuss-20261224-113740",
+      displayTitle: "盘点 Homebrew 升级项",
+    });
+    const child2 = makeTopic("discuss-20261224-113740.b2-cli", "running", {
+      parent: "discuss-20261224-113740",
+      displayTitle: "盘点 AI CLI 版本",
+    });
+
+    const doneRoot = makeTopic("done-root", "idle", {
+      displayTitle: "历史已完成主任务",
+      branches: ["done-root.b1"],
+    });
+    const doneChild = makeTopic("done-root.b1", "idle", {
+      parent: "done-root",
+      displayTitle: "历史已完成子分支",
+    });
+
+    const { container } = render(
+      <BoardView
+        topics={[activeRoot, child1, child2, doneRoot, doneChild]}
+        latestEvents={{}}
+        onSelect={onSelect}
+        onSelectChild={onSelectChild}
+      />,
+    );
+
+    // Active anchor is promoted to Running and children are nested inside it (not top-level cards)
+    const runningCol = container.querySelector('[data-column="running"]') as HTMLElement;
+    const activeCard = runningCol.querySelector(
+      '[data-topic-card="discuss-20261224-113740"]',
+    ) as HTMLElement;
+    expect(activeCard).not.toBeNull();
+    expect(runningCol.querySelector('[data-topic-card="discuss-20261224-113740.b1-brew"]')).toBeNull();
+    expect(within(activeCard).getByText("2/2 子Agent")).toBeVisible();
+    expect(within(activeCard).getByText("盘点 Homebrew 升级项")).toBeVisible();
+
+    // Clicking a nested child row routes via onSelectChild(root, child) without selecting the root card
+    await user.click(
+      activeCard.querySelector('[data-child-row="discuss-20261224-113740.b1-brew"]') as HTMLElement,
+    );
+    expect(onSelectChild).toHaveBeenCalledWith(
+      "discuss-20261224-113740",
+      "discuss-20261224-113740.b1-brew",
+    );
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Done root collapses its children by default and expands on toggle click
+    const doneCol = container.querySelector('[data-column="done"]') as HTMLElement;
+    const doneCard = doneCol.querySelector('[data-topic-card="done-root"]') as HTMLElement;
+    expect(doneCard).not.toBeNull();
+    expect(within(doneCard).queryByText("历史已完成子分支")).toBeNull();
+    await user.click(
+      doneCard.querySelector('[data-children-toggle="done-root"]') as HTMLElement,
+    );
+    expect(within(doneCard).getByText("历史已完成子分支")).toBeVisible();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("collects deadlocked child branches in Attention batch clear-deadlocks action", async () => {
+    const user = userEvent.setup();
+    const root = makeTopic("parent-deadlock", "idle", {
+      turns: 0,
+      branches: ["parent-deadlock.b1"],
+    });
+    const deadlockedChild = makeTopic("parent-deadlock.b1", "deadlock", {
+      parent: "parent-deadlock",
+    });
+    const { container } = render(
+      <BoardView
+        topics={[root, deadlockedChild]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+    const attention = container.querySelector('[data-column="attention"]') as HTMLElement;
+    const clear = within(attention).getByRole("button", { name: "清残留锁" });
+    await user.click(clear);
+    const dialog = screen.getByRole("dialog", { name: "清理残留锁" });
+    expect(dialog).toHaveTextContent("parent-deadlock.b1");
+    await user.click(screen.getByRole("button", { name: "确认清理" }));
+    await waitFor(() => {
+      expect(apiMocks.clearDeadlock).toHaveBeenCalledWith("parent-deadlock.b1");
+    });
+  });
+
+  it("shows resource queue badge when running topic is waiting on --uses lock", () => {
+    const queued = makeTopic("queued-deploy", "running", {
+      running: {
+        pid: 4321,
+        alive: true,
+        elapsedSec: 45,
+        timeoutSec: 1800,
+        uses: ["deploy"],
+        phase: "queue_resources",
+        outputMode: "stream",
+        lastLogAgeSec: 45,
+        stalled: false,
+        latestLogFile: null,
+        sid: null,
+        token: null,
+        children: [],
+      },
+    });
+    const { container } = render(
+      <BoardView topics={[queued]} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+    const card = container.querySelector('[data-topic-card="queued-deploy"]') as HTMLElement;
+    expect(within(card).getByText("等资源 deploy")).toBeVisible();
   });
 });

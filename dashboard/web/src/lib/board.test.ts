@@ -111,6 +111,154 @@ describe("kanban board grouping", () => {
       "b",
     ]);
   });
+
+  it("rolls up active child branches onto their root anchor in roots scope and supports flat all scope", () => {
+    const anchor: TopicSummary = {
+      ...topic("discuss-root", "idle", "2026-12-24T11:37:00.000Z"),
+      turns: 0,
+      branches: ["discuss-root.b1", "discuss-root.b2"],
+      usage: null,
+    };
+    const child1: TopicSummary = {
+      ...topic("discuss-root.b1", "running", "2026-12-24T11:41:00.000Z"),
+      parent: "discuss-root",
+      displayTitle: "盘点 Homebrew 升级项",
+      usage: {
+        turns: 1,
+        inputTokens: 1000,
+        outputTokens: 500,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        totalTokens: 1500,
+        costUsd: 0.25,
+        durationMs: 12000,
+      },
+    };
+    const child2: TopicSummary = {
+      ...topic("discuss-root.b2", "running", "2026-12-24T11:42:00.000Z"),
+      parent: "discuss-root",
+      displayTitle: "盘点 AI CLI 工具",
+      usage: {
+        turns: 1,
+        inputTokens: 2000,
+        outputTokens: 500,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        totalTokens: 2500,
+        costUsd: 0.4,
+        durationMs: 15000,
+      },
+    };
+
+    const grouped = buildBoardColumns([anchor, child1, child2], EMPTY_FILTERS, {
+      columnOrder: DEFAULT_COLUMN_ORDER,
+      pinnedTopicNames: [],
+      manualOrders: {},
+      boardScope: "roots",
+    });
+    const runningCol = grouped.find((c) => c.id === "running")!;
+    const doneCol = grouped.find((c) => c.id === "done")!;
+    expect(runningCol.topics.map((t) => t.name)).toEqual(["discuss-root"]);
+    expect(doneCol.topics).toEqual([]);
+    const rollup = runningCol.rollups?.get("discuss-root");
+    expect(rollup?.effectiveStatus).toBe("running");
+    expect(rollup?.counts.running).toBe(2);
+    expect(rollup?.usage?.totalTokens).toBe(4000);
+    expect(rollup?.usage?.costUsd).toBe(0.65);
+    expect(rollup?.latestUpdatedAt).toBe("2026-12-24T11:42:00.000Z");
+
+    // Searching a child title keeps its parent root visible and records matched descendant
+    const searched = buildBoardColumns(
+      [anchor, child1, child2],
+      { ...EMPTY_FILTERS, query: "Homebrew" },
+      {
+        columnOrder: DEFAULT_COLUMN_ORDER,
+        pinnedTopicNames: [],
+        manualOrders: {},
+        boardScope: "roots",
+      },
+    );
+    const searchedRunning = searched.find((c) => c.id === "running")!;
+    expect(searchedRunning.topics.map((t) => t.name)).toEqual(["discuss-root"]);
+    expect(
+      searchedRunning.matchedDescendants?.get("discuss-root")?.has("discuss-root.b1"),
+    ).toBe(true);
+
+    // Switching to flat "all" scope shows children in Running and anchor in Done
+    const flat = buildBoardColumns([anchor, child1, child2], EMPTY_FILTERS, {
+      columnOrder: DEFAULT_COLUMN_ORDER,
+      pinnedTopicNames: [],
+      manualOrders: {},
+      boardScope: "all",
+    });
+    expect(flat.find((c) => c.id === "running")?.topics.map((t) => t.name)).toEqual([
+      "discuss-root.b2",
+      "discuss-root.b1",
+    ]);
+    expect(flat.find((c) => c.id === "done")?.topics.map((t) => t.name)).toEqual([
+      "discuss-root",
+    ]);
+  });
+
+  it("distinguishes deadlocked child rollup, all-failed anchor, and partial-failed completed root", () => {
+    const stuckRoot: TopicSummary = {
+      ...topic("stuck-root", "idle"),
+      turns: 0,
+      branches: ["stuck-root.b1"],
+    };
+    const stuckChild: TopicSummary = {
+      ...topic("stuck-root.b1", "deadlock"),
+      parent: "stuck-root",
+    };
+
+    const deadAnchor: TopicSummary = {
+      ...topic("dead-anchor", "idle"),
+      turns: 0,
+      branches: ["dead-anchor.b1"],
+    };
+    const deadChild: TopicSummary = {
+      ...topic("dead-anchor.b1", "failed"),
+      parent: "dead-anchor",
+    };
+
+    const partialRoot: TopicSummary = {
+      ...topic("partial-root", "idle"),
+      turns: 3,
+      branches: ["partial-root.b1", "partial-root.b2"],
+    };
+    const partialFail: TopicSummary = {
+      ...topic("partial-root.b1", "failed"),
+      parent: "partial-root",
+    };
+    const partialOk: TopicSummary = {
+      ...topic("partial-root.b2", "idle"),
+      parent: "partial-root",
+    };
+
+    const cols = buildBoardColumns(
+      [stuckRoot, stuckChild, deadAnchor, deadChild, partialRoot, partialFail, partialOk],
+      EMPTY_FILTERS,
+      {
+        columnOrder: DEFAULT_COLUMN_ORDER,
+        pinnedTopicNames: [],
+        manualOrders: {},
+        boardScope: "roots",
+      },
+    );
+
+    expect(cols.find((c) => c.id === "attention")?.topics.map((t) => t.name)).toEqual([
+      "stuck-root",
+    ]);
+    expect(cols.find((c) => c.id === "failed")?.topics.map((t) => t.name)).toEqual([
+      "dead-anchor",
+    ]);
+    expect(cols.find((c) => c.id === "done")?.topics.map((t) => t.name)).toEqual([
+      "partial-root",
+    ]);
+    expect(
+      cols.find((c) => c.id === "done")?.rollups?.get("partial-root")?.counts.failed,
+    ).toBe(1);
+  });
 });
 
 describe("dnd semantics", () => {

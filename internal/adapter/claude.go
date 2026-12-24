@@ -12,7 +12,7 @@ import (
 
 func runClaude(opts RunOpts, env []string, model string) (RunResult, error) {
 	cleanSidecars(opts)
-	args := []string{"-p", "--output-format", "json", "--dangerously-skip-permissions"}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"}
 	if opts.Readonly {
 		args = append(args, "--disallowedTools", "Write,Edit,NotebookEdit")
 	}

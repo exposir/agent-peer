@@ -13,7 +13,7 @@ export const STATUS_META: Record<
   TopicStatus,
   { label: string; tone: "neutral" | "green" | "red" | "amber" | "blue" }
 > = {
-  deadlock: { label: "死锁", tone: "red" },
+  deadlock: { label: "残留锁", tone: "red" },
   stalled: { label: "卡住", tone: "amber" },
   running: { label: "运行中", tone: "green" },
   failed: { label: "失败", tone: "red" },

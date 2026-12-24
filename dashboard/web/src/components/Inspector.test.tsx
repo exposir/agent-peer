@@ -483,17 +483,17 @@ describe("@partition inspector interactions", () => {
         onCollapse={vi.fn()}
       />,
     );
-    const clear = screen.getByRole("button", { name: "解除死锁" });
+    const clear = screen.getByRole("button", { name: "清理残留锁" });
     expect(clear).toHaveAttribute("data-inspector-action", "clear-deadlock");
     expect(
       screen.queryByRole("button", { name: "停轮" }),
     ).not.toBeInTheDocument();
 
     await user.click(clear);
-    const dialog = screen.getByRole("dialog", { name: "解除死锁" });
+    const dialog = screen.getByRole("dialog", { name: "清理残留锁" });
     expect(dialog).toHaveTextContent("历史数据全部保留");
     await user.click(
-      within(dialog).getByRole("button", { name: "确认解除" }),
+      within(dialog).getByRole("button", { name: "确认清理" }),
     );
     await waitFor(() => {
       expect(apiMocks.clearDeadlock).toHaveBeenCalledWith("deadlock-topic");

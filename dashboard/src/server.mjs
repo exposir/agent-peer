@@ -546,6 +546,8 @@ async function handleOps(req, res, segments, context, requestUrl) {
         topic: body.topic,
         store: context.store,
         peerHome: context.opsOptions.peerHome,
+        peerSh: context.opsOptions.peerSh,
+        env: context.opsOptions.env,
         procInspector: context.procInspector,
       });
     } else if (Array.isArray(body.topics) || body.all === true) {
@@ -554,6 +556,8 @@ async function handleOps(req, res, segments, context, requestUrl) {
         all: body.all === true,
         store: context.store,
         peerHome: context.opsOptions.peerHome,
+        peerSh: context.opsOptions.peerSh,
+        env: context.opsOptions.env,
         procInspector: context.procInspector,
       });
     } else {

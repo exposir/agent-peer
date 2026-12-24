@@ -68,4 +68,35 @@ describe("@partition topbar filters and telemetry", () => {
     ).toBeVisible();
     expect(screen.queryByText(/→/)).not.toBeInTheDocument();
   });
+
+  it("toggles between grouped 主任务 scope and flat 全部 scope in Board view and hides scope toggle in Tree view", async () => {
+    const user = userEvent.setup();
+    const familyOverview = makeOverview([
+      makeTopic("root-a", "idle", { branches: ["root-a.b1"] }),
+      makeTopic("root-a.b1", "running", { parent: "root-a" }),
+    ]);
+    render(
+      <TopBar
+        overview={familyOverview}
+        connection="live"
+        agentOptions={["codex"]}
+        repoOptions={["repo"]}
+        onGc={vi.fn()}
+        onToggleInspector={vi.fn()}
+        searchInputRef={React.createRef<HTMLInputElement>()}
+      />,
+    );
+
+    const rootsBtn = screen.getByRole("button", { name: "主任务" });
+    const allBtn = screen.getByRole("button", { name: "全部" });
+    expect(rootsBtn).toHaveAttribute("aria-pressed", "true");
+    expect(allBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(allBtn);
+    expect(useDashboardStore.getState().boardScope).toBe("all");
+    expect(allBtn).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByRole("button", { name: "Tree" }));
+    expect(screen.queryByRole("button", { name: "主任务" })).not.toBeInTheDocument();
+  });
 });

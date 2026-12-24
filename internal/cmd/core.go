@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -345,9 +346,34 @@ func (a *App) coreNewTopicName(agent, roundModel string) string {
 
 // ---------- 独占资源锁 ----------
 
-func coreWaitResource(lockDir, desc string, waitSec, stepSec int, stderr io.Writer) bool {
+func writeLockPhase(lockDir, phase, rawFile string) {
+	if lockDir == "" {
+		return
+	}
+	var sb strings.Builder
+	sb.WriteString("phase=")
+	sb.WriteString(phase)
+	sb.WriteByte('\n')
+	if rawFile != "" {
+		sb.WriteString("raw_file=")
+		sb.WriteString(rawFile)
+		sb.WriteByte('\n')
+	}
+	sb.WriteString("updated=")
+	sb.WriteString(strconv.FormatInt(time.Now().Unix(), 10))
+	sb.WriteByte('\n')
+	_ = store.AtomicWriteFile(filepath.Join(lockDir, "phase"), []byte(sb.String()), 0o644)
+}
+
+func coreWaitResource(ctx context.Context, lockDir, desc string, waitSec, stepSec int, stderr io.Writer) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return 143
+	}
 	if store.TryMutex(lockDir, stderr) {
-		return true
+		return 0
 	}
 	pid := store.ReadTrim(filepath.Join(lockDir, "pid"))
 	fmt.Fprintf(stderr, "[peer] %s 被占用（进程 %s），排队等待，最多 %d 秒\n", desc, pid, waitSec)
@@ -355,18 +381,22 @@ func coreWaitResource(lockDir, desc string, waitSec, stepSec int, stderr io.Writ
 	for {
 		if waited >= waitSec {
 			fmt.Fprintf(stderr, "peer: 排队超过 %d 秒，%s 仍被占用\n", waitSec, desc)
-			return false
+			return 3
 		}
-		time.Sleep(time.Duration(stepSec) * time.Second)
+		select {
+		case <-ctx.Done():
+			return 143
+		case <-time.After(time.Duration(stepSec) * time.Second):
+		}
 		waited += stepSec
 		if store.TryMutex(lockDir, stderr) {
 			fmt.Fprintf(stderr, "[peer] %s 排队结束（约 %d 秒）\n", desc, waited)
-			return true
+			return 0
 		}
 	}
 }
 
-func coreAcquireResources(lm *store.LockManager, cfg *store.Config, uses, topic string, stderr io.Writer) int {
+func coreAcquireResources(ctx context.Context, lm *store.LockManager, cfg *store.Config, uses, topic string, stderr io.Writer) int {
 	if uses == "" {
 		return 0
 	}
@@ -389,8 +419,8 @@ func coreAcquireResources(lm *store.LockManager, cfg *store.Config, uses, topic 
 	}
 	for _, r := range names {
 		lockDir := filepath.Join(cfg.PeerHome, "res", r)
-		if !coreWaitResource(lockDir, "独占资源 "+r, cfg.WaitSec, step, stderr) {
-			return 3
+		if rc := coreWaitResource(ctx, lockDir, "独占资源 "+r, cfg.WaitSec, step, stderr); rc != 0 {
+			return rc
 		}
 		lm.Hold(lockDir)
 		_ = os.WriteFile(filepath.Join(lockDir, "topic"), []byte(topic+"\n"), 0o644)
@@ -465,7 +495,13 @@ func (a *App) runAsk(opts AskOpts) int {
 		defer lm.ReleaseAll()
 	}
 
+	if opts.Ctx == nil {
+		opts.Ctx = a.ctx()
+	}
 	if rc := a.Cfg.Admit(lm, topic, scope, opts.Wait, errW); rc != 0 {
+		if rc == 143 {
+			return 143
+		}
 		return 3
 	}
 
@@ -514,21 +550,24 @@ func (a *App) runAsk(opts AskOpts) int {
 		errf("peer: %v", err)
 		return 1
 	}
+	lockDir := filepath.Join(dir, "lock")
 	timeoutSec := a.Cfg.TimeoutSec
 	if opts.TimeoutSec > 0 {
 		timeoutSec = opts.TimeoutSec
 	}
-	info := fmt.Sprintf("agent=%s\ncwd=%s\ntimeout=%d\nuses=%s\n", agent, cwd, timeoutSec, opts.Uses)
-	_ = os.WriteFile(filepath.Join(dir, "lock", "info"), []byte(info), 0o644)
+	info := fmt.Sprintf("agent=%s\ncwd=%s\ntimeout=%d\nuses=%s\noutput_mode=%s\n", agent, cwd, timeoutSec, opts.Uses, adapter.OutputMode(agent))
+	_ = os.WriteFile(filepath.Join(lockDir, "info"), []byte(info), 0o644)
 
 	if opts.Uses != "" {
-		if rc := coreAcquireResources(lm, a.Cfg, opts.Uses, topic, errW); rc != 0 {
-			return 3
+		writeLockPhase(lockDir, "queue_resources", "")
+		if rc := coreAcquireResources(opts.Ctx, lm, a.Cfg, opts.Uses, topic, errW); rc != 0 {
+			return rc
 		}
 	}
 
 	turn := store.Turns(dir) + 1
 	raw := filepath.Join(dir, "raw", fmt.Sprintf("%03d-%s.log", turn, agent))
+	writeLockPhase(lockDir, "running", filepath.Base(raw))
 	goalHint := opts.GoalHint
 	if goalHint == "" && turn == 1 {
 		goalHint = msg
@@ -555,7 +594,7 @@ func (a *App) runAsk(opts AskOpts) int {
 		CWD:       cwd,
 		Prompt:    msg,
 		RawLog:    raw,
-		LockDir:   filepath.Join(dir, "lock"),
+		LockDir:   lockDir,
 		Topic:     topic,
 		RootTopic: rootTopic,
 		Readonly:  readonly,
@@ -563,6 +602,7 @@ func (a *App) runAsk(opts AskOpts) int {
 		Model:     opts.Model,
 		Stderr:    errW,
 	})
+	writeLockPhase(lockDir, "finalizing", filepath.Base(raw))
 	if runErr != nil && res.ExitCode == 0 {
 		res.ExitCode = 1
 	}

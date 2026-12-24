@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/exposir/agent-peer/internal/proc"
 	"github.com/exposir/agent-peer/internal/store"
@@ -55,6 +57,14 @@ type App struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	LM     *store.LockManager
+	Ctx    context.Context
+}
+
+func (a *App) ctx() context.Context {
+	if a != nil && a.Ctx != nil {
+		return a.Ctx
+	}
+	return context.Background()
 }
 
 // AskOpts is the structured internal invocation contract for running one topic turn.
@@ -98,9 +108,17 @@ func Run(args []string) int {
 		fmt.Println(strings.Join(store.AgentOrder, " "))
 		return 0
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
 	app := NewApp()
+	app.Ctx = ctx
+	app.LM.SetContext(ctx)
 	defer app.LM.ReleaseAll()
-	return app.Dispatch(args)
+	rc := app.Dispatch(args)
+	if ctx.Err() != nil && rc == 0 {
+		return 143
+	}
+	return rc
 }
 
 // Dispatch routes subcommands and returns the exact POSIX exit code.

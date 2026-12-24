@@ -49,12 +49,12 @@ export function useTopicCloseActions(onComplete?: () => void) {
       if (pending.type === "clear") {
         if (pending.topics.length === 1) {
           await clearDeadlock(pending.topics[0]);
-          notify(`已解除死锁：${pending.topics[0]}`, "success");
+          notify(`已清理残留锁：${pending.topics[0]}`, "success");
         } else {
           const result = await clearDeadlocks(pending.topics);
           const skipped = result.skipped.length;
           notify(
-            `已清理 ${result.cleared.length} 个死锁${
+            `已清理 ${result.cleared.length} 个残留锁${
               skipped ? `，跳过 ${skipped} 个` : ""
             }`,
             result.cleared.length ? "success" : "info",
@@ -78,15 +78,15 @@ export function useTopicCloseActions(onComplete?: () => void) {
       ? {
           title:
             pending.topics.length === 1
-              ? "解除死锁"
-              : `批量解除 ${pending.topics.length} 个死锁`,
+              ? "清理残留锁"
+              : `批量清理 ${pending.topics.length} 个残留锁`,
           description:
-            "仅移除失效的 lock 目录并清理对应 round marker，不会发送进程信号。meta、transcript、raw、plan 等历史数据全部保留。",
+            "将先回收该轮残留的孤儿会话进程（如有），再移除失效的 lock 目录与 round marker。meta、transcript、raw、plan 等历史数据全部保留。",
           detail: pending.topics.join("\n"),
           confirmLabel:
             pending.topics.length === 1
-              ? "确认解除"
-              : `确认解除 ${pending.topics.length} 个`,
+              ? "确认清理"
+              : `确认清理 ${pending.topics.length} 个`,
         }
       : {
           title: "停止当前轮次",

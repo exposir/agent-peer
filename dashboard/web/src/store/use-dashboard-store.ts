@@ -6,6 +6,7 @@ import {
   moveItem,
   orderColumns,
   type BoardColumnId,
+  type BoardScope,
   type ColumnOrder,
   type ManualOrders,
   type ReadonlyColumnId,
@@ -130,6 +131,7 @@ export const DASHBOARD_STORE_KEY = "peer-dashboard:board-preferences";
 export interface DashboardPreferences {
   theme: ThemeMode;
   view: DashboardView;
+  boardScope: BoardScope;
   filters: DashboardFilters;
   columnOrder: ColumnOrder;
   collapsedColumns: Record<BoardColumnId, boolean>;
@@ -155,6 +157,7 @@ interface DashboardActions {
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
   setView: (view: DashboardView) => void;
+  setBoardScope: (boardScope: BoardScope) => void;
   setFilter: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
   setSelectedTopic: (
@@ -191,6 +194,7 @@ export type DashboardStore = DashboardPreferences &
 const initialPreferences: DashboardPreferences = {
   theme: "dark",
   view: "board",
+  boardScope: "roots",
   filters: { ...EMPTY_FILTERS },
   columnOrder: [...DEFAULT_COLUMN_ORDER],
   collapsedColumns: { ...COLLAPSED_DEFAULT },
@@ -216,6 +220,7 @@ export const useDashboardStore = create<DashboardStore>()(
       toggleTheme: () =>
         set({ theme: get().theme === "dark" ? "light" : "dark" }),
       setView: (view) => set({ view }),
+      setBoardScope: (boardScope) => set({ boardScope }),
       setFilter: (patch) =>
         set({ filters: { ...get().filters, ...patch } }),
       resetFilters: () => set({ filters: { ...EMPTY_FILTERS } }),
@@ -408,6 +413,7 @@ export const useDashboardStore = create<DashboardStore>()(
       partialize: (state): DashboardPreferences => ({
         theme: state.theme,
         view: state.view,
+        boardScope: state.boardScope,
         filters: { ...EMPTY_FILTERS },
         columnOrder: state.columnOrder,
         collapsedColumns: state.collapsedColumns,
@@ -419,10 +425,12 @@ export const useDashboardStore = create<DashboardStore>()(
       merge: (persisted, current) => {
         const value = persisted as Partial<DashboardPreferences>;
         const view: DashboardView = value.view === "tree" ? "tree" : "board";
+        const boardScope: BoardScope = value.boardScope === "all" ? "all" : "roots";
         return {
           ...current,
           ...value,
           view,
+          boardScope,
           filters: { ...EMPTY_FILTERS },
           selectedTopic: null,
           ...initialNavigation,

@@ -64,6 +64,7 @@ export function Dashboard() {
   const topics = overview?.topics || [];
   const latestEvents = useLatestEvents(topics);
   const view = useDashboardStore((state) => state.view);
+  const boardScope = useDashboardStore((state) => state.boardScope);
   const theme = useDashboardStore((state) => state.theme);
   const filters = useDashboardStore((state) => state.filters);
   const columnOrder = useDashboardStore((state) => state.columnOrder);
@@ -98,15 +99,21 @@ export function Dashboard() {
 
   // Compute the current visible topic sequence so the floating ▲ / ▼ pill
   // steps smoothly through adjacent cards just like Feishu Project's detailPageUpDown.
+  const boardColumns = useMemo(() => {
+    if (view === "tree") return null;
+    return buildBoardColumns(topics, filters, {
+      pinnedTopicNames,
+      manualOrders,
+      columnOrder,
+      boardScope,
+    });
+  }, [boardScope, columnOrder, filters, manualOrders, pinnedTopicNames, topics, view]);
+
   const visibleTopicNames = useMemo(() => {
     if (view === "tree") {
       return flattenTreeNames(filterTopicTree(buildTopicTree(topics), filters));
     }
-    const cols = buildBoardColumns(topics, filters, {
-      pinnedTopicNames,
-      manualOrders,
-      columnOrder,
-    });
+    const cols = boardColumns || [];
     const seen = new Set<string>();
     const out: string[] = [];
     for (const col of cols) {
@@ -117,7 +124,7 @@ export function Dashboard() {
       }
     }
     return out;
-  }, [columnOrder, filters, manualOrders, pinnedTopicNames, topics, view]);
+  }, [boardColumns, filters, topics, view]);
 
   const currentRootTopic = topicStack[0] ?? null;
   const currentListIndex = currentRootTopic
@@ -140,6 +147,21 @@ export function Dashboard() {
       }
     },
     [setSelectedTopic],
+  );
+
+  const selectChildTopic = useCallback(
+    (rootName: string, childName: string) => {
+      const currentStack = useDashboardStore.getState().topicStack;
+      if (currentStack[0] === rootName) {
+        pushTopic(childName, 0);
+      } else {
+        setTopicStack([rootName, childName]);
+      }
+      const nextStack = useDashboardStore.getState().topicStack;
+      syncBrowserUrl(nextStack, "push");
+      inspectorRef.current?.expand();
+    },
+    [pushTopic, setTopicStack],
   );
 
   const handlePushTopic = useCallback(
@@ -226,7 +248,21 @@ export function Dashboard() {
       return;
     }
     if (useDashboardStore.getState().topicStack.length === 0) {
+      const preferredFromBoard =
+        boardColumns
+          ?.find((col) => col.id === "attention")
+          ?.topics[0] ||
+        boardColumns
+          ?.find((col) => col.id === "running")
+          ?.topics[0] ||
+        boardColumns
+          ?.find((col) => col.id === "unmerged")
+          ?.topics[0] ||
+        boardColumns
+          ?.find((col) => col.id === "done")
+          ?.topics[0];
       const preferred =
+        preferredFromBoard ||
         topics.find(
           (topic) =>
             topic.status === "deadlock" || topic.status === "stalled",
@@ -235,14 +271,28 @@ export function Dashboard() {
         topics[0];
       if (preferred) selectTopic(preferred.name, false, true);
     }
-  }, [overview, selectTopic, setTopicStack, topics]);
+  }, [boardColumns, overview, selectTopic, setTopicStack, topics]);
 
   useEffect(() => {
     if (!overview || topics.length === 0) return;
     const byName = new Map(topics.map((topic) => [topic.name, topic]));
+    const visibleChildren: string[] = [];
+    if (boardColumns && boardScope === "roots") {
+      const rollups = boardColumns[0]?.rollups;
+      if (rollups) {
+        for (const rootName of visibleTopicNames.slice(0, 8)) {
+          const family = rollups.get(rootName);
+          if (!family || family.descendants.length === 0) continue;
+          for (const child of family.descendants.slice(0, 6)) {
+            visibleChildren.push(child.name);
+          }
+        }
+      }
+    }
     const priorityNames = [
       ...topicStack,
       ...visibleTopicNames.slice(0, 24),
+      ...visibleChildren,
     ];
     const staleEntries: Array<{ name: string; reqKey: string }> = [];
     const seen = new Set<string>();
@@ -270,7 +320,7 @@ export function Dashboard() {
       });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [overview, topicStack, topics, visibleTopicNames]);
+  }, [boardColumns, boardScope, overview, topicStack, topics, visibleTopicNames]);
 
   useEffect(() => {
     if (!overview || topicStack.length === 0) return;
@@ -428,6 +478,7 @@ export function Dashboard() {
                 topics={topics}
                 latestEvents={latestEvents}
                 onSelect={selectTopic}
+                onSelectChild={selectChildTopic}
                 onRefresh={() => void refresh()}
               />
             ) : (

@@ -2,6 +2,8 @@ import {
   Activity,
   Bot,
   FilterX,
+  GitBranch,
+  Layers,
   LayoutGrid,
   ListTree,
   LockKeyhole,
@@ -14,9 +16,10 @@ import {
   Waypoints,
   Wrench,
 } from "lucide-react";
-import type { RefObject } from "react";
+import { useMemo, type RefObject } from "react";
 
 import { countActiveAlerts, filterTopics } from "../lib/filters";
+import { buildTopicHierarchy, matchRootFamily } from "../lib/hierarchy";
 import { formatModelRoute } from "../lib/format";
 import { cn } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
@@ -45,20 +48,38 @@ export function TopBar({
 }) {
   const theme = useDashboardStore((state) => state.theme);
   const view = useDashboardStore((state) => state.view);
+  const boardScope = useDashboardStore((state) => state.boardScope);
   const filters = useDashboardStore((state) => state.filters);
   const toggleTheme = useDashboardStore((state) => state.toggleTheme);
   const setView = useDashboardStore((state) => state.setView);
+  const setBoardScope = useDashboardStore((state) => state.setBoardScope);
   const setFilter = useDashboardStore((state) => state.setFilter);
   const resetFilters = useDashboardStore((state) => state.resetFilters);
   const inspectorOpen = useDashboardStore((state) => state.inspectorOpen);
   const topics = overview?.topics || [];
-  const alerts = countActiveAlerts(overview?.topics || []);
+  const hierarchy = useMemo(() => buildTopicHierarchy(topics), [topics]);
+  const rootCount = hierarchy.roots.length;
+  const childCount = Math.max(0, topics.length - rootCount);
+  const alerts = countActiveAlerts(topics);
   const filtersActive =
     Boolean(filters.query.trim()) ||
     filters.agent !== "all" ||
     filters.repo !== "all" ||
     filters.attentionOnly;
-  const visibleCount = filterTopics(topics, filters).length;
+  const scopedTotals = useMemo(() => {
+    if (view === "board" && boardScope === "roots") {
+      const matched = hierarchy.roots.filter(
+        (root) =>
+          matchRootFamily(root, hierarchy.rollups.get(root.name), filters)
+            .matched,
+      ).length;
+      return { visible: matched, total: rootCount };
+    }
+    return {
+      visible: filterTopics(topics, filters).length,
+      total: topics.length,
+    };
+  }, [boardScope, filters, hierarchy, rootCount, topics, view]);
   const locks = overview?.locks || [];
   const lockStates = REQUIRED_LOCKS.map((resource) => ({
     resource,
@@ -209,6 +230,44 @@ export function TopBar({
             ))}
           </Select>
 
+          {view === "board" && (
+            <div
+              className="segmented-control scope-control"
+              role="group"
+              aria-label="看板层级切换"
+              data-topbar-item="board-scope"
+            >
+              <button
+                type="button"
+                className={cn(
+                  "segmented-item",
+                  boardScope === "roots" && "is-active",
+                )}
+                data-board-scope="roots"
+                aria-pressed={boardScope === "roots"}
+                title={`按主任务聚合（${rootCount} 个主任务，${childCount} 个子 Agent 内嵌在卡片内）`}
+                onClick={() => setBoardScope("roots")}
+              >
+                <Layers className="h-3 w-3" />
+                <span>主任务</span>
+              </button>
+              <button
+                type="button"
+                className={cn(
+                  "segmented-item",
+                  boardScope === "all" && "is-active",
+                )}
+                data-board-scope="all"
+                aria-pressed={boardScope === "all"}
+                title={`平铺全部话题（共 ${topics.length} 个，含 ${childCount} 个子 Agent）`}
+                onClick={() => setBoardScope("all")}
+              >
+                <GitBranch className="h-3 w-3" />
+                <span>全部</span>
+              </button>
+            </div>
+          )}
+
           {filtersActive && (
             <button
               type="button"
@@ -219,7 +278,7 @@ export function TopBar({
             >
               <FilterX className="h-3 w-3" />
               <span className="font-mono tabular">
-                命中 {visibleCount}/{topics.length}
+                命中 {scopedTotals.visible}/{scopedTotals.total}
               </span>
               <span>重置</span>
             </button>
