@@ -682,9 +682,15 @@ async function run() {
         "Live SSE append event and Latest Progress card update",
       );
 
-      // Back to forkRoot -> Branches tab -> click b1-world drills forward
+      // Back to forkRoot -> verify anchor control-plane bar -> Branches tab -> click b1-world drills forward & mounts live composer
       await clickPoint(win, await getRect(win, '[data-nav-action="back"]'));
       assert((await readInspector(win)).topic === "fork-20261224-165757", "back from Flow drill failed");
+      await waitUntil(
+        win,
+        `Boolean(document.querySelector('[data-inspector-composer]') && document.querySelector('[data-composer-readonly]'))`,
+        2500,
+        "anchor topic readonly control-plane footer",
+      );
       await clickPoint(win, await getRect(win, '[data-inspector-tab="branches"]'));
       const branchBtn = await win.webContents.executeJavaScript(`
         (() => {
@@ -697,6 +703,12 @@ async function run() {
       `);
       await clickPoint(win, branchBtn);
       assert((await readInspector(win)).topic === "fork-20261224-165757.b1-world", "Branches row drill failed");
+      await waitUntil(
+        win,
+        `Boolean(document.querySelector('[data-composer-input]') && document.querySelector('[data-composer-send]'))`,
+        2500,
+        "drilled persistent branch interactive message composer",
+      );
     });
 
     // =========================================================================

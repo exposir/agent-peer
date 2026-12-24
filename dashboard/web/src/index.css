@@ -1,5 +1,5 @@
 /*
- * [INPUT]: 聚合引入 ./styles/ 下 9 个按领域拆分的模块化样式表，严格保持级联声明顺序
+ * [INPUT]: 聚合引入 ./styles/ 下 10 个按领域拆分的模块化样式表，严格保持级联声明顺序
  * [OUTPUT]: 提供 Vite 构建打包的唯一全局样式入口，编译为本地单文件 CSS 资产（零外部 CDN 引用）
  * [POS]: dashboard/web/src 的样式总入口，由 main.tsx 直接导入
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
@@ -9,6 +9,7 @@
 @import "./styles/board-tree.css";
 @import "./styles/inspector-live.css";
 @import "./styles/inspector-panels.css";
+@import "./styles/inspector-composer.css";
 @import "./styles/flow-overview.css";
 @import "./styles/flow-topology.css";
 @import "./styles/flow-timeline-board.css";

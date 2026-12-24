@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 @dnd-kit/core、../hooks/use-topic-detail、./InspectorLiveTab、./InspectorTabs 与懒加载 ./FlowView
-// [OUTPUT]: 导出 Inspector 单实例飞书式无极钻取详情抽屉（含前进后退、层级滚动记忆、标签拖拽排序与运维确认弹窗）
+// [INPUT]: 依赖 @dnd-kit/core、../hooks/use-topic-detail、./InspectorLiveTab、./InspectorTabs、./InspectorComposer 与懒加载 ./FlowView
+// [OUTPUT]: 导出 Inspector 单实例飞书式无极钻取详情抽屉（含前进后退、层级滚动记忆、标签拖拽排序、交互控制面与运维确认弹窗）
 // [POS]: dashboard/web/src/components 的右侧详情主容器，由 InspectorDock 注入路由栈上下文与展开态控制
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -64,9 +64,11 @@ import { cn, errorMessage } from "../lib/utils";
 import { useDashboardStore, type NavTransition } from "../store/use-dashboard-store";
 import { useToastStore } from "../store/use-toast-store";
 import type { ScopeState, TopicSummary } from "../types";
+import { InspectorComposer } from "./InspectorComposer";
 import { LiveTab } from "./InspectorLiveTab";
 import {
   BoardSection,
+  BranchesTab,
   PEER_STATE_META,
   PlanTab,
   SortableInspectorTab,
@@ -719,47 +721,26 @@ export function Inspector({
             <EmptyState title="暂无编排计划" description="topic 目录下没有 plan.md 或可解析节点。" />
           )
         ) : (
-          <div className="space-y-3">
-            <section className="inspector-subsection">
-              <div className="subsection-head">
-                <MicroLabel>lineage</MicroLabel>
-              </div>
-              <div className="lineage-row">
-                <span>parent</span>
-                {topic.parent ? (
-                  <button type="button" onClick={() => drillTo(topic.parent!)}>
-                    <GitBranch className="h-3 w-3" />
-                    {topic.parent}
-                    <ExternalLink className="h-3 w-3" />
-                  </button>
-                ) : (
-                  <span className="text-[var(--subtle-foreground)]">主话题</span>
-                )}
-              </div>
-              <div className="branch-list">
-                {branches.length ? (
-                  branches.map((branch) => (
-                    <button
-                      type="button"
-                      key={branch.name}
-                      className="branch-row"
-                      onClick={() => drillTo(branch.name)}
-                    >
-                      <GitBranch className="h-3.5 w-3.5" />
-                      <span className="min-w-0 flex-1 truncate">{branch.name}</span>
-                      <Badge tone={topicStatusTone(branch)} mono>
-                        {topicStatusLabel(branch)}
-                      </Badge>
-                    </button>
-                  ))
-                ) : (
-                  <span className="text-[11px] text-[var(--subtle-foreground)]">无子分支</span>
-                )}
-              </div>
-            </section>
-          </div>
+          <BranchesTab
+            topic={topic}
+            branches={branches}
+            onDrill={drillTo}
+          />
         )}
       </div>
+
+      <InspectorComposer
+        topic={topic}
+        branches={branches}
+        onSwitchToLive={() => {
+          manualTab.current = true;
+          setTab("live");
+        }}
+        onCompleted={() => {
+          reload();
+          onRefresh();
+        }}
+      />
 
       {openOperation && (
         <ConfirmDialog

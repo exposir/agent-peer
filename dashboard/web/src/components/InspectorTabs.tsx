@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 @dnd-kit/sortable、../lib/inspector-fold 轮次折叠计算器、../lib/format 与 ./ui/primitives
-// [OUTPUT]: 导出 SortableInspectorTab 可拖拽标签头、PEER_STATE_META/TASK_STATUS_TONE、TranscriptTab、PlanTab 与 BoardSection
+// [OUTPUT]: 导出 SortableInspectorTab、PEER_STATE_META/TASK_STATUS_TONE、TranscriptTab、PlanTab、BoardSection 与 BranchesTab
 // [POS]: dashboard/web/src/components 的详情抽屉静态标签面板与可排序标签栏组件层，供 Inspector 与 InspectorLiveTab 复用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -13,10 +13,16 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  ExternalLink,
+  GitBranch,
   Terminal,
 } from "lucide-react";
 
-import { formatDateTime } from "../lib/format";
+import {
+  formatDateTime,
+  topicStatusLabel,
+  topicStatusTone,
+} from "../lib/format";
 import {
   defaultTurnExpansion,
   reconcileTurnExpansion,
@@ -31,6 +37,7 @@ import type {
   BoardTask,
   PeerState,
   Plan,
+  TopicSummary,
   Turn,
 } from "../types";
 import { Badge, Button, IconButton, MicroLabel, type BadgeTone } from "./ui/primitives";
@@ -451,6 +458,60 @@ export function PlanTab({ plan }: { plan: Plan }) {
           )}
         </section>
       )}
+    </div>
+  );
+}
+
+export function BranchesTab({
+  topic,
+  branches,
+  onDrill,
+}: {
+  topic: TopicSummary;
+  branches: TopicSummary[];
+  onDrill: (name: string) => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <section className="inspector-subsection">
+        <div className="subsection-head">
+          <MicroLabel>lineage</MicroLabel>
+        </div>
+        <div className="lineage-row">
+          <span>parent</span>
+          {topic.parent ? (
+            <button type="button" onClick={() => onDrill(topic.parent!)}>
+              <GitBranch className="h-3 w-3" />
+              {topic.parent}
+              <ExternalLink className="h-3 w-3" />
+            </button>
+          ) : (
+            <span className="text-[var(--subtle-foreground)]">主话题</span>
+          )}
+        </div>
+        <div className="branch-list">
+          {branches.length ? (
+            branches.map((branch) => (
+              <button
+                type="button"
+                key={branch.name}
+                className="branch-row"
+                onClick={() => onDrill(branch.name)}
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                <span className="min-w-0 flex-1 truncate">{branch.name}</span>
+                <Badge tone={topicStatusTone(branch)} mono>
+                  {topicStatusLabel(branch)}
+                </Badge>
+              </button>
+            ))
+          ) : (
+            <span className="text-[11px] text-[var(--subtle-foreground)]">
+              无子分支
+            </span>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

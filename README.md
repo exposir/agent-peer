@@ -1,21 +1,29 @@
 # agent-peer
 
-Unified product repository for `peer` — multi-agent persistent orchestration engine (pure-Go zero-CGO single binary `peer-bin`), 462 black-box regression tests, and realtime monitoring dashboard (`dashboard/`).
+Unified product repository for `peer` — multi-agent persistent orchestration engine (pure-Go zero-CGO single binary `peer-bin`) and realtime monitoring & interactive control-plane desktop/web dashboard (`dashboard/`).
 
-Skill contract & thin 41-line Bash shim live in `repos/harness/skills/peer`.
+Skill contract & thin Bash shim live in `repos/harness/skills/peer`.
 
-## Layout
+## Architecture & Capabilities
 
-- `cmd/peer` & `internal/{store,board,proc,adapter,gitwt,cmd}` — Go single binary (`modernc.org/sqlite` WAL blackboard, atomic task pool, `setsid` + FD-marker orphan reaper, 6 CLI adapters, managed git worktrees, `discuss --async` worker pool)
-- `scripts/build.sh` — atomic macOS Apple-Development-signed / Linux Go binary build
-- `scripts/peer-shim.sh` — thin Bash shim template (with automatic first-run compile fallback)
-- `tests/{peer.test.sh,orphan.test.sh}` — 462 black-box CLI & orphan-reaping tests
-- `dashboard/` — Electron + React + Node realtime `~/.peer` monitoring & operations dashboard
+- **Go Orchestration Core (`cmd/peer` & `internal/{store,board,proc,adapter,gitwt,cmd}`)**
+  - Pure-Go SQLite WAL shared blackboard (`modernc.org/sqlite`) with atomic task pool, `--after` DAG task dependencies, and JSONL/JSON mirror projection.
+  - Bounded 3-tier nested branching (`PEER_MAX_DEPTH=3`), bottom-up multi-level `merge`, and isolated Git worktree lifecycle (`internal/gitwt`).
+  - `setsid` + FD-marker orphan-free process reaper (`internal/proc`) with active soft-timeout log-activity re-check and shorter tracking timers.
+  - 6 persistent CLI adapters (`claude`, `codex`, `qoder`, `dst`, `opencode`, `pi`) with quota fallback & pure-Go 16-worker parallel repository scanning.
+- **Realtime Dashboard & Interactive Control Plane (`dashboard/`)**
+  - Electron macOS ASAR-packaged & signed desktop app + embedded local-only Node.js HTTP/SSE server (`127.0.0.1:8788`).
+  - Incremental delta SSE (`/api/events?mode=patch`), cold-start disk index (`overview-index-v2.json`), zero-fork `kill(pid,0)+lstart` process probe, and background Magpie AI topic summarizer.
+  - Three synchronized views (**Board**, **Tree**, **Infinite Orchestration Canvas**) + Feishu-style infinite drill-down **Inspector** with interactive Control Plane (**message composer `ask`**, **1-click timeout/interrupt resume**, **branch `merge`**, **branch `drop`**, **deadlock clear**, **stop round**, **kill child**, **GC**).
+- **Governance & Hard Gates (`AGENTS.md` + `dashboard/tests/architecture-geb.test.mjs`)**
+  - Enforces `≤ 800` lines per non-test business file, zero lint/type bypasses, zero circular JS/TS imports, and full GEB L1/L2/L3 fractal documentation isomorphism.
 
 ## Build & Test
 
 ```bash
-make build           # build bin/peer-bin
-make test            # Go vet + race tests + Dashboard Node & Web tests
-make test-blackbox   # full 462 black-box CLI + orphan tests
+make build           # build & sign bin/peer-bin
+make test            # Go vet + race tests + Shackles/GEB gate + Dashboard Node & Web tests
+make test-blackbox   # 464 black-box CLI + orphan-reaping assertions
+cd dashboard && npm run test:e2e      # 17 real Electron Chromium E2E scenarios
+cd dashboard && npm run electron:pack # build macOS arm64 ASAR desktop bundle
 ```

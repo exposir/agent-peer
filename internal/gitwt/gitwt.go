@@ -60,7 +60,7 @@ func nowString() string {
 }
 
 func gitRun(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	err := cmd.Run()
@@ -68,7 +68,7 @@ func gitRun(dir string, args ...string) (string, error) {
 }
 
 func gitRunCombined(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

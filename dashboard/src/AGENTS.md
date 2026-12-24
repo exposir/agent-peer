@@ -5,6 +5,7 @@ members:
   board-reader.mjs: SQLite board.db 只读直连读取器（含 DAG depends_on 解析与 JSONL/JSON 自动降级）
   formatters.mjs: 前后端同构的时间戳、持续时长、相对时间与字节数格式化真源
   log-parser.mjs: 六类 Agent 原始日志流增量解析状态机，统一输出结构化 RawEvent 序列
+  ops-control.mjs: 交互控制面动作执行器，支持后台派发续聊/续跑轮次（ask）、分支合入（merge）与安全丢弃（drop）
   ops.mjs: 受控运维动作执行器，校验锁与进程指纹后执行清死锁、停轮次、杀子进程与 GC
   orchestration-flow.mjs: 编排全链路合成引擎，组装多级分支拓扑边、并发泳道、四阶段状态、黑板证据与快照缓存
   orchestration-node.mjs: 编排家族成员内存快速发现与单节点多轮次时间跨度、用量及慢分支采集器

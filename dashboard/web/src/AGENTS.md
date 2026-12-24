@@ -6,7 +6,7 @@ submodules:
   hooks/: 增量概览 SSE、实时日志流、视口虚拟化与话题详情/编排异步取数钩子集
   lib/: 看板分列、家族层级聚合、画布 DAG 排版、实时进展提炼与深链编解码纯函数库
   store/: Zustand 全局客户端持久化 UI 状态与浮动通知队列
-  styles/: 按领域拆分的 9 个 Nova 令牌与视图样式模块
+  styles/: 按领域拆分的 10 个 Nova 令牌与视图样式模块
   types/: Electron 预加载全局窗口桥接类型补充声明
 members:
   index.css: 按确定级联顺序聚合引入 ./styles/ 全部模块样式表的唯一全局样式入口

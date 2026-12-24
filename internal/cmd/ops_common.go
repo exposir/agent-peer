@@ -528,7 +528,7 @@ func opsGitOK(cwd string) bool {
 }
 
 func opsGitShortStatus(cwd string) string {
-	out, err := exec.Command("git", "-C", cwd, "status", "--short").Output()
+	out, err := exec.Command("git", "-C", cwd, "-c", "core.quotepath=false", "status", "--short").Output()
 	if err != nil {
 		return ""
 	}

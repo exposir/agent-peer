@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -141,5 +143,21 @@ func TestPureGoGitMainTopResolvesRepoAndLinkedWorktreeWithoutSubprocess(t *testi
 	}
 	if got := opsGitMainTop(plainDir); got != plainDir {
 		t.Fatalf("opsGitMainTop(plainDir) = %q, want %q", got, plainDir)
+	}
+}
+
+func TestOpsGitShortStatusPreservesUTF8NonASCIIFilenames(t *testing.T) {
+	repo := t.TempDir()
+	if err := exec.Command("git", "init", "-q", repo).Run(); err != nil {
+		t.Skipf("git unavailable: %v", err)
+	}
+	cnPath := filepath.Join(repo, "飞书项目架构设计.md")
+	if err := os.WriteFile(cnPath, []byte("# 设计\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := opsGitShortStatus(repo)
+	if !strings.Contains(got, "飞书项目架构设计.md") || strings.Contains(got, `\351`) {
+		t.Fatalf("expected unescaped UTF-8 filename in opsGitShortStatus, got: %q", got)
 	}
 }

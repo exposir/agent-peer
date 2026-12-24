@@ -1,5 +1,5 @@
 // [INPUT]: 依赖浏览器原生 fetch 与 ../types 全部接口响应类型
-// [OUTPUT]: 导出 ApiError、OPS_HEADERS（CSRF 防护头）及概览、详情、编排、原始日志、AI 摘要预取与运维 POST 全部请求函数
+// [OUTPUT]: 导出 ApiError、OPS_HEADERS（CSRF 防护头）及概览、详情、编排、原始日志、AI 摘要预取与交互控制面/运维 POST 全部请求函数
 // [POS]: dashboard/web/src/lib 的唯一后端通信客户端封装，统一收口端点路径、错误码解析与安全请求头
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -145,6 +145,55 @@ export function clearDeadlocks(topics: string[]) {
     method: "POST",
     headers: OPS_HEADERS,
     body: JSON.stringify({ topics }),
+  });
+}
+
+export interface AskTopicResult extends OpsResult {
+  topic: string;
+  queued?: boolean;
+  completedImmediately?: boolean;
+}
+
+export function sendTopicMessage(
+  topic: string,
+  options: { message: string; model?: string; wait?: boolean },
+) {
+  return requestJson<AskTopicResult>("/api/ops/ask", {
+    method: "POST",
+    headers: OPS_HEADERS,
+    body: JSON.stringify({
+      topic,
+      message: options.message,
+      model: options.model,
+      wait: Boolean(options.wait),
+    }),
+  });
+}
+
+export function mergeTopicBranch(
+  topic: string,
+  options: { unmerged?: boolean; land?: boolean; cleanup?: boolean } = {},
+) {
+  return requestJson<OpsResult & { topic: string; unmerged?: boolean }>(
+    "/api/ops/merge",
+    {
+      method: "POST",
+      headers: OPS_HEADERS,
+      body: JSON.stringify({
+        topic,
+        unmerged: Boolean(options.unmerged),
+        land: Boolean(options.land),
+        cleanup: Boolean(options.cleanup),
+      }),
+    },
+  );
+}
+
+export function dropTopicBranch(topic: string, force = false) {
+  return requestJson<OpsResult & { topic: string }>("/api/ops/drop", {
+    method: "POST",
+    headers: OPS_HEADERS,
+    body: JSON.stringify({ topic, force }),
   });
 }
 

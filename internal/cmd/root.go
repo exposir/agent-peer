@@ -30,14 +30,14 @@ const usageBanner = `peer：和其他 AI agent（claude / codex / qoder / dst / 
                                                            # --uses a,b：本轮独占的全局资源（如 phone、deploy），被占就排队；say / fork / ask 都可用
                                                            # --model：本轮手动指定模型，优先于 PEER_*_MODEL 和 ~/.peer/config；say / new / fork / ask / merge 可用
                                                            # 并发上限：作用域里同时跑的轮次（say / new / fork / merge / ask --scope 都算）不超过 PEER_MAX_PARALLEL（默认 32），满了排队
-  peer.sh fork  [agent] [--scope S] [--from 话题] [--inherit 话题|分支] [--name 标签] [--cwd 目录] [--worktree [--base 引用]] [--readonly] [--model 模型] <<'MSG'  # 分出并行分支（支持 --inherit 暖继承上下文与 --worktree 自动隔离）
+  peer.sh fork  [agent] [--scope S] [--from 话题] [--inherit 话题|分支] [--name 标签] [--cwd 目录] [--worktree [--base 引用]] [--readonly] [--model 模型] <<'MSG'  # 分出并行分支（支持至多 PEER_MAX_DEPTH=3 层嵌套、--inherit 暖继承与 --worktree 自动隔离）
   peer.sh spawn [agent] [--mix 配比] [-n 路数] [--parallel N] [--timeout 秒] [--scope S] [--from 话题] [--cwd 目录] [--model 模型] <<'TASKS'  # 按 @标签 批量并发只读探路（默认 claude:15 + deepseek1214）
-  peer.sh discuss [agent] [-n 路数] [--rounds 轮数] [--async] [--parallel N] [--timeout 秒] [--scope S] [--from 话题] [--cwd 目录] [--readonly] [--offline] [--worktree [--base 引用]] [--verify 命令] [--model 模型] <<'MSG'  # 多路持久化 Agent 通过共享 SQLite 看板多轮协作讨论与收敛（--async 支持无木桶效应任务池协程并发）
+  peer.sh discuss [agent] [-n 路数] [--rounds 轮数] [--async] [--parallel N] [--timeout 秒] [--scope S] [--from 话题] [--cwd 目录] [--readonly] [--offline] [--worktree [--base 引用]] [--verify 命令] [--model 模型] <<'MSG'  # 多路持久化 Agent 通过共享 SQLite 看板多轮协作讨论与收敛（--async 支持 DAG 依赖任务池协程并发）
   peer.sh verify <话题|分支> [--cmd 命令] [--protect 路径,...] [--review [agent]] [--rubric 细则|@文件] [--model 模型] [--fix 轮数] [--scope S]  # 确定性命令+防篡改保护+独立只读复核验证（可选失败自动打回原持久化会话修复）
   peer.sh post  [--topic 话题|分支] [--scope S] [--from 来源] [--kind 类型] [--reply-to N] [--task N] <<'MSG'  # 往共享看板（SQLite WAL + board.jsonl）发帖并分配 #seq
   peer.sh read  [话题|分支] [--scope S] [--seq N] [--since N] [--tail N] [--kind 类型] [--task N] [--compact] [--max-chars C] [--json]  # 增量或按过滤条件读取共享看板
-  peer.sh task  <add|claim|done|prove|refute|reopen|split|list|show> ...  # 共享黑板原子任务池（支持树形拆分与高并发无冲突认领）
-  peer.sh merge [<分支...>|--unmerged] [--from 话题] [--scope S] [--model 模型] [--check|--land|--cleanup] [--digest] [--no-ask] [<<'MSG' 核对意见或汇总]  # 分支合并、worktree 冲突预检/合入清理或摘要归档
+  peer.sh task  <add|claim|done|prove|refute|reopen|split|list|show> ...  # 共享黑板原子任务池（支持 --after ID[,ID] DAG 前置依赖、树形拆分与高并发无冲突认领）
+  peer.sh merge [<分支...>|--unmerged] [--from 话题] [--scope S] [--model 模型] [--check|--land|--cleanup] [--digest] [--no-ask] [<<'MSG' 核对意见或汇总]  # 自底向上多级分支合并、worktree 冲突预检/合入清理或摘要归档
   peer.sh drop  <分支...> [--force]                         # 关闭废弃分支并安全清理托管 worktree（保留 transcript 与 state.json）
   peer.sh wait  [话题...] [--scope S|--project [目录]] [--any|--all] [--timeout 秒]  # 等待并行轮次完成并输出状态摘要与回告
                                                            # 省略 agent：按 claude → codex → qoder → dst → opencode → pi 取第一个装了的

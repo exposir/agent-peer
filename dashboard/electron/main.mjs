@@ -33,9 +33,12 @@ import {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(HERE, "..");
-const PUBLIC_DIR = path.join(APP_ROOT, "public");
+const ASSET_ROOT = APP_ROOT.endsWith(".asar")
+  ? `${APP_ROOT}.unpacked`
+  : APP_ROOT;
+const PUBLIC_DIR = path.join(ASSET_ROOT, "public");
 const PRELOAD_PATH = path.join(HERE, "preload.cjs");
-const TRAY_ICON_PATH = path.join(APP_ROOT, "assets", "trayTemplate.png");
+const TRAY_ICON_PATH = path.join(ASSET_ROOT, "assets", "trayTemplate.png");
 const SELECT_TOPIC_CHANNEL = "peer-dashboard:select-topic";
 const REFRESH_OVERVIEW_CHANNEL = "peer-dashboard:refresh-overview";
 const POLL_INTERVAL_MS = parsedMilliseconds(

@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 node:http、./peer-store.mjs、./topic-summarizer.mjs、./ops.mjs 与 ./sse-static.mjs 传输层
-// [OUTPUT]: 导出 createServer 本地只读绑定 HTTP 服务工厂，路由 /api/* 查询、运维动作与前端静态资产
+// [INPUT]: 依赖 node:http、./peer-store.mjs、./topic-summarizer.mjs、./ops.mjs、./ops-control.mjs 与 ./sse-static.mjs 传输层
+// [OUTPUT]: 导出 createServer 本地只读绑定 HTTP 服务工厂，路由 /api/* 查询、交互控制面动作与前端静态资产
 // [POS]: dashboard/src 的 HTTP API 网关与生命周期入口，被 CLI（bin/peer-dashboard.mjs）与 Electron 主进程嵌入调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -7,6 +7,11 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  askTopic,
+  dropTopic,
+  mergeTopic,
+} from "./ops-control.mjs";
 import {
   clearDeadlock,
   clearDeadlocks,
@@ -210,6 +215,50 @@ async function handleOps(req, res, segments, context, requestUrl) {
         "INVALID_REQUEST",
       );
     }
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (action === "ask" || action === "merge" || action === "drop") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "method not allowed" }, { Allow: "POST" });
+      return;
+    }
+    if (req.headers["x-peer-dashboard-op"] !== "1") {
+      sendJson(res, 403, {
+        error: "missing or invalid X-Peer-Dashboard-Op",
+        code: "OPS_HEADER_REJECTED",
+      });
+      return;
+    }
+    const body = await readJsonBody(req);
+    const baseOpts = {
+      topic: body.topic,
+      store: context.store,
+      peerHome: context.opsOptions.peerHome,
+      peerSh: context.opsOptions.peerSh,
+      env: context.opsOptions.env,
+      procInspector: context.procInspector,
+    };
+    const result =
+      action === "ask"
+        ? await askTopic({
+            ...baseOpts,
+            message: body.message,
+            model: body.model,
+            wait: body.wait === true,
+          })
+        : action === "merge"
+          ? await mergeTopic({
+              ...baseOpts,
+              unmerged: body.unmerged === true,
+              land: body.land === true,
+              cleanup: body.cleanup === true,
+            })
+          : await dropTopic({
+              ...baseOpts,
+              force: body.force === true,
+            });
     sendJson(res, 200, result);
     return;
   }

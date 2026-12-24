@@ -275,7 +275,7 @@ func mvRunShellCommand(cwd, cmd string, login bool) (string, int) {
 }
 
 func mvGit(dir string, args ...string) (string, error) {
-	cmdArgs := append([]string{"-C", dir}, args...)
+	cmdArgs := append([]string{"-C", dir, "-c", "core.quotepath=false"}, args...)
 	out, err := exec.Command("git", cmdArgs...).Output()
 	return string(out), err
 }
