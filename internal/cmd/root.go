@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/proc、internal/store 与同包全部子命令控制器
-// [OUTPUT]: 提供 App 运行时容器、AskOpts、Run/Dispatch 顶层命令分发器及作用域当前话题指针读写辅助
+// [OUTPUT]: 提供 App 运行时容器、AskOpts、Run/Dispatch 顶层命令分发器、用法横幅及作用域当前话题指针读写辅助
 // [POS]: internal/cmd 的 CLI 路由总入口，由 cmd/peer/main.go 直接调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -50,7 +50,7 @@ const usageBanner = `peer：和其他 AI agent（claude / codex / qoder / dst / 
   peer.sh show  [话题|agent] [--scope S] [--tail N]                         # 给 agent 或不给：取该作用域里它/最近 agent 的当前话题
   peer.sh running [--scope S|--project [目录]|--all]                         # 正在进行的轮次：已跑多久、对方起的子进程、最近活动、工作目录改动
   peer.sh home                                                              # 打印数据目录
-  peer.sh gc [--yes]                                                        # 数据层残留：默认只列出，--yes 才删能证明是残留的部分
+  peer.sh gc [--yes] [--compress-days N]                                    # 数据层残留：默认只列出，--yes 才删能证明是残留的部分；--compress-days N 将空闲话题超过 N 天未修改的 raw/*.log 原子 gzip 并回收 board.db WAL
 
 省略 --scope：按进程链取最近的宿主（Claude Code / codex / opencode / pi / agy / qoder）的会话号；识别不到用 default，PEER_SCOPE 可指定
 退出码：0 成功；1 参数或前置条件错误；2 agent 调用失败；3 同一话题上一轮还没结束；4 额度/限流（输出里带恢复时间原文）；5 超时被中断`

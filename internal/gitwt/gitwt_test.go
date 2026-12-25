@@ -1,11 +1,13 @@
 package gitwt
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/exposir/agent-peer/internal/store"
 )
@@ -371,5 +373,137 @@ func TestDiffForVerify(t *testing.T) {
 	status, stat, body = DiffForVerify(t.TempDir(), "")
 	if status != "" || stat != "" || body != "" {
 		t.Fatalf("non-git should be empty: %q %q %q", status, stat, body)
+	}
+}
+
+func TestLandOneRepoMergeLockBoundedWaitAndStaleTakeover(t *testing.T) {
+	root, cfg := setupRepo(t)
+	info, err := Create(cfg, "lm1", root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(info.Path, "feat.txt"), "feature\n")
+	runGit(t, info.Path, "add", ".")
+	runGit(t, info.Path, "commit", "-m", "feat")
+
+	lockDir := repoMergeLockDir(root)
+	if !strings.Contains(filepath.Base(lockDir), "peer-merge-") || filepath.Base(filepath.Dir(lockDir)) != ".git" {
+		t.Fatalf("unexpected repo merge lock dir: %s", lockDir)
+	}
+	if lockDir2 := repoMergeLockDir(root + "/."); lockDir2 != lockDir {
+		t.Fatalf("repo merge lock dir not canonical: %s vs %s", lockDir2, lockDir)
+	}
+
+	// A live external holder blocks LandOne within the bounded wait.
+	holder := exec.Command("sleep", "30")
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = holder.Process.Kill()
+		_ = holder.Wait()
+	}()
+	writeFile(t, filepath.Join(lockDir, "pid"), fmt.Sprintf("%d\n", holder.Process.Pid))
+	t.Setenv("PEER_MERGE_LOCK_WAIT", "0")
+	start := time.Now()
+	err = LandOne(cfg.TopicDir("lm1"))
+	if err == nil || !strings.Contains(err.Error(), "合并锁") {
+		t.Fatalf("expected merge lock timeout, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("bounded wait exceeded: %s", elapsed)
+	}
+	if _, serr := os.Stat(filepath.Join(root, "feat.txt")); !os.IsNotExist(serr) {
+		t.Fatalf("land must not merge while repo lock held: %v", serr)
+	}
+
+	// Dead holder is detected and taken over; the merge then completes.
+	_ = holder.Process.Kill()
+	_ = holder.Wait()
+	t.Setenv("PEER_MERGE_LOCK_WAIT", "2")
+	if err := LandOne(cfg.TopicDir("lm1")); err != nil {
+		t.Fatalf("LandOne after dead holder: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "feat.txt")); err != nil {
+		t.Fatalf("merged file missing: %v", err)
+	}
+	if _, err := os.Stat(lockDir); !os.IsNotExist(err) {
+		t.Fatalf("repo merge lock should be released, stat err=%v", err)
+	}
+}
+
+func TestDropCleanupPrunesStaleWorktreeMetadata(t *testing.T) {
+	root, cfg := setupRepo(t)
+	info, err := Create(cfg, "pr1", root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(info.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := DropCleanup(cfg.TopicDir("pr1"), false); err != nil {
+		t.Fatalf("DropCleanup with missing worktree dir: %v", err)
+	}
+	out, _ := gitRun(root, "worktree", "list", "--porcelain")
+	if strings.Contains(out, info.Path) {
+		t.Fatalf("stale worktree metadata not pruned:\n%s", out)
+	}
+}
+
+func TestLandOneHelperProcess(t *testing.T) {
+	branchDir := os.Getenv("GITWT_HELPER_LAND")
+	if branchDir == "" {
+		return
+	}
+	if err := LandOne(branchDir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func TestLandOneConcurrentProcessesSerialize(t *testing.T) {
+	root, cfg := setupRepo(t)
+	mk := func(branch, file string) string {
+		t.Helper()
+		info, err := Create(cfg, branch, root, "HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(info.Path, file), branch+"\n")
+		runGit(t, info.Path, "add", ".")
+		runGit(t, info.Path, "commit", "-m", branch)
+		return cfg.TopicDir(branch)
+	}
+	d1 := mk("cc1", "cc1.txt")
+	d2 := mk("cc2", "cc2.txt")
+
+	errs := make(chan error, 2)
+	for _, d := range []string{d1, d2} {
+		d := d
+		go func() {
+			c := exec.Command(os.Args[0], "-test.run=^TestLandOneHelperProcess$")
+			c.Env = append(os.Environ(), "GITWT_HELPER_LAND="+d, "PEER_MERGE_LOCK_WAIT=30")
+			out, err := c.CombinedOutput()
+			if err != nil {
+				errs <- fmt.Errorf("land %s failed: %v\n%s", d, err, out)
+				return
+			}
+			errs <- nil
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"cc1.txt", "cc2.txt"} {
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Fatalf("missing merged %s: %v", f, err)
+		}
+	}
+	logOut, _ := gitRun(root, "log", "--pretty=%s")
+	if !strings.Contains(logOut, "peer: merge peer/cc1") || !strings.Contains(logOut, "peer: merge peer/cc2") {
+		t.Fatalf("missing merge commits:\n%s", logOut)
 	}
 }

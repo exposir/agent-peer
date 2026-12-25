@@ -1,11 +1,12 @@
-// [INPUT]: 依赖 internal/proc 子进程监管器、internal/store 状态/用量落盘器与同包各 Agent 适配器
-// [OUTPUT]: 提供 CheckCLI、Dispatch 统一调度入口、timeoutGracePolicy 软超时重检策略及日志/用量提取公共辅助
-// [POS]: internal/adapter 的多 Agent 适配中枢，屏蔽底层 CLI 参数、流式输出与用量格式差异
+// [INPUT]: 依赖 internal/proc 子进程监管器/有界尾读、internal/store 状态/用量落盘器与同包各 Agent 适配器
+// [OUTPUT]: 提供 CheckCLI、Dispatch 统一调度入口、timeoutGracePolicy 软超时重检策略、forEachLogLine 流式逐行日志迭代及日志/用量提取公共辅助
+// [POS]: internal/adapter 的多 Agent 适配中枢，屏蔽底层 CLI 参数、流式输出与用量格式差异，避免多 MB 日志整文件读入内存
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package adapter
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -459,4 +460,24 @@ func fieldMap(m map[string]any, key string) map[string]any {
 		return mm
 	}
 	return nil
+}
+
+// forEachLogLine streams path line by line with a bufio.Reader so JSONL logs of
+// any size never load fully into memory, while arbitrarily long lines still parse.
+func forEachLogLine(path string, fn func(line string)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, err := r.ReadString('\n')
+		if line != "" {
+			fn(strings.TrimSuffix(line, "\n"))
+		}
+		if err != nil {
+			return
+		}
+	}
 }

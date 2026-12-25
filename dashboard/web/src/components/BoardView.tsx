@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 @dnd-kit/core、@dnd-kit/sortable、../hooks/use-virtual-window、../lib/board、../lib/board-dnd 与 ./TopicCard
-// [OUTPUT]: 导出 BoardView 五列看板视图（支持列顺序拖拽、卡片置顶与跨列排序、空置顶轨折叠、长列虚拟滚动与批量清锁）
+// [OUTPUT]: 导出 BoardView 五列看板视图（支持列顺序拖拽、卡片置顶与跨列排序、needs_you 注意力归列、空置顶轨折叠、长列虚拟滚动与批量清锁）
 // [POS]: dashboard/web/src/components 的默认主舞台视图，承载话题状态分列总览与直接拖拽编排
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -441,6 +441,7 @@ export function BoardView({
       targetColumn,
       topicName,
       topicStatus: effectiveStatus,
+      peerState: topic.peerState ?? null,
       overTopicName,
       pinnedTopicNames,
       targetColumnNames: (targetColumnModel?.topics || []).map(

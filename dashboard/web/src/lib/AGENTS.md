@@ -2,14 +2,14 @@ module: dashboard/web/src/lib/
 level: L2
 parent: ../AGENTS.md
 members:
-  api.ts: 统一封装全部后端查询与带 CSRF 头的运维 POST 请求客户端
+  api.ts: 统一封装全部后端查询与全量 POST CSRF 加头请求客户端
   board-dnd.ts: 看板卡片置顶、重排与跨只读状态列拖拽落点裁决纯函数
-  board.ts: 五列看板定义、家族状态上浮分列投影与三档展示范围（含子Peer/主任务/全部）过滤器
+  board.ts: 五列看板定义（含 needs_you 注意力归列）、家族状态上浮分列投影与三档展示范围（含子Peer/主任务/全部）过滤器
   canvas-geometry.ts: 无限画布几何网格常量、宿主会话簇合成器、稳定时间排序与贝塞尔曲线/自适应视口算法
   canvas-layout.ts: 无限画布多簇 DAG 网格自动排版引擎（统一承载 1..N 主从家族与宿主协调器拓扑）
   deep-link.ts: 无极钻取路由栈（?topic=&stack=）与浏览器地址栏双向编解码纯函数
   dnd-collision.ts: 隔离列容器与卡片容器的 dnd-kit 复合碰撞检测策略
-  filters.ts: 搜索词、Agent、仓库与异常态多维过滤匹配器及下拉选项提取函数
+  filters.ts: 搜索词、Agent、仓库、needs_you/异常态多维过滤匹配器及下拉选项提取函数
   flow-topology.ts: 编排流有向拓扑图节点/连线坐标计算器、时间轴窗口推导与帖子作者归属解析器
   format.ts: 前端状态文案、语义色调（区分超时/限流/中断/错误）、日志事件分类与文本中间截断工具
   hierarchy.ts: 多级主从家族树构建器，计算全祖先路径、有效状态上浮、累计 Token 成本与并发子进程数

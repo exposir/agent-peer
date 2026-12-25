@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 ./store-parsers.mjs 的聚合及磁盘辅助函数
-// [OUTPUT]: 导出 overviewSnapshotMethods（冷启动磁盘索引缓存、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
+// [OUTPUT]: 导出 overviewSnapshotMethods（含 bootId 纪元、冷启动磁盘索引缓存、O_APPEND 文件戳、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
 // [POS]: dashboard/src 的全局概览快照与增量 SSE Patch 计算引擎，实现惰性 Buffer 序列化与 O(变化量) 推送
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -14,6 +14,16 @@ import {
   validTopicName,
 } from "./store-parsers.mjs";
 
+const DISK_INDEX_VERSION = 3;
+const APPEND_WATCH_FILES = Object.freeze([
+  "state.json",
+  "branches",
+  "board.jsonl",
+  "usage.jsonl",
+  "board.db",
+  "board.db-wal",
+]);
+
 export const overviewSnapshotMethods = {
   _diskIndexPath() {
     return path.join(this.peerHome, "cache", "overview-index-v2.json");
@@ -25,7 +35,12 @@ export const overviewSnapshotMethods = {
     try {
       const raw = await fs.readFile(this._diskIndexPath(), "utf8");
       const parsed = JSON.parse(raw);
-      if (parsed && parsed.version === 2 && parsed.entries && typeof parsed.entries === "object") {
+      if (
+        parsed &&
+        parsed.version === DISK_INDEX_VERSION &&
+        parsed.entries &&
+        typeof parsed.entries === "object"
+      ) {
         this._diskIndexEntries = parsed.entries;
         this._diskIndexSummariesDirMtimeMs = Number(parsed.summariesDirMtimeMs) || 0;
       }
@@ -47,7 +62,7 @@ export const overviewSnapshotMethods = {
         await fs.writeFile(
           tmp,
           JSON.stringify({
-            version: 2,
+            version: DISK_INDEX_VERSION,
             summariesDirMtimeMs,
             entries: entriesObj,
           }),
@@ -60,18 +75,28 @@ export const overviewSnapshotMethods = {
     this._diskIndexSaveTimer.unref?.();
   },
 
+  async _topicAppendFilesStamp(dir) {
+    const stats = await Promise.all(
+      APPEND_WATCH_FILES.map((name) => statOrNull(path.join(dir, name))),
+    );
+    return stats
+      .map((stat) => (stat ? `${stat.mtimeMs}:${stat.size}` : "0:0"))
+      .join("|");
+  },
+
   async _collectTopicWithDiskCache(topic, summariesSame) {
     const cached = this._diskIndexEntries?.[topic];
     if (cached && cached.summary) {
       const s = cached.summary.status;
       if (s !== "running" && s !== "stalled" && s !== "deadlock") {
         const dir = this.topicDir(topic);
-        const [dirStat, rawStat, aiStat] = await Promise.all([
+        const [dirStat, rawStat, aiStat, filesStamp] = await Promise.all([
           statOrNull(dir),
           statOrNull(path.join(dir, "raw")),
           summariesSame
             ? Promise.resolve(null)
             : statOrNull(path.join(this.peerHome, "cache", "summaries", `${topic}.json`)),
+          this._topicAppendFilesStamp(dir),
         ]);
         if (!dirStat?.isDirectory()) {
           throw new PeerStoreError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
@@ -83,13 +108,15 @@ export const overviewSnapshotMethods = {
         if (
           Math.abs(dirStat.mtimeMs - cached.dirMtimeMs) < 1 &&
           Math.abs(rawMtimeMs - (cached.rawMtimeMs || 0)) < 1 &&
-          Math.abs(aiMtimeMs - (cached.aiMtimeMs || 0)) < 1
+          Math.abs(aiMtimeMs - (cached.aiMtimeMs || 0)) < 1 &&
+          cached.filesStamp === filesStamp
         ) {
           return {
             summary: cached.summary,
             dirMtimeMs: dirStat.mtimeMs,
             rawMtimeMs,
             aiMtimeMs,
+            filesStamp,
             fromCache: true,
           };
         }
@@ -97,16 +124,18 @@ export const overviewSnapshotMethods = {
     }
     const record = await this._collectTopic(topic);
     const dir = record.dir;
-    const [dirStat, rawStat, aiStat] = await Promise.all([
+    const [dirStat, rawStat, aiStat, filesStamp] = await Promise.all([
       statOrNull(dir),
       statOrNull(path.join(dir, "raw")),
       statOrNull(path.join(this.peerHome, "cache", "summaries", `${topic}.json`)),
+      this._topicAppendFilesStamp(dir),
     ]);
     return {
       summary: record.summary,
       dirMtimeMs: dirStat?.mtimeMs || 0,
       rawMtimeMs: rawStat?.mtimeMs || 0,
       aiMtimeMs: aiStat?.mtimeMs || 0,
+      filesStamp,
       fromCache: false,
     };
   },
@@ -234,6 +263,7 @@ export const overviewSnapshotMethods = {
 
     const headMetaJson = JSON.stringify({
       peerHome: this.peerHome,
+      bootId: this.bootId,
       concurrency,
       stats,
     });
@@ -262,6 +292,7 @@ export const overviewSnapshotMethods = {
     const payload = {
       generatedAt,
       revision,
+      bootId: this.bootId,
       peerHome: this.peerHome,
       concurrency,
       config,
@@ -276,6 +307,7 @@ export const overviewSnapshotMethods = {
         generatedAt,
         revision,
         baseRevision,
+        bootId: this.bootId,
         concurrency,
         stats,
         upserts,
@@ -285,7 +317,7 @@ export const overviewSnapshotMethods = {
       if (locksChanged) patchPayload.locks = locks;
       if (scopesChanged) patchPayload.scopes = scopes;
       const ssePatchFrame = Buffer.from(
-        `id: ${revision}\nevent: patch\ndata: ${JSON.stringify(patchPayload)}\n\n`,
+        `id: ${this.bootId}:${revision}\nevent: patch\ndata: ${JSON.stringify(patchPayload)}\n\n`,
       );
       this._patchHistory.push({
         baseRevision,
@@ -314,6 +346,7 @@ export const overviewSnapshotMethods = {
         const headerObj = {
           generatedAt,
           revision,
+          bootId: this.bootId,
           peerHome: this.peerHome,
           concurrency,
           config,
@@ -328,8 +361,10 @@ export const overviewSnapshotMethods = {
       return cachedJsonBuffer;
     };
 
+    const bootId = this.bootId;
     this._overviewSnapshot = {
       revision,
+      bootId,
       payload,
       get jsonBuffer() {
         return buildFullJsonBuffer();
@@ -337,7 +372,7 @@ export const overviewSnapshotMethods = {
       get sseFrame() {
         if (!cachedSseFrame) {
           cachedSseFrame = Buffer.concat([
-            Buffer.from(`id: ${revision}\nevent: overview\ndata: `),
+            Buffer.from(`id: ${bootId}:${revision}\nevent: overview\ndata: `),
             buildFullJsonBuffer(),
             Buffer.from("\n\n"),
           ]);
@@ -493,6 +528,7 @@ export const overviewSnapshotMethods = {
             dirMtimeMs: record.dirMtimeMs || 0,
             rawMtimeMs: record.rawMtimeMs || 0,
             aiMtimeMs: record.aiMtimeMs || 0,
+            filesStamp: record.filesStamp || "",
             summary: record.summary,
           };
         }

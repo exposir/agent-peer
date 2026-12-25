@@ -1,6 +1,6 @@
 // [INPUT]: 依赖 ../src/formatters.mjs 的时长与相对时间格式化器
-// [OUTPUT]: 导出 summarizePeerOverview 与 buildPeerMenuTemplate，计算活跃/异常计数并生成 macOS 托盘菜单模板
-// [POS]: dashboard/electron 的托盘与 Dock 状态派生纯函数层，区分活跃异常与历史失败以免误报打扰
+// [OUTPUT]: 导出 summarizePeerOverview、collectTopicAlerts、diffNewTopicAlerts 与 buildPeerMenuTemplate，计算 needs_you/deadlock 提醒计数并生成 macOS 托盘菜单模板
+// [POS]: dashboard/electron 的托盘与 Dock 状态派生纯函数层，区分活跃异常、待介入提醒与历史失败
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import {
@@ -16,19 +16,33 @@ const STATUS_LABELS = Object.freeze({
   running: "运行中",
   stalled: "卡住",
   deadlock: "死锁",
+  needs_you: "待介入",
   failed: "失败",
 });
 
 const STATUS_ORDER = Object.freeze({
   deadlock: 0,
   stalled: 1,
-  running: 2,
+  needs_you: 2,
+  running: 3,
 });
 
 function asTopics(overview) {
   return Array.isArray(overview?.topics)
     ? overview.topics.filter((topic) => topic && typeof topic.name === "string")
     : [];
+}
+
+function isNeedsYouTopic(topic) {
+  return topic?.peerState === "needs_you" && topic.status !== "merged";
+}
+
+function displayStatus(topic) {
+  const raw = String(topic.status || "idle");
+  if (raw === "deadlock" || raw === "stalled" || raw === "running" || raw === "merged") {
+    return raw;
+  }
+  return isNeedsYouTopic(topic) ? "needs_you" : raw;
 }
 
 function elapsedFor(topic) {
@@ -39,7 +53,7 @@ function elapsedFor(topic) {
 }
 
 function menuTopic(topic, now) {
-  const status = String(topic.status || "idle");
+  const status = displayStatus(topic);
   const statusLabel = STATUS_LABELS[status] || status;
   const agent = String(topic.agent || "peer").trim() || "peer";
   const elapsedSec = elapsedFor(topic);
@@ -66,20 +80,59 @@ function updatedAtMs(topic) {
   return Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY;
 }
 
+export function collectTopicAlerts(overview = {}) {
+  const alerts = [];
+  for (const topic of asTopics(overview)) {
+    const agent = String(topic.agent || "peer").trim() || "peer";
+    if (isNeedsYouTopic(topic)) {
+      alerts.push({
+        key: `${topic.name}:needs_you`,
+        topic: topic.name,
+        state: "needs_you",
+        title: `需要你介入 · ${topic.name}`,
+        body: `${agent} 在话题 ${topic.name} 等待你的下一步指令`,
+      });
+    }
+    if (topic.status === "deadlock") {
+      const ageLabel = formatDuration(topic.deadlock?.lockAgeSec);
+      alerts.push({
+        key: `${topic.name}:deadlock`,
+        topic: topic.name,
+        state: "deadlock",
+        title: `死锁告警 · ${topic.name}`,
+        body: `${agent} 的话题 ${topic.name} 残留锁已持续 ${ageLabel}`,
+      });
+    }
+  }
+  return alerts;
+}
+
+export function diffNewTopicAlerts(previousKeys, alerts = []) {
+  const previous =
+    previousKeys instanceof Set
+      ? previousKeys
+      : new Set(Array.isArray(previousKeys) ? previousKeys : []);
+  return (Array.isArray(alerts) ? alerts : []).filter(
+    (alert) => alert?.key && !previous.has(alert.key),
+  );
+}
+
 export function summarizePeerOverview(overview = {}, options = {}) {
   const now = Number(options.now ?? Date.now());
   const topics = asTopics(overview);
   const runningTopics = topics.filter((topic) =>
     RUNNING_STATUSES.includes(topic.status),
   );
-  const activeAbnormalTopics = topics.filter((topic) =>
-    ACTIVE_ABNORMAL_STATUSES.includes(topic.status),
+  const activeAbnormalTopics = topics.filter(
+    (topic) =>
+      ACTIVE_ABNORMAL_STATUSES.includes(topic.status) || isNeedsYouTopic(topic),
   );
   const activeTopics = topics
     .filter(
       (topic) =>
         RUNNING_STATUSES.includes(topic.status) ||
-        ACTIVE_ABNORMAL_STATUSES.includes(topic.status),
+        ACTIVE_ABNORMAL_STATUSES.includes(topic.status) ||
+        isNeedsYouTopic(topic),
     )
     .map((topic) => menuTopic(topic, now))
     .sort((left, right) => {
@@ -88,7 +141,7 @@ export function summarizePeerOverview(overview = {}, options = {}) {
       return byStatus || left.name.localeCompare(right.name);
     });
   const failedTopics = topics
-    .filter((topic) => topic.status === "failed")
+    .filter((topic) => topic.status === "failed" && !isNeedsYouTopic(topic))
     .sort((left, right) => {
       const byUpdated = updatedAtMs(right) - updatedAtMs(left);
       return byUpdated || left.name.localeCompare(right.name);
@@ -97,10 +150,16 @@ export function summarizePeerOverview(overview = {}, options = {}) {
     .slice(0, RECENT_FAILED_LIMIT)
     .map((topic) => menuTopic(topic, now));
 
+  const needsYouCount = topics.filter(isNeedsYouTopic).length;
+  const deadlockCount = topics.filter(
+    (topic) => topic.status === "deadlock",
+  ).length;
+  const dockAlertCount = needsYouCount + deadlockCount;
   const counts = {
     running: topics.filter((topic) => topic.status === "running").length,
     stalled: topics.filter((topic) => topic.status === "stalled").length,
-    deadlock: topics.filter((topic) => topic.status === "deadlock").length,
+    deadlock: deadlockCount,
+    needsYou: needsYouCount,
     failed: failedTopics.length,
     activeAbnormal: activeAbnormalTopics.length,
   };
@@ -111,24 +170,32 @@ export function summarizePeerOverview(overview = {}, options = {}) {
   if (runningCount > 0) pieces.push(`${runningCount} 运行中`);
   if (activeAbnormalCount > 0) pieces.push(`${activeAbnormalCount} 告警`);
   const stateLabel = pieces.length ? pieces.join(" · ") : "空闲";
+  const dockBadge =
+    dockAlertCount > 0
+      ? `!${dockAlertCount}`
+      : activeAbnormalCount > 0
+        ? `!${activeAbnormalCount}`
+        : runningCount > 0
+          ? String(runningCount)
+          : "";
 
   return {
     counts,
     runningCount,
+    needsYouCount,
+    deadlockCount,
+    dockAlertCount,
     activeAbnormalCount,
     abnormalCount: activeAbnormalCount,
     failedCount: failedTopics.length,
     idle,
     trayTitle: idle ? "" : stateLabel,
     tooltip: `Peer Dashboard · ${stateLabel}`,
-    dockBadge: idle
-      ? ""
-      : activeAbnormalCount > 0
-        ? `!${activeAbnormalCount}`
-        : String(runningCount),
+    dockBadge,
     menuSummary: `Peer Dashboard · ${stateLabel}`,
     activeTopics,
     menuTopics: activeTopics,
+    topicAlerts: collectTopicAlerts(overview),
     recentFailedTopics,
     failedOverflowCount: Math.max(0, failedTopics.length - recentFailedTopics.length),
   };

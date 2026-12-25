@@ -22,7 +22,7 @@ func newTestApp(t *testing.T, stdin string) (*App, *bytes.Buffer, *bytes.Buffer,
 	t.Helper()
 	home := t.TempDir()
 	for _, k := range []string{
-		"PEER_READONLY", "PEER_OFFLINE",
+		"PEER_READONLY", "PEER_OFFLINE", "PEER_ROOT_TOPIC", "PEER_TOPIC",
 		"PEER_SPAWN_MIX", "PEER_SPAWN_MODEL", "PEER_SPAWN_PARALLEL", "PEER_SPAWN_TIMEOUT",
 		"PEER_SPAWN_CLAUDE_MODEL", "PEER_SPAWN_CODEX_MODEL", "PEER_SPAWN_DST_MODEL",
 		"PEER_SPAWN_STAGGER", "PEER_DISCUSS_STAGGER", "PEER_DISCUSS_TIMEOUT",

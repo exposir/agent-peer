@@ -399,4 +399,26 @@ describe("@partition board interactions", () => {
       "root.b1.c1",
     ]);
   });
+
+  it("renders needs_you topics in Attention with a 需要你 badge", () => {
+    const waiting = makeTopic("waiting-on-user", "failed", {
+      peerState: "needs_you",
+    });
+    const { container } = render(
+      <BoardView
+        topics={[waiting]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+    const attention = container.querySelector(
+      '[data-column="attention"]',
+    ) as HTMLElement;
+    const card = attention.querySelector(
+      '[data-topic-card="waiting-on-user"]',
+    ) as HTMLElement;
+    expect(card).not.toBeNull();
+    expect(within(card).getByText("需要你")).toBeVisible();
+    expect(card.querySelector('[data-peer-state="needs_you"]')).not.toBeNull();
+  });
 });

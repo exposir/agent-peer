@@ -11,5 +11,5 @@ submodules:
 members:
   index.css: 按确定级联顺序聚合引入 ./styles/ 全部模块样式表的唯一全局样式入口
   main.tsx: React 19 根节点挂载、顶层错误边界与 Electron 托盘 IPC 事件绑定入口
-  types.ts: 前后端共享的概览、增量补丁、话题详情、日志事件、黑板任务与编排负载类型真源
+  types.ts: 前后端共享的含 bootId 重启纪元的概览、增量补丁、话题详情、日志事件、黑板任务与编排负载类型真源
 [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md

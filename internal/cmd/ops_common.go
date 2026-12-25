@@ -1,5 +1,5 @@
 // [INPUT]: 依赖标准库 os/filepath/syscall、internal/store 与同包 common.go 的文件及键值读取辅助
-// [OUTPUT]: 提供纯 Go Git 主仓根解析器（opsGitMainTop）、锁存活校验、子进程树扫描与原始日志摘要提取器
+// [OUTPUT]: 提供纯 Go Git 主仓根解析器（opsGitMainTop）、锁存活校验、子进程树扫描与 .log/.log.gz 轮次计数及原始日志摘要提取器
 // [POS]: internal/cmd 的运维观测与进程/仓库探测底座，支撑 status/running/gc 与分支仓库根归属判定
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -363,6 +363,8 @@ func opsElapsed(pid int, lockDir string) int {
 	return elapsed
 }
 
+// opsLatestRawLog returns the newest plain .log turn file; compressed .log.gz
+// archives are ignored so live tail readers never try to parse gzip bytes.
 func opsLatestRawLog(d string) string {
 	rawDir := filepath.Join(d, "raw")
 	entries, err := os.ReadDir(rawDir)
@@ -556,7 +558,7 @@ func opsTurnsCount(d string) int {
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
-		if strings.HasSuffix(name, ".log") {
+		if strings.HasSuffix(name, ".log") || strings.HasSuffix(name, ".log.gz") {
 			n++
 		}
 	}

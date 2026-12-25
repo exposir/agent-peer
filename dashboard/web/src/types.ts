@@ -1,5 +1,5 @@
 // [INPUT]: 无运行时依赖，纯 TypeScript 类型声明模块
-// [OUTPUT]: 定义 TopicSummary、Overview、OverviewPatch、TopicDetail、RawEvent、BoardTask、OrchestrationPayload 等全量契约
+// [OUTPUT]: 定义 TopicSummary、含 bootId 重启纪元的 Overview/OverviewPatch、TopicDetail、RawEvent、BoardTask、OrchestrationPayload 等全量契约
 // [POS]: dashboard/web/src 的前后端 JSON 数据协议类型真源，被全部组件、Hooks、Store 与纯函数库引用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -150,6 +150,7 @@ export interface ScopeState {
 export interface Overview {
   generatedAt: string;
   revision?: number;
+  bootId?: string;
   peerHome: string;
   concurrency: { running: number; limit: number };
   config: Record<string, string>;
@@ -172,6 +173,7 @@ export interface OverviewPatch {
   generatedAt: string;
   revision: number;
   baseRevision: number;
+  bootId?: string;
   concurrency?: Overview["concurrency"];
   config?: Overview["config"];
   stats?: Overview["stats"];

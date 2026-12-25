@@ -60,6 +60,63 @@ describe("kanban board grouping", () => {
     expect(naturalColumnForStatus("merged")).toBe("done");
     expect(naturalColumnForStatus("idle")).toBe("done");
     expect(naturalColumnForStatus("failed")).toBe("failed");
+    expect(naturalColumnForStatus("failed", "needs_you")).toBe("attention");
+    expect(naturalColumnForStatus("idle", "needs_you")).toBe("attention");
+    expect(naturalColumnForStatus("unmerged", "needs_you")).toBe("attention");
+    expect(naturalColumnForStatus("merged", "needs_you")).toBe("done");
+    expect(naturalColumnForStatus("running", "needs_you")).toBe("running");
+  });
+
+  it("surfaces peerState needs_you in Attention column and attentionOnly filter", () => {
+    const waiting = {
+      ...topic("needs-topic", "failed"),
+      peerState: "needs_you" as const,
+    };
+    const root = {
+      ...topic("needs-root", "idle"),
+      branches: ["needs-root.b1"],
+    };
+    const child = {
+      ...topic("needs-root.b1", "failed"),
+      parent: "needs-root",
+      peerState: "needs_you" as const,
+    };
+    const allColumns = buildBoardColumns([waiting], EMPTY_FILTERS, {
+      columnOrder: DEFAULT_COLUMN_ORDER,
+      pinnedTopicNames: [],
+      manualOrders: {},
+      boardScope: "all",
+    });
+    expect(
+      allColumns.find((c) => c.id === "attention")?.topics.map((t) => t.name),
+    ).toContain("needs-topic");
+    expect(
+      allColumns.find((c) => c.id === "failed")?.topics,
+    ).toEqual([]);
+
+    const rootColumns = buildBoardColumns([root, child], EMPTY_FILTERS, {
+      columnOrder: DEFAULT_COLUMN_ORDER,
+      pinnedTopicNames: [],
+      manualOrders: {},
+      boardScope: "roots",
+    });
+    expect(
+      rootColumns.find((c) => c.id === "attention")?.topics.map((t) => t.name),
+    ).toEqual(["needs-root"]);
+
+    const filtered = buildBoardColumns(
+      [waiting, topic("plain-failed", "failed")],
+      { ...EMPTY_FILTERS, attentionOnly: true },
+      {
+        columnOrder: DEFAULT_COLUMN_ORDER,
+        pinnedTopicNames: [],
+        manualOrders: {},
+        boardScope: "all",
+      },
+    );
+    expect(
+      filtered.find((c) => c.id === "attention")?.topics.map((t) => t.name),
+    ).toEqual(["needs-topic"]);
   });
 
   it("places pinned topics first and sorts attention by severity", () => {

@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 internal/gitwt 工作树回收、internal/store 与同包 ops_common.go 的进程存活及日志尾扫描器
-// [OUTPUT]: 提供 cmdRunning（活跃会话与子进程树实时快照）、cmdGCTopicLock（僵死锁摘除）与 cmdGC（垃圾回收）
+// [INPUT]: 依赖 internal/gitwt 工作树回收、internal/store、internal/proc 有界尾读与同包 ops_common.go、ops_gc_compress.go
+// [OUTPUT]: 提供 cmdRunning（活跃会话快照 + 64KB 有界尾读）、cmdGCTopicLock（僵死锁摘除）与 cmdGC（垃圾回收 + --compress-days 存储压缩入口）
 // [POS]: internal/cmd 的运行时巡检与过期资产回收层，守护孤儿锁清理、陈旧话题归档与 worktree 释放
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -117,17 +117,19 @@ func (a *App) cmdRunning(args []string) int {
 		}
 		a.outf("agent=%s 进程=%d 已运行=%s（超时 %s 秒）目录=%s", ag, pid, opsFormatDur(elapsed), toS, cwdS)
 		if raw != "" {
-			if b, err := os.ReadFile(raw); err == nil {
-				age := 0
-				if fi, err := os.Stat(raw); err == nil {
-					age = int(time.Now().Unix() - fi.ModTime().Unix())
+			if st, err := os.Stat(raw); err == nil && st.Mode().IsRegular() {
+				if b, rerr := proc.ReadTail(raw, proc.TailReadBytes); rerr == nil {
+					if st.Size() > proc.TailReadBytes {
+						b = proc.DropPartialFirstLine(b)
+					}
+					age := int(time.Now().Unix() - st.ModTime().Unix())
 					if age < 0 {
 						age = 0
 					}
-				}
-				a.outf("原始输出：%s（%d 字节，%s 前更新）", raw, len(b), opsFormatDur(age))
-				for _, ln := range opsRawTailLines(string(b)) {
-					a.outf("  | %s", ln)
+					a.outf("原始输出：%s（%d 字节，%s 前更新）", raw, st.Size(), opsFormatDur(age))
+					for _, ln := range opsRawTailLines(string(b)) {
+						a.outf("  | %s", ln)
+					}
 				}
 			}
 		}
@@ -277,6 +279,7 @@ func (a *App) cmdGCTopicLock(topic string, yes bool) int {
 func (a *App) cmdGC(args []string) int {
 	yes := false
 	onlyTopic := ""
+	compressDays := -1
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--yes" {
@@ -292,13 +295,31 @@ func (a *App) cmdGC(args []string) int {
 				a.errf("peer: %v", err)
 				return 1
 			}
+		} else if arg == "--compress-days" {
+			if i+1 >= len(args) {
+				a.errf("peer: --compress-days 需要参数")
+				return 1
+			}
+			i++
+			raw := args[i]
+			n, err := strconv.Atoi(raw)
+			if !opsDigitsRe.MatchString(raw) || err != nil {
+				a.errf("peer: --compress-days 只能是非负整数：%s", raw)
+				return 1
+			}
+			compressDays = n
 		} else {
 			a.errf("peer: 未知参数：%s", arg)
 			return 1
 		}
 	}
+	topicsDir := filepath.Join(a.Cfg.PeerHome, "topics")
 	if onlyTopic != "" {
-		return a.cmdGCTopicLock(onlyTopic, yes)
+		rc := a.cmdGCTopicLock(onlyTopic, yes)
+		if rc == 0 && compressDays >= 0 {
+			a.gcCompressAndCheckpoint(topicsDir, compressDays, yes, onlyTopic)
+		}
+		return rc
 	}
 	daysStr := os.Getenv("PEER_GC_DAYS")
 	if daysStr == "" {
@@ -324,7 +345,6 @@ func (a *App) cmdGC(args []string) int {
 		topicLock bool
 	}
 	var entries []entry
-	topicsDir := filepath.Join(a.Cfg.PeerHome, "topics")
 	for _, t := range opsGlobNames(topicsDir) {
 		p := filepath.Join(topicsDir, t, "lock")
 		if opsIsDir(p) {
@@ -590,11 +610,22 @@ func (a *App) cmdGC(args []string) int {
 			a.outf("未合并分支的 worktree 有未提交改动：%s → %s（%d 个文件，核对后合回主工作树或丢弃）", t, c, n)
 		}
 	}
+	compressSum := gcCompressSummary{}
+	if compressDays >= 0 {
+		compressSum = a.gcCompressAndCheckpoint(topicsDir, compressDays, yes, "")
+	}
 	rmExtra := ""
 	if nr != 0 {
 		rmExtra = fmt.Sprintf("、孤立标记 %d", nr)
 	}
 	a.outf("汇总：死锁 %d、空壳话题 %d、悬空指针 %d、作用域登记 %d 条%s（%s）", nl, ns, np, ne, rmExtra, mark)
+	if compressDays >= 0 {
+		compressMark := "可压缩"
+		if yes {
+			compressMark = "已压缩"
+		}
+		a.outf("存储压缩：日志 %d 个、WAL 回收 %d 个（%s）", compressSum.logs, compressSum.walCount, compressMark)
+	}
 	if nb != 0 {
 		a.outf("未合并的分支共 %d 个：只报告不删；除上面点名的，其余只是历史记录，不影响使用", nb)
 	}
@@ -603,6 +634,9 @@ func (a *App) cmdGC(args []string) int {
 	}
 	if !yes && (nl+ns+np+ne+nr) != 0 {
 		a.outf("加 --yes 删除以上可删项")
+	}
+	if !yes && compressDays >= 0 && (compressSum.logs+compressSum.walCount) != 0 {
+		a.outf("加 --yes 执行以上压缩与 WAL 回收")
 	}
 	return 0
 }

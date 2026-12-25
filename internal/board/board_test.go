@@ -2,12 +2,16 @@ package board
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -417,5 +421,302 @@ func TestTaskDAGDependenciesAndRefuteBlocking(t *testing.T) {
 	mirrorRaw, err := os.ReadFile(filepath.Join(dir, "tasks.json"))
 	if err != nil || !strings.Contains(string(mirrorRaw), `"depends_on"`) {
 		t.Fatalf("tasks.json mirror missing depends_on: err=%v body=%s", err, string(mirrorRaw))
+	}
+}
+
+func TestOpenBoardSchemaVersionFastPathAndUpgrade(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "fast")
+	if _, err := AppendPost(dir, "a", "", "post", "hello", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openHandle(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var ver int
+	if err := h.conn.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&ver); err != nil {
+		t.Fatal(err)
+	}
+	if ver != boardSchemaVersion {
+		t.Fatalf("user_version=%d want %d", ver, boardSchemaVersion)
+	}
+
+	// Hold a write lock on a second connection. The fast path must only read
+	// PRAGMA user_version and must never block on BEGIN IMMEDIATE.
+	raw, err := sql.Open("sqlite", filepath.Join(dir, "board.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetMaxOpenConns(1)
+	lockConn, err := raw.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockConn.Close()
+	if _, err := lockConn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer lockConn.ExecContext(context.Background(), "ROLLBACK")
+
+	done := make(chan error, 1)
+	go func() {
+		hh, err := openBoard(dir)
+		if err == nil {
+			hh.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("openBoard fast path failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("openBoard blocked on schema transaction despite user_version fast path")
+	}
+
+	// Legacy DB (user_version=0) upgrades in place and preserves existing posts.
+	if _, err := lockConn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.conn.ExecContext(context.Background(), "PRAGMA user_version = 0"); err != nil {
+		t.Fatal(err)
+	}
+	hh, err := openBoard(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hh.Close()
+	if err := h.conn.QueryRowContext(context.Background(), "PRAGMA user_version").Scan(&ver); err != nil {
+		t.Fatal(err)
+	}
+	if ver != boardSchemaVersion {
+		t.Fatalf("upgraded user_version=%d want %d", ver, boardSchemaVersion)
+	}
+	if res, err := Read(dir, ReadOpts{}); err != nil || len(res.Entries) != 1 || res.Entries[0].Body != "hello" {
+		t.Fatalf("posts lost after schema upgrade: %+v err=%v", res.Entries, err)
+	}
+}
+
+func TestVerifyCommandTimeoutReapsProcessGroup(t *testing.T) {
+	old := verifyTimeout
+	verifyTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { verifyTimeout = old })
+
+	dir := filepath.Join(t.TempDir(), "vtimeout")
+	work := t.TempDir()
+	pidFile := filepath.Join(work, "child.pid")
+	cmd := fmt.Sprintf("sleep 30 & echo $! > %q; sleep 30", pidFile)
+	tid, err := TaskAdd(dir, "slow verify", "", nil, cmd, work, "coord", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaim(dir, "w", "", &tid); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = TaskUpdate(dir, tid, "done", "w", "x", "", work)
+	if !errors.Is(err, ErrVerifyFailed) || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("expected verify timeout failure, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("verify timeout hung for %s", elapsed)
+	}
+	b, rerr := os.ReadFile(pidFile)
+	if rerr != nil {
+		t.Fatalf("missing child pid file: %v", rerr)
+	}
+	cpid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	deadline := time.Now().Add(2 * time.Second)
+	for pidRunning(cpid) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if pidRunning(cpid) {
+		_ = syscall.Kill(cpid, syscall.SIGKILL)
+		t.Fatalf("verify background child %d survived process-group timeout", cpid)
+	}
+}
+
+func pidRunning(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return syscall.Kill(pid, 0) == nil
+}
+
+func TestTaskSplitUpstreamDependencyReadiness(t *testing.T) {
+	dir := t.TempDir()
+	root, err := TaskAdd(dir, "upstream split", "", nil, "", "", "lead", "spl", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	down, err := TaskAddDeps(dir, "downstream", "", nil, []int{root}, "", "", "lead", "spl", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs, err := TaskSplit(dir, root, []SplitItem{{Title: "a"}, {Title: "b"}, {Title: "c"}}, "lead", "spl")
+	if err != nil || len(subs) != 3 {
+		t.Fatalf("split: %v %v", subs, err)
+	}
+
+	// All children open -> pending.
+	if _, err := TaskClaim(dir, "w", "spl", &down); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "等待 #"+strconv.Itoa(root)) {
+		t.Fatalf("expected pending on split upstream, got %v", err)
+	}
+	// One proved, one refuted, one open -> refuted wins over pending.
+	if _, err := TaskClaim(dir, "w", "spl", &subs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskUpdate(dir, subs[0], "proved", "w", "a ok", "spl", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaim(dir, "w", "spl", &subs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskUpdate(dir, subs[1], "refuted", "w", "b bad", "spl", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaim(dir, "w", "spl", &down); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "前置已驳回 #"+strconv.Itoa(root)) {
+		t.Fatalf("expected split upstream classified refuted, got %v", err)
+	}
+	// Reopen and prove b -> c still open => pending again.
+	if _, err := TaskUpdate(dir, subs[1], "open", "", "", "spl", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaim(dir, "w", "spl", &subs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskUpdate(dir, subs[1], "proved", "w", "b fixed", "spl", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaim(dir, "w", "spl", &down); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "等待 #"+strconv.Itoa(root)) {
+		t.Fatalf("expected pending while c open, got %v", err)
+	}
+	// Prove c -> all children proved => downstream unlocks.
+	if _, err := TaskClaim(dir, "w", "spl", &subs[2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskUpdate(dir, subs[2], "proved", "w", "c ok", "spl", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaim(dir, "w", "spl", &down); err != nil {
+		t.Fatalf("downstream should unlock after all split children proved: %v", err)
+	}
+
+	// Nested split: grandchild readiness bubbles up to top-level dependency.
+	top, err := TaskAdd(dir, "nested top", "", nil, "", "", "lead", "spl", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := TaskAddDeps(dir, "nested leaf", "", nil, []int{top}, "", "", "lead", "spl", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mids, err := TaskSplit(dir, top, []SplitItem{{Title: "m1"}, {Title: "m2"}}, "lead", "spl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grands, err := TaskSplit(dir, mids[0], []SplitItem{{Title: "g1"}, {Title: "g2"}}, "lead", "spl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int{mids[1], grands[0], grands[1]} {
+		if _, err := TaskClaim(dir, "w", "spl", &id); err != nil {
+			t.Fatalf("claim %d: %v", id, err)
+		}
+		if _, err := TaskUpdate(dir, id, "proved", "w", "ok", "spl", ""); err != nil {
+			t.Fatalf("prove %d: %v", id, err)
+		}
+	}
+	if _, err := TaskClaim(dir, "w", "spl", &leaf); err != nil {
+		t.Fatalf("nested split upstream should be ready: %v", err)
+	}
+
+	// Split task with zero children stays pending.
+	empty, err := TaskAdd(dir, "empty split", "", nil, "", "", "lead", "spl", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterEmpty, err := TaskAddDeps(dir, "after empty", "", nil, []int{empty}, "", "", "lead", "spl", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := openBoard(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.conn.ExecContext(context.Background(), "UPDATE tasks SET status='split' WHERE id=?", empty); err != nil {
+		h.Close()
+		t.Fatal(err)
+	}
+	h.Close()
+	if _, err := TaskClaim(dir, "w", "spl", &afterEmpty); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "等待 #"+strconv.Itoa(empty)) {
+		t.Fatalf("childless split should stay pending, got %v", err)
+	}
+}
+
+func TestTaskUpdatedAtUniqueWithinSecond(t *testing.T) {
+	dir := t.TempDir()
+	id, err := TaskAdd(dir, "ts", "", nil, "", "", "c", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0, _, _, err := TaskShow(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := TaskClaim(dir, "w", "", &id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed.UpdatedAt == t0.UpdatedAt {
+		t.Fatalf("claim updated_at collided with created_at: %q", claimed.UpdatedAt)
+	}
+	reopened, err := TaskUpdate(dir, id, "open", "", "again", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.UpdatedAt == claimed.UpdatedAt {
+		t.Fatalf("reopen updated_at collided within same second: %q", reopened.UpdatedAt)
+	}
+	claimed2, err := TaskClaim(dir, "w2", "", &id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed2.UpdatedAt == reopened.UpdatedAt {
+		t.Fatalf("second claim updated_at collided: %q", claimed2.UpdatedAt)
+	}
+	for _, ts := range []string{t0.UpdatedAt, claimed.UpdatedAt, reopened.UpdatedAt, claimed2.UpdatedAt} {
+		if _, err := time.Parse(time.RFC3339Nano, ts); err != nil {
+			t.Fatalf("updated_at %q is not RFC3339Nano: %v", ts, err)
+		}
+	}
+}
+
+func TestCheckpointWALTruncatesIdleWAL(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "wal")
+	if _, err := AppendPost(dir, "a", "", "post", "seed", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openHandle(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if _, err := h.conn.ExecContext(context.Background(), "INSERT INTO posts(time, author, topic, kind, body) VALUES('t','a','t','post','wal row')"); err != nil {
+		t.Fatal(err)
+	}
+	walPath := filepath.Join(dir, "board.db-wal")
+	wi, err := os.Stat(walPath)
+	if err != nil || wi.Size() == 0 {
+		t.Fatalf("expected non-empty WAL before checkpoint: %v err=%v", wi, err)
+	}
+	if err := CheckpointWAL(dir); err != nil {
+		t.Fatalf("CheckpointWAL: %v", err)
+	}
+	if wi2, err := os.Stat(walPath); err == nil && wi2.Size() != 0 {
+		t.Fatalf("WAL not truncated: %d bytes", wi2.Size())
 	}
 }

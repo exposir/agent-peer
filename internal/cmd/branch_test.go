@@ -25,6 +25,10 @@ func btSetupHome(t *testing.T) string {
 	t.Setenv("PEER_TIMEOUT", "30")
 	t.Setenv("PEER_WAIT", "3")
 	t.Setenv("PEER_WAIT_STEP", "1")
+	t.Setenv("PEER_ROOT_TOPIC", "")
+	t.Setenv("PEER_TOPIC", "")
+	t.Setenv("PEER_READONLY", "")
+	t.Setenv("PEER_OFFLINE", "")
 	return home
 }
 
@@ -338,7 +342,7 @@ func TestForkWorktreeAndInherit(t *testing.T) {
 
 	a, _, errb := btNewApp(t, "接续已关闭分支的思路\n")
 	rc := a.cmdFork([]string{"--inherit", "main1.b1-old", "--scope", "S", "--name", "inh", "--worktree", "--base", "HEAD"})
-	b := "main1.b1-inh"
+	b := "main1.b2-inh"
 	bdir := filepath.Join(home, "topics", b)
 	if _, err := os.Stat(bdir); err != nil {
 		t.Fatalf("branch dir missing: %v stderr=%s", err, errb.String())
@@ -1495,7 +1499,7 @@ func TestNestedRecursiveBranchesAndMultiLevelMerge(t *testing.T) {
 	}
 	a3.LM.ReleaseAll()
 	subImpl := leadA + ".b1-impl"
-	subVerify := leadA + ".b1-verify"
+	subVerify := leadA + ".b2-verify"
 
 	// Depth 3: impl forks micro-check (allowed at depth 3)
 	a4, _, e4 := btNewApp(t, "微验证")

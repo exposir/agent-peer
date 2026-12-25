@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   RECENT_FAILED_LIMIT,
   buildPeerMenuTemplate,
+  collectTopicAlerts,
+  diffNewTopicAlerts,
   summarizePeerOverview,
 } from "../electron/status-summary.mjs";
 
@@ -64,7 +66,10 @@ test("active state excludes historical failures from title, tooltip and Dock bad
   assert.equal(summary.idle, false);
   assert.equal(summary.trayTitle, "2 运行中 · 2 告警");
   assert.equal(summary.tooltip, "Peer Dashboard · 2 运行中 · 2 告警");
-  assert.equal(summary.dockBadge, "!2");
+  assert.equal(summary.dockBadge, "!1");
+  assert.equal(summary.needsYouCount, 0);
+  assert.equal(summary.deadlockCount, 1);
+  assert.equal(summary.dockAlertCount, 1);
   assert.deepEqual(
     summary.activeTopics.map((topic) => topic.name),
     ["deadlock-topic", "stalled-topic", "running-topic"],
@@ -240,4 +245,72 @@ test("recent failure submenu is capped and shows an overflow hint", () => {
     label: "其余 5 条请在看板查看",
     enabled: false,
   });
+});
+
+test("needs_you and deadlock counts drive the Dock badge and deduped native alert keys", () => {
+  const overview = {
+    topics: [
+      {
+        name: "waiting-on-user",
+        agent: "claude",
+        status: "failed",
+        peerState: "needs_you",
+        updatedAt: "2026-12-03T11:59:00.000Z",
+      },
+      {
+        name: "locked-topic",
+        agent: "codex",
+        status: "deadlock",
+        deadlock: { lockAgeSec: 95 },
+        updatedAt: "2026-12-03T11:58:00.000Z",
+      },
+      {
+        name: "merged-stale",
+        agent: "codex",
+        status: "merged",
+        peerState: "needs_you",
+        updatedAt: "2026-12-03T10:00:00.000Z",
+      },
+      {
+        name: "running-topic",
+        agent: "qoder",
+        status: "running",
+        running: { elapsedSec: 12 },
+        updatedAt: "2026-12-03T11:57:00.000Z",
+      },
+    ],
+  };
+  const summary = summarizePeerOverview(overview, { now: NOW });
+
+  assert.equal(summary.needsYouCount, 1);
+  assert.equal(summary.deadlockCount, 1);
+  assert.equal(summary.dockAlertCount, 2);
+  assert.equal(summary.dockBadge, "!2");
+  assert.equal(summary.failedCount, 0);
+  assert.deepEqual(
+    summary.activeTopics.map((topic) => [topic.name, topic.status]),
+    [
+      ["locked-topic", "deadlock"],
+      ["waiting-on-user", "needs_you"],
+      ["running-topic", "running"],
+    ],
+  );
+  assert.equal(
+    summary.activeTopics.find((topic) => topic.name === "waiting-on-user").label,
+    "claude · waiting-on-user — 待介入 · —",
+  );
+  assert.deepEqual(
+    summary.topicAlerts.map((alert) => alert.key),
+    ["waiting-on-user:needs_you", "locked-topic:deadlock"],
+  );
+  assert.equal(summary.topicAlerts[0].state, "needs_you");
+  assert.match(summary.topicAlerts[1].body, /1m 35s|95s/);
+
+  const alerts = collectTopicAlerts(overview);
+  const previous = new Set(["waiting-on-user:needs_you"]);
+  const fresh = diffNewTopicAlerts(previous, alerts);
+  assert.deepEqual(fresh.map((alert) => alert.key), ["locked-topic:deadlock"]);
+  // Stable state set produces zero fresh alerts on subsequent refreshes
+  const allKeys = new Set(alerts.map((alert) => alert.key));
+  assert.deepEqual(diffNewTopicAlerts(allKeys, alerts), []);
 });

@@ -4,7 +4,7 @@ parent: ../AGENTS.md
 submodules:
   ui/: Nova 风格基础按钮、徽章、分段器、空状态与模态框设计原语
 members:
-  BoardView.tsx: 五列可拖拽看板主视图，支持列排序、置顶折叠、长列虚拟窗口与异常锁一键清理
+  BoardView.tsx: 五列可拖拽看板主视图，支持列排序、置顶折叠、needs_you 注意力归列、长列虚拟窗口与异常锁一键清理
   CanvasView.tsx: 无限编排画布容器，驱动平移缩放、视口裁剪、惰性指针捕获拖拽与模式切换
   CanvasWorld.tsx: 无限画布世界层渲染器（编排簇框、SVG 贝塞尔连线、节点卡片）、缩略小地图与缩放 HUD
   Dashboard.tsx: 顶层工作台布局容器，连接增量 SSE、深链同步、AI 摘要预取、快捷键与双栏伸缩面板
@@ -12,13 +12,14 @@ members:
   FlowTimelineBoard.tsx: 编排流下半区同步并发泳道甘特图与共享黑板任务树/回复线程双栏面板
   FlowView.tsx: 编排全链路可视化主面板，整合汇总指标头、阶段步进条、SVG 有向拓扑图与时序黑板区
   GcDialog.tsx: 垃圾回收干跑预览与确认执行模态弹窗
-  Inspector.tsx: 详情抽屉核心容器，承载头部元数据、可拖拽排序标签栏、层级滚动记忆、交互控制面与运维确认流
+  Inspector.tsx: 详情抽屉核心容器，承载头部元数据、可拖拽排序标签栏、层级滚动记忆、静默详情刷新、交互控制面与运维确认流
   InspectorComposer.tsx: 详情抽屉底部交互控制面，提供 ⌘Enter 续聊派发、超时一键续跑、未合入分支一键合入与分支丢弃
   InspectorDock.tsx: 飞书式单抽屉无极钻取路由外壳，提供悬浮前后步进器与历史栈悬停预览浮层
-  InspectorLiveTab.tsx: Live 实时观测标签页，展示主 Agent 全局实时进展、单节点最新进展与 250 行渐进日志流
+  InspectorLiveTab.tsx: Live 实时观测标签页，优先追踪 running.latestLogFile，展示主 Agent 全局实时进展、单节点最新进展与 250 行渐进日志流
   InspectorTabs.tsx: 可拖拽标签头按钮及 Transcript 轮次折叠面板、Plan 计划表、Branches 血缘面板与黑板摘要子区块
+  LiveEventRow.tsx: Live 日志流单条事件行，承载类别图标、长事件折叠开关与序号展示
   ToastViewport.tsx: 右下角带动画的全局操作反馈轻提示视口
   TopBar.tsx: 双层紧凑顶栏，集成品牌连接态、三视图切换、搜索与作用域过滤条及实时资源遥测徽章
-  TopicCard.tsx: 精细 memo 化的看板话题卡片，展示语义标题摘要、主从计数、实时尾事件与子分支折叠盒
+  TopicCard.tsx: 精细 memo 化的看板话题卡片，展示语义标题摘要、主从计数、needs_you 徽标、实时尾事件与子分支折叠盒
   TreeView.tsx: 支持视口虚拟化的多级父子话题树视图
 [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md

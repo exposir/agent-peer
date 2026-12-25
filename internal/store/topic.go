@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 encoding/json、os/exec Git 仓库探测与同包 UsageSummary/ParseKV
-// [OUTPUT]: 提供 TopicState（state.json 原子落盘）、ParseKV、meta 读写、transcript 追加与分支列表维护接口
+// [OUTPUT]: 提供 TopicState（state.json 原子落盘）、ParseKV、meta 读写、transcript 追加、.log/.log.gz 轮次计数（Turns）与分支列表维护接口
 // [POS]: internal/store 的单话题磁盘持久化核心，定义 Go CLI 与 Dashboard 共享的磁盘状态契约
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -24,27 +24,28 @@ import (
 
 // TopicState mirrors ~/.peer/topics/<topic>/state.json (consumed by peer-dashboard).
 type TopicState struct {
-	Topic     string `json:"topic"`
-	Agent     string `json:"agent"`
-	Session   string `json:"session"`
-	CWD       string `json:"cwd"`
-	Project   string `json:"project"`
-	Parent    string `json:"parent"`
-	Worktree  string `json:"worktree"`
-	Branch    string `json:"branch"`
-	BaseSHA   string `json:"base_sha"`
-	Status    string `json:"status"`
-	LastRC    int    `json:"last_rc"`
-	Turns     int    `json:"turns"`
-	Goal      string `json:"goal"`
-	Summary   string `json:"summary"`
+	Topic     string        `json:"topic"`
+	Agent     string        `json:"agent"`
+	Session   string        `json:"session"`
+	CWD       string        `json:"cwd"`
+	Project   string        `json:"project"`
+	Parent    string        `json:"parent"`
+	Worktree  string        `json:"worktree"`
+	Branch    string        `json:"branch"`
+	BaseSHA   string        `json:"base_sha"`
+	Status    string        `json:"status"`
+	LastRC    int           `json:"last_rc"`
+	Turns     int           `json:"turns"`
+	Goal      string        `json:"goal"`
+	Summary   string        `json:"summary"`
 	MergedAt  string        `json:"merged_at"`
 	ClosedAt  string        `json:"closed_at"`
 	UpdatedAt string        `json:"updated_at"`
 	Usage     *UsageSummary `json:"usage,omitempty"`
 }
 
-var rawLogRe = regexp.MustCompile(`^\d+-[A-Za-z0-9._-]+\.log$`)
+// rawLogRe matches plain and gzip-compressed turn logs (NNN-agent.log[.gz]).
+var rawLogRe = regexp.MustCompile(`^\d+-[A-Za-z0-9._-]+\.log(\.gz)?$`)
 
 // AtomicWriteFile writes data via temp file + rename in same directory.
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
@@ -136,7 +137,7 @@ func (c *Config) TopicDepth(topic string) int {
 	return depth
 }
 
-// Turns counts completed/started raw turn logs (NNN-agent.log) in $dir/raw/.
+// Turns counts completed/started raw turn logs (NNN-agent.log and .log.gz) in $dir/raw/.
 func Turns(dir string) int {
 	entries, err := os.ReadDir(filepath.Join(dir, "raw"))
 	if err != nil {

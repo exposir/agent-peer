@@ -44,6 +44,104 @@ func TestQuotaLineFiltering(t *testing.T) {
 	if got := QuotaLine(raw2, "check quota exceeded"); got != "" {
 		t.Fatalf("expected empty QuotaLine, got %q", got)
 	}
+
+	// Multi-MB log: only the bounded tail is scanned; an old quota line far
+	// before the tail window must not be reported, while a tail hit is found.
+	raw3 := filepath.Join(dir, "003-codex.log")
+	var sb strings.Builder
+	sb.WriteString("HTTP 429 quota exhausted near head\n")
+	sb.WriteString(strings.Repeat("filler output line with no error\n", 200000))
+	sb.WriteString("HTTP 429 Too Many Requests near tail\n")
+	if err := os.WriteFile(raw3, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := QuotaLine(raw3, "prompt"); got != "HTTP 429 Too Many Requests near tail" {
+		t.Fatalf("bounded tail QuotaLine got %q", got)
+	}
+	raw4 := filepath.Join(dir, "004-codex.log")
+	if err := os.WriteFile(raw4, []byte(sb.String()[:len(sb.String())-len("HTTP 429 Too Many Requests near tail\n")]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := QuotaLine(raw4, "prompt"); got != "" {
+		t.Fatalf("stale head quota line should be outside tail window, got %q", got)
+	}
+}
+
+func TestReadTailBoundsAndHelpers(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big.log")
+	content := strings.Repeat("a", 100) + "\n" + strings.Repeat("b", 200000) + "\nTAIL_END\n"
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := ReadTail(p, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) != 1024 {
+		t.Fatalf("ReadTail len=%d want 1024", len(b))
+	}
+	if !strings.HasSuffix(string(b), "TAIL_END\n") {
+		t.Fatalf("tail missing marker: %q", string(b[len(b)-32:]))
+	}
+	trimmed := DropPartialFirstLine(b)
+	if string(trimmed) != "TAIL_END\n" {
+		t.Fatalf("DropPartialFirstLine on mid-line tail = %q, want TAIL_END\\n", string(trimmed))
+	}
+	if got := DropPartialFirstLine([]byte("no newline")); got != nil {
+		t.Fatalf("DropPartialFirstLine without newline = %q", got)
+	}
+	if got := DropPartialFirstLine([]byte("head\nrest")); string(got) != "rest" {
+		t.Fatalf("DropPartialFirstLine = %q", got)
+	}
+	if _, err := ReadTail(filepath.Join(dir, "missing"), 1024); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+	if _, err := ReadTail(dir, 1024); err == nil {
+		t.Fatal("expected error for directory")
+	}
+}
+
+func TestRunShellReapsProcessGroupOnTimeout(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	start := time.Now()
+	res, err := RunShell(context.Background(), dir,
+		fmt.Sprintf("echo started; sleep 30 & echo $! > %q; sleep 30", pidFile), false, 400*time.Millisecond)
+	if err != nil {
+		t.Fatalf("RunShell err: %v", err)
+	}
+	if !res.TimedOut || res.ExitCode != 124 {
+		t.Fatalf("expected timeout rc=124, got %+v", res)
+	}
+	if !strings.Contains(res.Output, "started") {
+		t.Fatalf("output missing pre-timeout stdout: %q", res.Output)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("RunShell timeout hung for %s", elapsed)
+	}
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("missing child.pid: %v", err)
+	}
+	cpid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	deadline := time.Now().Add(2 * time.Second)
+	for pidAlive(cpid) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if pidAlive(cpid) {
+		_ = syscall.Kill(cpid, syscall.SIGKILL)
+		t.Fatalf("background child %d survived process-group timeout", cpid)
+	}
+
+	// Non-zero exits report their code without error; output merges stdout/stderr.
+	res2, err := RunShell(context.Background(), dir, "echo out; echo err >&2; exit 7", false, 5*time.Second)
+	if err != nil {
+		t.Fatalf("RunShell exit path err: %v", err)
+	}
+	if res2.ExitCode != 7 || res2.TimedOut || !strings.Contains(res2.Output, "out") || !strings.Contains(res2.Output, "err") {
+		t.Fatalf("unexpected exit result: %+v", res2)
+	}
 }
 
 func TestStripANSIAndOfflineEnv(t *testing.T) {

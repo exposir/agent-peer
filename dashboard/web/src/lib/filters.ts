@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ../types 的 TopicSummary
-// [OUTPUT]: 导出 DashboardFilters、EMPTY_FILTERS、isAttentionStatus、matchesTopicFilters、filterTopics 及 Agent/Repo 选项提取器
+// [OUTPUT]: 导出 DashboardFilters、EMPTY_FILTERS、isAttentionStatus、isNeedsYouTopic、isAttentionTopic、matchesTopicFilters、filterTopics 及 Agent/Repo 选项提取器
 // [POS]: dashboard/web/src/lib 的多维筛选判定真源，被 Board、Tree、Canvas 与 TopBar 统一调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -23,11 +23,23 @@ export function isAttentionStatus(status: TopicSummary["status"]) {
   return status === "deadlock" || status === "stalled";
 }
 
+export function isNeedsYouTopic(
+  topic: Pick<TopicSummary, "peerState" | "status">,
+) {
+  return topic.peerState === "needs_you" && topic.status !== "merged";
+}
+
+export function isAttentionTopic(
+  topic: Pick<TopicSummary, "peerState" | "status">,
+) {
+  return isAttentionStatus(topic.status) || isNeedsYouTopic(topic);
+}
+
 export function matchesTopicFilters(
   topic: TopicSummary,
   filters: DashboardFilters,
 ) {
-  if (filters.attentionOnly && !isAttentionStatus(topic.status)) return false;
+  if (filters.attentionOnly && !isAttentionTopic(topic)) return false;
   if (filters.agent !== "all" && (topic.agent || "unknown") !== filters.agent) {
     return false;
   }
@@ -72,5 +84,5 @@ export function getRepoOptions(topics: TopicSummary[]) {
 }
 
 export function countActiveAlerts(topics: TopicSummary[]) {
-  return topics.filter((topic) => isAttentionStatus(topic.status)).length;
+  return topics.filter(isAttentionTopic).length;
 }

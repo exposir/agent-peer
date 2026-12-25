@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { OPS_HEADERS, clearDeadlock, clearDeadlocks } from "./api";
+import {
+  OPS_HEADERS,
+  clearDeadlock,
+  clearDeadlocks,
+  ensureTopicSummaries,
+} from "./api";
 
 function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -61,6 +66,25 @@ describe("ops request headers", () => {
         method: "POST",
         headers: expect.objectContaining(OPS_HEADERS),
         body: JSON.stringify({ topics: ["deadlock-a", "deadlock-b"] }),
+      }),
+    );
+  });
+
+  it("sends the CSRF header on summaries/ensure POST", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ ok: true, enabled: false, queued: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await ensureTopicSummaries(["topic-a"], true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/summaries/ensure",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          "X-Requested-With": "peer-dashboard",
+        }),
+        body: JSON.stringify({ topics: ["topic-a"], force: true }),
       }),
     );
   });

@@ -1,15 +1,57 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../lib/api";
+import { useToastStore } from "../store/use-toast-store";
 import { makeOverview, makeTopic } from "../test/fixtures";
-import type { RawEvent } from "../types";
+import type { Overview, RawEvent } from "../types";
 import { useLatestEvents } from "./use-latest-events";
-import { applyOverviewPatch } from "./use-overview-stream";
+import { applyOverviewPatch, useOverviewStream } from "./use-overview-stream";
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  url: string;
+  listeners = new Map<string, Set<(event: MessageEvent) => void>>();
+  closed = false;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, listener: (event: MessageEvent) => void) {
+    const set = this.listeners.get(type) || new Set();
+    set.add(listener);
+    this.listeners.set(type, set);
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  emit(type: string, data: unknown, lastEventId = "") {
+    const event = {
+      type,
+      data: JSON.stringify(data),
+      lastEventId,
+    } as MessageEvent;
+    for (const listener of [...(this.listeners.get(type) || [])]) {
+      listener(event);
+    }
+  }
+}
+
+function stubEventSource() {
+  FakeEventSource.instances = [];
+  vi.stubGlobal("EventSource", FakeEventSource);
+  return () => FakeEventSource.instances.at(-1)!;
+}
 
 describe("applyOverviewPatch & useLatestEvents", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    useToastStore.setState({ toasts: [] });
   });
 
   it("preserves untouched topic & metadata references across delta patches while ordering upserts and removals", () => {
@@ -94,5 +136,211 @@ describe("applyOverviewPatch & useLatestEvents", () => {
     });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(result.current["t-fast"]).toEqual(inlineEvent);
+  });
+
+  it("keeps unchanged topic events and the map reference stable across new topic objects", () => {
+    const event: RawEvent = {
+      seq: 1,
+      kind: "thinking",
+      title: "stable event",
+      detail: "same body",
+    };
+    const topicA = makeTopic("t-stable", "running", { latestEvent: event });
+    const { result, rerender } = renderHook(
+      ({ list }) => useLatestEvents(list),
+      { initialProps: { list: [topicA] } },
+    );
+    const firstMap = result.current;
+    const firstEvent = result.current["t-stable"];
+    expect(firstEvent).toBe(event);
+
+    // New topic object carrying a structurally identical fresh event object
+    const topicAFresh = makeTopic("t-stable", "running", {
+      latestEvent: { ...event },
+    });
+    rerender({ list: [topicAFresh] });
+    expect(result.current).toBe(firstMap);
+    expect(result.current["t-stable"]).toBe(firstEvent);
+
+    // Real content change produces a new event and new map reference
+    const changed = { ...event, title: "changed event" };
+    rerender({
+      list: [makeTopic("t-stable", "running", { latestEvent: changed })],
+    });
+    expect(result.current).not.toBe(firstMap);
+    expect(result.current["t-stable"]).toBe(changed);
+  });
+});
+
+describe("useOverviewStream bootId resume & ops-error", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    useToastStore.setState({ toasts: [] });
+  });
+
+  it("resets the revision guard when bootId changes so restarted servers are not frozen out", () => {
+    const sourceRef = stubEventSource();
+    const { result } = renderHook(() => useOverviewStream());
+    const source = sourceRef();
+    expect(source.url).toBe("/api/events?mode=patch");
+
+    const base: Overview = {
+      ...makeOverview([]),
+      bootId: "boot-a",
+      revision: 50,
+      generatedAt: "2026-12-24T10:00:00.000Z",
+    };
+    act(() => {
+      source.emit("overview", base, "boot-a:50");
+    });
+    expect(result.current.overview?.revision).toBe(50);
+
+    // Same bootId lower revision is still rejected
+    act(() => {
+      source.emit(
+        "overview",
+        { ...base, revision: 10, generatedAt: "2026-12-24T10:00:01.000Z" },
+        "boot-a:10",
+      );
+    });
+    expect(result.current.overview?.revision).toBe(50);
+
+    // New server bootId resets revisionRef to 0 and accepts revision 1
+    const reboot: Overview = {
+      ...base,
+      bootId: "boot-b",
+      revision: 1,
+      generatedAt: "2026-12-24T10:00:05.000Z",
+    };
+    act(() => {
+      source.emit("overview", reboot, "boot-b:1");
+    });
+    expect(result.current.overview?.bootId).toBe("boot-b");
+    expect(result.current.overview?.revision).toBe(1);
+
+    // Delta patches from the new boot apply cleanly
+    act(() => {
+      source.emit(
+        "patch",
+        {
+          generatedAt: "2026-12-24T10:00:06.000Z",
+          revision: 2,
+          baseRevision: 1,
+          bootId: "boot-b",
+          upserts: [makeTopic("after-reboot", "running")],
+          removed: [],
+        },
+        "boot-b:2",
+      );
+    });
+    expect(result.current.overview?.revision).toBe(2);
+    expect(result.current.overview?.topics.map((topic) => topic.name)).toEqual([
+      "after-reboot",
+    ]);
+  });
+
+  it("resets revisionRef on manual refresh so lower revisions from full fetch are accepted", async () => {
+    stubEventSource();
+    const fetchSpy = vi.spyOn(api, "fetchOverview").mockResolvedValue({
+      ...makeOverview([]),
+      bootId: "boot-a",
+      revision: 3,
+      generatedAt: "2026-12-24T10:00:10.000Z",
+    });
+    const { result } = renderHook(() => useOverviewStream());
+    const source = FakeEventSource.instances.at(-1)!;
+    act(() => {
+      source.emit(
+        "overview",
+        {
+          ...makeOverview([]),
+          bootId: "boot-a",
+          revision: 42,
+          generatedAt: "2026-12-24T10:00:00.000Z",
+        },
+        "boot-a:42",
+      );
+    });
+    expect(result.current.overview?.revision).toBe(42);
+
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.overview?.revision).toBe(3);
+  });
+
+  it("refreshes when a patch reports a different bootId or mismatched baseRevision", async () => {
+    stubEventSource();
+    const fetchSpy = vi.spyOn(api, "fetchOverview").mockResolvedValue({
+      ...makeOverview([]),
+      bootId: "boot-b",
+      revision: 1,
+      generatedAt: "2026-12-24T10:00:20.000Z",
+    });
+    const { result } = renderHook(() => useOverviewStream());
+    const source = FakeEventSource.instances.at(-1)!;
+    act(() => {
+      source.emit(
+        "overview",
+        {
+          ...makeOverview([]),
+          bootId: "boot-a",
+          revision: 10,
+          generatedAt: "2026-12-24T10:00:00.000Z",
+        },
+        "boot-a:10",
+      );
+    });
+    act(() => {
+      source.emit(
+        "patch",
+        {
+          generatedAt: "2026-12-24T10:00:21.000Z",
+          revision: 2,
+          baseRevision: 1,
+          bootId: "boot-b",
+          upserts: [],
+          removed: [],
+        },
+        "boot-b:2",
+      );
+    });
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(result.current.overview?.bootId).toBe("boot-b");
+    });
+    expect(result.current.overview?.revision).toBe(1);
+  });
+
+  it("renders ops-error SSE frames as dismissible error toasts", () => {
+    vi.useFakeTimers();
+    try {
+      stubEventSource();
+      renderHook(() => useOverviewStream());
+      const source = FakeEventSource.instances.at(-1)!;
+      act(() => {
+        source.emit("ops-error", {
+          topic: "topic-boom",
+          code: 2,
+          message: "peer ask 异步失败",
+        });
+      });
+      const toasts = useToastStore.getState().toasts;
+      expect(toasts).toHaveLength(1);
+      expect(toasts[0].tone).toBe("error");
+      expect(toasts[0].message).toContain("topic-boom");
+      expect(toasts[0].message).toContain("peer ask 异步失败");
+
+      act(() => {
+        useToastStore.getState().dismiss(toasts[0].id);
+      });
+      expect(useToastStore.getState().toasts).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,9 +1,9 @@
-// [INPUT]: 依赖 ./board 的列映射与数组重排工具及 ../types 的 TopicStatus
+// [INPUT]: 依赖 ./board 的列映射与数组重排工具及 ../types 的 TopicStatus/PeerState
 // [OUTPUT]: 导出 planTopicDrop 纯函数，裁决置顶移入移出、同列手动排序与跨只读状态列非法拖拽拦截提示
 // [POS]: dashboard/web/src/lib 的看板卡片拖拽落点规划器，将拖拽手势转化为确定性 Store 状态变更指令
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
-import type { TopicStatus } from "../types";
+import type { PeerState, TopicStatus } from "../types";
 import {
   moveItem,
   naturalColumnForStatus,
@@ -16,6 +16,7 @@ export interface TopicDropPlanInput {
   targetColumn: BoardColumnId;
   topicName: string;
   topicStatus: TopicStatus;
+  peerState?: PeerState | null;
   overTopicName?: string | null;
   pinnedTopicNames: string[];
   targetColumnNames: string[];
@@ -65,6 +66,7 @@ export function planTopicDrop({
   targetColumn,
   topicName,
   topicStatus,
+  peerState = null,
   overTopicName,
   pinnedTopicNames,
   targetColumnNames,
@@ -108,7 +110,7 @@ export function planTopicDrop({
     const pinnedWithoutTopic = pinnedTopicNames.filter(
       (name) => name !== topicName,
     );
-    const natural = naturalColumnForStatus(topicStatus);
+    const natural = naturalColumnForStatus(topicStatus, peerState);
     if (targetColumn === natural) {
       return {
         type: "unpin",

@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 ../hooks/use-log-stream 实时日志 SSE、../lib/live-progress 进展合成器与 ./InspectorTabs 的 TASK_STATUS_TONE
-// [OUTPUT]: 导出 LiveTab 实时观测面板（主 Agent 全局实时进展、单节点最新进展卡、250 行渐进日志流与子进程终止入口）
+// [INPUT]: 依赖 ../hooks/use-log-stream 实时日志 SSE、../lib/live-progress 进展合成器、./LiveEventRow 与 ./InspectorTabs 的 TASK_STATUS_TONE
+// [OUTPUT]: 导出 LiveTab 实时观测面板（优先追踪 running.latestLogFile，主 Agent 全局实时进展、单节点最新进展卡、250 行渐进日志流与子进程终止入口）
 // [POS]: dashboard/web/src/components 的详情抽屉核心实时执行视图，由 Inspector 在 Live 标签激活时挂载
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -7,25 +7,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowUpRight,
-  Brain,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
   Cpu,
   GitBranch,
-  MessageSquare,
   Play,
   Radio,
   Square,
-  Terminal,
-  Wrench,
 } from "lucide-react";
 
 import type { LatestEventMap } from "../hooks/use-latest-events";
 import { useLogStream } from "../hooks/use-log-stream";
 import {
-  eventCategory,
   formatBytes,
   formatDateTime,
   formatDuration,
@@ -44,79 +39,10 @@ import {
   type FamilyLiveProgress,
 } from "../lib/live-progress";
 import { cn } from "../lib/utils";
-import type { RawEvent, TopicSummary, Turn } from "../types";
+import type { TopicSummary, Turn } from "../types";
 import { TASK_STATUS_TONE } from "./InspectorTabs";
+import { LiveEventRow } from "./LiveEventRow";
 import { Badge, Button, EmptyState, MicroLabel } from "./ui/primitives";
-
-const EVENT_ICONS = {
-  thinking: Brain,
-  tool: Wrench,
-  text: MessageSquare,
-  error: AlertCircle,
-  other: Terminal,
-};
-
-
-function EventRow({
-  event,
-  eventId,
-  expanded,
-  onToggle,
-}: {
-  event: RawEvent;
-  eventId: string;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const category = eventCategory(event.kind);
-  const Icon = EVENT_ICONS[category];
-  const detailMetrics = eventDetailMetrics(event.detail);
-  const detailId = `log-event-detail-${eventId}`;
-  return (
-    <div
-      className={cn("log-event", `is-${category}`)}
-      data-live-event
-      data-long-event={detailMetrics.long ? "true" : "false"}
-      data-expanded={detailMetrics.long ? String(expanded) : "true"}
-    >
-      <span className="log-event-kind">
-        <Icon className="h-3 w-3" />
-        {event.kind || "event"}
-      </span>
-      <div className="min-w-0 flex-1">
-        {event.title && <div className="log-event-title">{event.title}</div>}
-        {event.detail && (
-          <div
-            id={detailId}
-            className={cn(
-              "log-event-detail",
-              detailMetrics.long && !expanded && "is-collapsed",
-            )}
-          >
-            {event.detail}
-          </div>
-        )}
-        {event.detail && detailMetrics.long && (
-          <button
-            type="button"
-            className="log-event-toggle"
-            aria-expanded={expanded}
-            aria-label={`${expanded ? "收起" : "展开"}长事件 ${event.seq ?? eventId}`}
-            aria-controls={detailId}
-            onClick={onToggle}
-            data-live-event-toggle
-          >
-            {expanded
-              ? "收起"
-              : `展开全部（${Math.max(1, detailMetrics.lines)} 行）`}
-          </button>
-        )}
-      </div>
-      <span className="log-event-seq font-mono tabular">{event.seq ?? "·"}</span>
-    </div>
-  );
-}
-
 
 function shortBranchLabel(name: string, parentName?: string | null) {
   if (parentName) {
@@ -153,8 +79,18 @@ export function LiveTab({
   onDrill: (name: string) => void;
   onRequestKill: (pid: number, command: string) => void;
 }) {
-  const initialFile = rounds.at(-1)?.logFile || null;
-  const [file, setFile] = useState(initialFile);
+  const activeLatestFile =
+    (topic.status === "running" || topic.status === "stalled") &&
+    topic.running?.latestLogFile
+      ? topic.running.latestLogFile
+      : null;
+  const roundFiles = rounds.map((round) => round.logFile);
+  const fileOptions =
+    activeLatestFile && !roundFiles.includes(activeLatestFile)
+      ? [...roundFiles, activeLatestFile]
+      : roundFiles;
+  const latestFile = activeLatestFile || roundFiles.at(-1) || null;
+  const [file, setFile] = useState<string | null>(latestFile);
   const [autoScroll, setAutoScroll] = useState(true);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const [expandedEventKeys, setExpandedEventKeys] = useState<Set<string>>(
@@ -170,6 +106,7 @@ export function LiveTab({
     !familyProgress?.hasActiveDescendants;
   const [rawSectionOpen, setRawSectionOpen] = useState(defaultRawExpanded);
   const previousTopic = useRef(topic.name);
+  const manualFileRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const streamEnabled = Boolean(file) && (!hasFamily || rawSectionOpen);
   const { log, status, error } = useLogStream(topic.name, file, streamEnabled);
@@ -178,14 +115,22 @@ export function LiveTab({
     const topicChanged = previousTopic.current !== topic.name;
     previousTopic.current = topic.name;
     if (topicChanged) {
+      manualFileRef.current = false;
       setRawSectionOpen(defaultRawExpanded);
-    }
-    const availableFiles = rounds.map((round) => round.logFile);
-    const latestFile = availableFiles.at(-1) || null;
-    if (topicChanged || !file || !availableFiles.includes(file)) {
       setFile(latestFile);
+      return;
     }
-  }, [defaultRawExpanded, file, rounds, topic.name]);
+    if (!latestFile) return;
+    if (manualFileRef.current && file && fileOptions.includes(file)) return;
+    if (file !== latestFile) setFile(latestFile);
+  }, [
+    activeLatestFile,
+    defaultRawExpanded,
+    file,
+    latestFile,
+    rounds,
+    topic.name,
+  ]);
 
   useEffect(() => {
     if (!autoScroll || !scrollRef.current) return;
@@ -262,7 +207,7 @@ export function LiveTab({
     });
   }
 
-  const rawLogPanel = rounds.length ? (
+  const rawLogPanel = fileOptions.length ? (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5" data-live-raw-panel>
       <div className="live-toolbar">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -299,11 +244,14 @@ export function LiveTab({
             aria-label="选择轮次日志"
             className="h-7 max-w-[180px] rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--surface)] px-2 font-mono text-[10.5px]"
             value={file || ""}
-            onChange={(event) => setFile(event.target.value)}
+            onChange={(event) => {
+              manualFileRef.current = true;
+              setFile(event.target.value);
+            }}
           >
-            {rounds.map((round) => (
-              <option key={round.logFile} value={round.logFile}>
-                {round.logFile}
+            {fileOptions.map((logFile) => (
+              <option key={logFile} value={logFile}>
+                {logFile}
               </option>
             ))}
           </select>
@@ -357,7 +305,7 @@ export function LiveTab({
               </div>
             ) : null}
             {visibleEventRows.map((row, index) => (
-              <EventRow
+              <LiveEventRow
                 key={`${row.eventId}-${hiddenEarlierCount + index}`}
                 event={row.event}
                 eventId={row.eventId}
@@ -739,7 +687,7 @@ export function LiveTab({
       ) : null}
 
       {hasFamily ? (
-        rounds.length ? (
+        fileOptions.length ? (
           <section className="live-raw-collapsible" data-live-parent-raw-section>
             <button
               type="button"
@@ -755,7 +703,7 @@ export function LiveTab({
               )}
               <span>主话题自身原始日志</span>
               <span className="ml-auto font-mono text-[10px] tabular text-[var(--subtle-foreground)]">
-                {rounds.length} 轮
+                {fileOptions.length} 轮
               </span>
             </button>
             {rawSectionOpen ? (

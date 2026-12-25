@@ -35,6 +35,8 @@ vi.mock("../lib/api", () => apiMocks);
 
 const mocks = vi.hoisted(() => ({
   detail: null as unknown,
+  detailHookArgs: { name: null as string | null, signal: null as string | null },
+  logStreamArgs: { topic: null as string | null, file: null as string | null, enabled: false },
   log: {
     file: "002-codex.log",
     offset: 100,
@@ -47,20 +49,26 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../hooks/use-topic-detail", () => ({
-  useTopicDetail: () => ({
-    detail: mocks.detail,
-    loading: false,
-    error: null,
-    reload: mocks.reload,
-  }),
+  useTopicDetail: (name: string | null, signal: string | null = null) => {
+    mocks.detailHookArgs = { name, signal };
+    return {
+      detail: mocks.detail,
+      loading: false,
+      error: null,
+      reload: mocks.reload,
+    };
+  },
 }));
 
 vi.mock("../hooks/use-log-stream", () => ({
-  useLogStream: () => ({
-    log: mocks.log,
-    status: "live",
-    error: null,
-  }),
+  useLogStream: (topic: string | null, file: string | null, enabled: boolean) => {
+    mocks.logStreamArgs = { topic, file, enabled };
+    return {
+      log: mocks.log,
+      status: "live",
+      error: null,
+    };
+  },
 }));
 
 const runningTopic = makeTopic("running-topic", "running");
@@ -1108,7 +1116,6 @@ describe("@partition inspector interactions", () => {
       displayTitle: "调研完成",
     });
     mocks.detail = makeDetail(root);
-
     const { container } = render(
       <Inspector
         topics={[root, slow, done]}
@@ -1130,5 +1137,33 @@ describe("@partition inspector interactions", () => {
     expect(
       container.querySelector('[data-live-family-node="root-to.b1-slow"]'),
     ).not.toHaveTextContent("失败");
+  });
+
+  it("forwards status/turns/latestLogFile as silent refresh signal and tracks new running logs immediately", async () => {
+    mocks.detail = makeDetail(runningTopic, [makeRound("001-codex.log", 1)]);
+    const props = {
+      selectedTopic: "running-topic",
+      onSelect: vi.fn(),
+      onRefresh: vi.fn(),
+      onCollapse: vi.fn(),
+    };
+    const { rerender } = render(
+      <Inspector topics={[runningTopic]} {...props} />,
+    );
+    expect(mocks.detailHookArgs).toEqual({
+      name: "running-topic",
+      signal: "running:1:002-codex.log",
+    });
+    expect(mocks.logStreamArgs.file).toBe("002-codex.log");
+
+    const updated = makeTopic("running-topic", "running", {
+      turns: 2,
+      running: { ...runningTopic.running!, latestLogFile: "003-codex.log" },
+    });
+    rerender(<Inspector topics={[updated]} {...props} />);
+    expect(mocks.detailHookArgs.signal).toBe("running:2:003-codex.log");
+    await waitFor(() => {
+      expect(mocks.logStreamArgs.file).toBe("003-codex.log");
+    });
   });
 });

@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:child_process、node:fs、node:os、node:path 与 ./ops.mjs 的 OpsError/detectPeerSh 及 ./peer-store.mjs
-// [OUTPUT]: 导出 askTopic（后台异步派发续聊/续跑轮次）、mergeTopic（单支/全量未合入归档与着陆）及 dropTopic（安全丢弃分支）
+// [OUTPUT]: 导出 askTopic（按话题 scope 受并发约束地异步派发续聊并回推异步失败）、mergeTopic（单支/全量未合入归档与着陆）及 dropTopic（安全丢弃分支）
 // [POS]: dashboard/src 的交互控制面执行层，打通看板从只读观测到直接调度续聊、合入与回收分支的产品闭环
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -13,6 +13,42 @@ import { PeerStore, validTopicName } from "./peer-store.mjs";
 
 const MAX_MESSAGE_CHARS = 32 * 1024;
 const SAFE_MODEL_RE = /^[A-Za-z0-9._:/#[\]@-]+$/;
+const SAFE_SCOPE_RE = /^[A-Za-z0-9._-]+$/;
+const ASYNC_STDERR_LIMIT = 16 * 1024;
+
+function validScopeName(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value !== "." &&
+    value !== ".." &&
+    SAFE_SCOPE_RE.test(value)
+  );
+}
+
+async function resolveTopicScope(store, topic) {
+  let scopes = null;
+  try {
+    if (typeof store.getOverview === "function") {
+      scopes = (await store.getOverview())?.scopes;
+    } else if (typeof store.getScopes === "function") {
+      scopes = await store.getScopes();
+    }
+  } catch {
+    scopes = null;
+  }
+  if (!Array.isArray(scopes)) return null;
+  for (const entry of scopes) {
+    if (!validScopeName(entry?.scope)) continue;
+    if (Array.isArray(entry.topics) && entry.topics.includes(topic)) {
+      return entry.scope;
+    }
+    if (entry.current && Object.values(entry.current).includes(topic)) {
+      return entry.scope;
+    }
+  }
+  return null;
+}
 
 function validExecutable(filePath) {
   try {
@@ -134,7 +170,9 @@ export async function askTopic(options = {}) {
     );
   }
 
+  const scope = await resolveTopicScope(store, topic);
   const args = ["ask", topic];
+  if (scope) args.push("--scope", scope);
   if (wait) args.push("--wait");
   if (model) args.push("--model", model);
 
@@ -145,6 +183,23 @@ export async function askTopic(options = {}) {
   return new Promise((resolve, reject) => {
     let stderrText = "";
     let settled = false;
+    let asyncAccepted = false;
+
+    const reportAsyncFailure = (code, message) => {
+      store.invalidate(topic);
+      if (typeof options.onAsyncError !== "function") return;
+      try {
+        options.onAsyncError({
+          topic,
+          code: code ?? null,
+          message:
+            message || `peer ask exited with code ${code ?? "unknown"}`,
+        });
+      } catch {
+        // Listener failures never affect the detached child lifecycle
+      }
+    };
+
     const child = spawn(peerSh, args, {
       detached: true,
       env: { ...process.env, ...(options.env || {}), PEER_HOME: peerHome },
@@ -152,37 +207,48 @@ export async function askTopic(options = {}) {
     });
 
     child.stderr.on("data", (chunk) => {
-      stderrText = appendLimited(stderrText, chunk, 16 * 1024);
+      stderrText = appendLimited(stderrText, chunk, ASYNC_STDERR_LIMIT);
     });
 
     child.on("error", (error) => {
-      if (settled) return;
-      settled = true;
-      reject(new OpsError(error.message, 500, "SPAWN_FAILED"));
+      if (!settled) {
+        settled = true;
+        reject(new OpsError(error.message, 500, "SPAWN_FAILED"));
+        return;
+      }
+      if (asyncAccepted) reportAsyncFailure(null, error.message);
     });
 
     child.on("close", (code) => {
-      if (settled) return;
-      settled = true;
       store.invalidate(topic);
-      if (code === 0) {
-        resolve({
-          ok: true,
-          topic,
-          pid: child.pid ?? null,
-          queued: wait,
-          completedImmediately: true,
-          message: `话题 ${topic} 已执行完成`,
-        });
+      if (!settled) {
+        settled = true;
+        if (code === 0) {
+          resolve({
+            ok: true,
+            topic,
+            pid: child.pid ?? null,
+            queued: wait,
+            completedImmediately: true,
+            message: `话题 ${topic} 已执行完成`,
+          });
+          return;
+        }
+        reject(
+          new OpsError(
+            stderrText.trim() || `peer ask exited with code ${code}`,
+            code === 3 ? 409 : 400,
+            code === 3 ? "TOPIC_BUSY" : "ASK_FAILED",
+          ),
+        );
         return;
       }
-      reject(
-        new OpsError(
+      if (asyncAccepted && code !== 0) {
+        reportAsyncFailure(
+          code,
           stderrText.trim() || `peer ask exited with code ${code}`,
-          code === 3 ? 409 : 400,
-          code === 3 ? "TOPIC_BUSY" : "ASK_FAILED",
-        ),
-      );
+        );
+      }
     });
 
     child.stdin.on("error", () => {});
@@ -191,9 +257,9 @@ export async function askTopic(options = {}) {
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      child.stderr?.removeAllListeners("data");
-      child.stderr?.destroy();
+      asyncAccepted = true;
       child.unref();
+      child.stderr?.unref?.();
       store.invalidate(topic);
       resolve({
         ok: true,

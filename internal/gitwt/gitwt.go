@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 os/exec Git 命令调用与 internal/store.ParseKV 键值解析器
-// [OUTPUT]: 提供 Create、Merge、Cleanup、ReadInfo 等分支独立 Git Worktree 创建、三方合入、着陆与回收接口
+// [INPUT]: 依赖 os/exec Git 命令调用、internal/store 的 TryMutex 原子锁与 ParseKV 键值解析器
+// [OUTPUT]: 提供 Create、Merge、Cleanup、ReadInfo 等分支独立 Git Worktree 创建、仓级合并锁串行着陆与 worktree prune 回收接口
 // [POS]: internal/gitwt 的 Git 工作树生命周期实现层，支撑 fork/spawn/discuss 隔离并发编码与 merge 合入
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -16,13 +16,27 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/exposir/agent-peer/internal/store"
 )
 
-var slugUnsafeRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+var (
+	slugUnsafeRe   = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	repoMergeMuMap sync.Map // map[string]chan struct{} (capacity-1 semaphore per lockDir)
+)
+
+func repoInProcSem(lockDir string) chan struct{} {
+	if existing, ok := repoMergeMuMap.Load(lockDir); ok {
+		return existing.(chan struct{})
+	}
+	sem := make(chan struct{}, 1)
+	actual, _ := repoMergeMuMap.LoadOrStore(lockDir, sem)
+	return actual.(chan struct{})
+}
 
 // ReadInfo parses $branchDir/worktree metadata (missing fields yield empty strings).
 func ReadInfo(branchDir string) WorktreeInfo {
@@ -261,9 +275,102 @@ func PreflightOne(branchDir string) (string, error) {
 	return out, nil
 }
 
-// LandOne mirrors peer.sh:wt_land_one: acquires the branch-dir mutex, re-validates cleanliness,
-// conflict-checks and merges with --no-ff into the main repo, removes the worktree and branch,
-// and appends cleaned=<now> to $branchDir/worktree.
+// repoLockHash returns the stable hash of the canonical repo root.
+func repoLockHash(repoRoot string) string {
+	p := repoRoot
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	sum := sha1.Sum([]byte(p))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// repoMergeLockDir returns the repo-wide merge lock directory: a repoRoot hash
+// placed inside the repository's git common dir.
+func repoMergeLockDir(repoRoot string) string {
+	base := ""
+	if out, err := gitRun(repoRoot, "rev-parse", "--git-common-dir"); err == nil {
+		p := strings.TrimSpace(out)
+		if p != "" {
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(repoRoot, p)
+			}
+			base = p
+		}
+	}
+	if base == "" {
+		if st, err := os.Stat(filepath.Join(repoRoot, ".git")); err == nil && st.IsDir() {
+			base = filepath.Join(repoRoot, ".git")
+		} else {
+			base = os.TempDir()
+		}
+	}
+	return filepath.Join(base, "peer-merge-"+repoLockHash(repoRoot))
+}
+
+// acquireRepoMergeLock serializes LandOne across goroutines and processes for the
+// same repository. It pairs an in-process per-repo semaphore with an atomic mkdir
+// lock directory (dead-owner takeover via store.TryMutex) under PEER_MERGE_LOCK_WAIT.
+func acquireRepoMergeLock(repoRoot string) (func(), error) {
+	lockDir := repoMergeLockDir(repoRoot)
+	waitSec := 60
+	if raw := strings.TrimSpace(os.Getenv("PEER_MERGE_LOCK_WAIT")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			waitSec = n
+		}
+	}
+	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
+	sem := repoInProcSem(lockDir)
+	announced := false
+	for {
+		select {
+		case sem <- struct{}{}:
+			goto acquiredInProc
+		default:
+		}
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("等待仓库合并锁超时（%s 仍被占用）", lockDir)
+		}
+		if !announced {
+			fmt.Fprintf(os.Stderr, "[peer] 同一仓库正在合并其他分支，排队等待（最多 %d 秒）\n", waitSec)
+			announced = true
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+acquiredInProc:
+	for {
+		if store.TryMutex(lockDir, os.Stderr) {
+			return func() {
+				_ = os.RemoveAll(lockDir)
+				<-sem
+			}, nil
+		}
+		if !time.Now().Before(deadline) {
+			<-sem
+			return nil, fmt.Errorf("等待仓库合并锁超时（%s 仍被占用）", lockDir)
+		}
+		if !announced {
+			fmt.Fprintf(os.Stderr, "[peer] 同一仓库正在合并其他分支，排队等待（最多 %d 秒）\n", waitSec)
+			announced = true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func pruneWorktrees(repoRoot string) {
+	if repoRoot == "" {
+		return
+	}
+	_, _ = gitRun(repoRoot, "worktree", "prune")
+}
+
+// LandOne mirrors peer.sh:wt_land_one: acquires the branch-dir mutex and the
+// repo-wide merge lock, re-validates cleanliness, conflict-checks and merges
+// with --no-ff into the main repo, removes the worktree and branch, prunes
+// stale worktree metadata, and appends cleaned=<now> to $branchDir/worktree.
 // Returned errors are the exact message to print after "peer: " (die convention).
 func LandOne(branchDir string) error {
 	b := filepath.Base(filepath.Clean(branchDir))
@@ -283,6 +390,12 @@ func LandOne(branchDir string) error {
 	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
 		return fmt.Errorf("分支 %s 的 worktree 目录不存在：%s", b, info.Path)
 	}
+
+	unlockRepo, err := acquireRepoMergeLock(info.Repo)
+	if err != nil {
+		return err
+	}
+	defer unlockRepo()
 
 	dirty := dirtyCount(info.Path)
 	if dirty != 0 {
@@ -319,6 +432,7 @@ func LandOne(branchDir string) error {
 		return fmt.Errorf("移除 worktree 失败：%s", info.Path)
 	}
 	_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
+	pruneWorktrees(info.Repo)
 	if err := appendCleaned(branchDir); err != nil {
 		return err
 	}
@@ -338,6 +452,7 @@ func CleanupOne(branchDir string) error {
 		return nil
 	}
 	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
+		pruneWorktrees(info.Repo)
 		return nil
 	}
 	dirty := dirtyCount(info.Path)
@@ -351,6 +466,7 @@ func CleanupOne(branchDir string) error {
 		return nil
 	}
 	_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
+	pruneWorktrees(info.Repo)
 	_ = appendCleaned(branchDir)
 	fmt.Fprintf(os.Stderr, "[peer] 已清理分支 %s 的空/已合并 worktree（%s）\n", b, info.Path)
 	return nil
@@ -368,6 +484,7 @@ func DropCleanup(branchDir string, force bool) error {
 		return nil
 	}
 	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
+		pruneWorktrees(info.Repo)
 		return nil
 	}
 	dirty := dirtyCount(info.Path)
@@ -389,6 +506,7 @@ func DropCleanup(branchDir string, force bool) error {
 	} else {
 		_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
 	}
+	pruneWorktrees(info.Repo)
 	if err := appendCleaned(branchDir); err != nil {
 		return err
 	}
@@ -461,6 +579,7 @@ func ProtectCheck(cwd, baseRef string, protectSpecs []string) ([]string, error) 
 // DiffForVerify mirrors the diff collection in peer.sh cmd_verify --review:
 //   - baseRef != "": diff --stat <baseRef>..HEAD and diff <baseRef>..HEAD
 //   - baseRef == "": diff --stat HEAD and diff HEAD
+//
 // diffBody is truncated to 24000 bytes. Trailing newlines are trimmed like bash $(...).
 func DiffForVerify(cwd, baseRef string) (status, stat, diffBody string) {
 	if _, err := gitRun(cwd, "rev-parse", "--git-dir"); err != nil {

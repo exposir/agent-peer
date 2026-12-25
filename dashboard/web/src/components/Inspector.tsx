@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 @dnd-kit/core、../hooks/use-topic-detail、./InspectorLiveTab、./InspectorTabs、./InspectorComposer 与懒加载 ./FlowView
-// [OUTPUT]: 导出 Inspector 单实例飞书式无极钻取详情抽屉（含前进后退、层级滚动记忆、标签拖拽排序、交互控制面与运维确认弹窗）
+// [OUTPUT]: 导出 Inspector 单实例飞书式无极钻取详情抽屉（含前进后退、层级滚动记忆、标签拖拽排序、静默详情刷新、交互控制面与运维确认弹窗）
 // [POS]: dashboard/web/src/components 的右侧详情主容器，由 InspectorDock 注入路由栈上下文与展开态控制
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -165,12 +165,18 @@ export function Inspector({
     if (!over || active.id === over.id) return;
     moveInspectorTab(active.id as InspectorTab, over.id as InspectorTab);
   }
-  const { detail, loading, error, reload } = useTopicDetail(selectedTopic);
+  const summary = topics.find((topic) => topic.name === selectedTopic) || null;
+  const detailRefreshSignal = summary
+    ? `${summary.status}:${summary.turns}:${summary.running?.latestLogFile || ""}`
+    : null;
+  const { detail, loading, error, reload } = useTopicDetail(
+    selectedTopic,
+    detailRefreshSignal,
+  );
   const closeActions = useTopicCloseActions(() => {
     reload();
     onRefresh();
   });
-  const summary = topics.find((topic) => topic.name === selectedTopic) || null;
   const topic = detail?.topic
     ? { ...detail.topic, ...(summary || {}) }
     : summary;

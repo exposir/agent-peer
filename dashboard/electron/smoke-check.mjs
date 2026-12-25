@@ -325,10 +325,21 @@ export async function executeSmokeCheck({
           drawerRouteTested = true;
         }
 
-        // Verify AI summary ensure endpoint responds 200 OK on embedded server
-        const ensureSummaryResp = await fetch('/api/summaries/ensure', {
+        // Verify AI summary ensure endpoint enforces CSRF and responds 200 OK with header
+        const ensureSummaryNoCsrf = await fetch('/api/summaries/ensure', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topics: [] }),
+        });
+        if (ensureSummaryNoCsrf.status !== 403) {
+          throw new Error('/api/summaries/ensure without CSRF returned HTTP ' + ensureSummaryNoCsrf.status);
+        }
+        const ensureSummaryResp = await fetch('/api/summaries/ensure', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'peer-dashboard',
+          },
           body: JSON.stringify({ topics: [] }),
         });
         if (ensureSummaryResp.status !== 200) {

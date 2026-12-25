@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/board 任务池与统计接口、internal/gitwt 与同包 discuss.go 的 mvDiscussCtx
-// [OUTPUT]: 提供 mvDiscussCtx 的 runSync 同步栅栏轮次引擎、runAsync 任务池抢单引擎与 finish 汇总收尾器
+// [OUTPUT]: 提供 mvDiscussCtx 的 runSync 同步栅栏轮次引擎、runAsync 任务池抢单引擎（worker Wait=true 排队）与 finish 汇总收尾器
 // [POS]: internal/cmd 的多智能体协作运行时调度层，驱动多轮共识收敛与 DAG 任务池动态认领执行
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -103,6 +103,7 @@ func (c *mvDiscussCtx) runSync(contractSeq int, round1Prompts []string) mvDiscus
 					Agent:      agentArg,
 					Scope:      c.scope,
 					CWD:        br.cwd,
+					Wait:       true,
 					Model:      c.model,
 					Readonly:   c.readonly,
 					Offline:    c.offline,
@@ -275,6 +276,7 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 					Agent:      agentArg,
 					Scope:      c.scope,
 					CWD:        br.cwd,
+					Wait:       true,
 					Model:      c.model,
 					Readonly:   c.readonly,
 					Offline:    c.offline,

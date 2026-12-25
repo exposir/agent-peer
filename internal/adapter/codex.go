@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 internal/proc 限流监控器、internal/store 与同包 adapter.go 执行底座
-// [OUTPUT]: 提供 runCodex 适配器，支持 codex exec JSONL 解析、配额耗尽自动降级备选模型与会话恢复
+// [INPUT]: 依赖 internal/proc 限流监控器/有界尾读、internal/store 与同包 adapter.go 执行底座与流式逐行迭代
+// [OUTPUT]: 提供 runCodex 适配器，支持 codex exec JSONL 流式解析、配额耗尽自动降级备选模型与会话恢复
 // [POS]: internal/adapter 的 OpenAI Codex CLI 专用适配实现，由 Dispatch 按 agent=codex 路由调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -8,6 +8,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -69,8 +70,12 @@ func runCodex(opts RunOpts, env []string, model string) (RunResult, error) {
 			if qcount > 1 {
 				qbak = fmt.Sprintf("%s.quota.%d", opts.RawLog, qcount)
 			}
-			if rawBytes, err := os.ReadFile(opts.RawLog); err == nil {
-				_ = os.WriteFile(qbak, rawBytes, 0o644)
+			if src, err := os.Open(opts.RawLog); err == nil {
+				if dst, derr := os.OpenFile(qbak, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); derr == nil {
+					_, _ = io.Copy(dst, src)
+					_ = dst.Close()
+				}
+				_ = src.Close()
 			}
 			_ = os.Remove(opts.RawLog + ".err")
 			next := cands[idx+1]
@@ -186,21 +191,20 @@ func codexRunOnce(opts RunOpts, env []string, session, msg, spec string, abortSe
 }
 
 func parseCodexOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
-	raw, _ := os.ReadFile(opts.RawLog)
 	sid, last := "", ""
 	var errs []string
 	errFlag, sawJSON := false, false
 	var usage store.UsageRecord
 	usageSet := false
 
-	for _, line := range strings.Split(string(raw), "\n") {
+	forEachLogLine(opts.RawLog, func(line string) {
 		s := strings.TrimSpace(line)
 		if !strings.HasPrefix(s, "{") {
-			continue
+			return
 		}
 		d, ok := parseJSONMap(s)
 		if !ok {
-			continue
+			return
 		}
 		sawJSON = true
 		t := fieldStr(d, "type")
@@ -246,7 +250,7 @@ func parseCodexOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 				}
 			}
 		}
-	}
+	})
 
 	writeText(opts.RawLog+".answer", last)
 	if sawJSON {

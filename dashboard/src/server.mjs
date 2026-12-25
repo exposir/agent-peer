@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:http、./peer-store.mjs、./topic-summarizer.mjs、./ops.mjs、./ops-control.mjs 与 ./sse-static.mjs 传输层
-// [OUTPUT]: 导出 createServer 本地只读绑定 HTTP 服务工厂，路由 /api/* 查询、交互控制面动作与前端静态资产
+// [OUTPUT]: 导出 createServer 本地回环绑定 HTTP 服务工厂，校验 Host/Origin 与全量 POST CSRF，路由 /api/* 查询、交互控制面动作、ops-error 广播与前端静态资产
 // [POS]: dashboard/src 的 HTTP API 网关与生命周期入口，被 CLI（bin/peer-dashboard.mjs）与 Electron 主进程嵌入调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -40,6 +40,32 @@ import { TopicSummarizer } from "./topic-summarizer.mjs";
 
 const DEFAULT_PUBLIC_DIR = fileURLToPath(new URL("../public/", import.meta.url));
 const MAX_BODY_BYTES = 64 * 1024;
+const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+
+function isAllowedHostHeader(value) {
+  return typeof value === "string" && LOOPBACK_HOST_RE.test(value.trim());
+}
+
+function isAllowedOriginHeader(value) {
+  if (value === undefined || value === null || value === "") return true;
+  const origin = String(value).trim();
+  if (origin === "null" || origin.startsWith("file://")) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    return (
+      hostname === "127.0.0.1" ||
+      hostname === "localhost" ||
+      hostname === "[::1]" ||
+      hostname === "::1"
+    );
+  } catch {
+    return false;
+  }
+}
 
 function apiError(res, error) {
   const statusCode =
@@ -247,6 +273,7 @@ async function handleOps(req, res, segments, context, requestUrl) {
             message: body.message,
             model: body.model,
             wait: body.wait === true,
+            onAsyncError: (event) => context.broadcastOpsError?.(event),
           })
         : action === "merge"
           ? await mergeTopic({
@@ -276,9 +303,14 @@ async function handleApi(req, res, requestUrl, context) {
     throw new PeerStoreError("not found", 404, "NOT_FOUND");
   }
 
+  const isPostEndpoint =
+    segments[1] === "ops" ||
+    (segments[1] === "summaries" &&
+      segments[2] === "ensure" &&
+      segments.length === 3);
   if (
-    segments[1] === "ops" &&
     req.method === "POST" &&
+    isPostEndpoint &&
     req.headers["x-requested-with"] !== "peer-dashboard"
   ) {
     sendJson(res, 403, {
@@ -431,6 +463,7 @@ export function createServer(options = {}) {
         }
       },
     });
+  const opsErrorListeners = new Set();
   const context = {
     store,
     summarizer,
@@ -449,9 +482,43 @@ export function createServer(options = {}) {
       env: options.env,
       timeoutMs: options.gcTimeoutMs,
     },
+    subscribeOpsError(listener) {
+      if (typeof listener !== "function") return () => {};
+      opsErrorListeners.add(listener);
+      return () => {
+        opsErrorListeners.delete(listener);
+      };
+    },
+    broadcastOpsError(payload) {
+      for (const listener of [...opsErrorListeners]) {
+        try {
+          listener(payload);
+        } catch {
+          // Ignore individual stream write failures
+        }
+      }
+    },
   };
 
   const server = http.createServer((req, res) => {
+    const rawPath = String(req.url || "/").split("?")[0];
+    const rawIsApi = rawPath === "/api" || rawPath.startsWith("/api/");
+    if (rawIsApi) {
+      if (!isAllowedHostHeader(req.headers.host)) {
+        sendJson(res, 403, {
+          error: "forbidden host header",
+          code: "ORIGIN_REJECTED",
+        });
+        return;
+      }
+      if (!isAllowedOriginHeader(req.headers.origin)) {
+        sendJson(res, 403, {
+          error: "forbidden origin header",
+          code: "ORIGIN_REJECTED",
+        });
+        return;
+      }
+    }
     let requestUrl;
     try {
       requestUrl = new URL(
@@ -464,6 +531,18 @@ export function createServer(options = {}) {
     }
 
     const isApi = requestUrl.pathname === "/api" || requestUrl.pathname.startsWith("/api/");
+    if (isApi && !rawIsApi) {
+      if (
+        !isAllowedHostHeader(req.headers.host) ||
+        !isAllowedOriginHeader(req.headers.origin)
+      ) {
+        sendJson(res, 403, {
+          error: "forbidden origin",
+          code: "ORIGIN_REJECTED",
+        });
+        return;
+      }
+    }
     const operation = isApi
       ? handleApi(req, res, requestUrl, context)
       : serveStatic(req, res, publicDir, requestUrl.pathname);

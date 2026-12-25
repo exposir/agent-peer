@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 internal/adapter、internal/board、internal/proc、internal/store 与同包 common.go
-// [OUTPUT]: 提供 multiRunAsk 测试接缝、并发错峰辅助、子命令执行器、Worker App 克隆与信号清理上下文
+// [INPUT]: 依赖 internal/adapter、internal/board、internal/proc 的 RunShell、internal/store 与同包 common.go
+// [OUTPUT]: 提供 multiRunAsk 测试接缝、并发错峰辅助、带 PEER_VERIFY_TIMEOUT 进程组超时的 shell 执行器、Worker App 克隆与信号清理上下文
 // [POS]: internal/cmd 的多路并发编排共享底座，支撑 spawn.go、discuss.go、discuss_async.go 与 verify.go
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -8,7 +8,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"github.com/exposir/agent-peer/internal/adapter"
 	"github.com/exposir/agent-peer/internal/board"
 	"github.com/exposir/agent-peer/internal/proc"
@@ -251,27 +251,36 @@ func mvStatsJSON(st board.Stats) string {
 	return string(b)
 }
 
-// mvRunShellCommand runs cmd in cwd via bash (-lc when login is true), merging
-// stdout/stderr like the shell's `2>&1` command substitution.
-func mvRunShellCommand(cwd, cmd string, login bool) (string, int) {
-	flag := "-c"
-	if login {
-		flag = "-lc"
-	}
-	c := exec.Command("bash", flag, cmd)
-	c.Dir = cwd
-	c.Env = proc.VerifyEnv()
-	out, err := c.CombinedOutput()
-	rc := 0
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			rc = ee.ExitCode()
-		} else {
-			rc = 1
+// mvVerifyTimeout resolves PEER_VERIFY_TIMEOUT (seconds) with a 300s default.
+func mvVerifyTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("PEER_VERIFY_TIMEOUT")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			return time.Duration(sec) * time.Second
 		}
 	}
-	return mvTrimTrailingNewlines(string(out)), rc
+	return 300 * time.Second
+}
+
+// mvRunShellCommand runs cmd in cwd via bash (-lc when login is true), merging
+// stdout/stderr like the shell's `2>&1` command substitution, inside an
+// isolated process group with a bounded timeout (rc=124 on timeout).
+func mvRunShellCommand(cwd, cmd string, login bool) (string, int) {
+	timeout := mvVerifyTimeout()
+	res, err := proc.RunShell(context.Background(), cwd, cmd, login, timeout)
+	out := mvTrimTrailingNewlines(res.Output)
+	rc := res.ExitCode
+	if err != nil {
+		rc = 1
+	}
+	if res.TimedOut {
+		note := fmt.Sprintf("[peer] 验证命令超时（>%ds）：%s", int(timeout/time.Second), cmd)
+		if out != "" {
+			out += "\n"
+		}
+		out += note
+		rc = 124
+	}
+	return out, rc
 }
 
 func mvGit(dir string, args ...string) (string, error) {

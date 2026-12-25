@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 encoding/json、internal/store 与同包 adapter.go 执行底座
-// [OUTPUT]: 提供 runDst 适配器，生成临时 profile JSON 补丁、注入模型/推理强度并解析 dst/dsh 会话输出
+// [INPUT]: 依赖 encoding/json、internal/store 与同包 adapter.go 执行底座及流式逐行迭代辅助
+// [OUTPUT]: 提供 runDst 适配器，生成临时 profile JSON 补丁、注入模型/推理强度并流式解析 dst/dsh 会话输出
 // [POS]: internal/adapter 的 DeepSeek Harness CLI 专用适配实现，由 Dispatch 按 agent=dst 路由调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -92,22 +92,21 @@ func runDst(opts RunOpts, env []string, model string) (RunResult, error) {
 }
 
 func parseDstOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
-	raw, _ := os.ReadFile(opts.RawLog)
 	sid, finalText := "", ""
 	var chunks, errs []string
 	errFlag := false
 
-	for _, line := range strings.Split(string(raw), "\n") {
+	forEachLogLine(opts.RawLog, func(line string) {
 		s := strings.TrimSpace(line)
 		if !strings.HasPrefix(s, "{") {
 			if s != "" {
 				errs = append(errs, s)
 			}
-			continue
+			return
 		}
 		d, ok := parseJSONMap(s)
 		if !ok {
-			continue
+			return
 		}
 		if id := fieldStr(d, "sessionId"); id != "" {
 			sid = id
@@ -141,7 +140,7 @@ func parseDstOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 				finalText = txt
 			}
 		}
-	}
+	})
 
 	if finalText != "" {
 		writeText(opts.RawLog+".answer", finalText)
@@ -156,5 +155,5 @@ func parseDstOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 		}
 		writeText(opts.RawLog+".err", sb.String())
 	}
-	return sid, errFlag, scanCompatUsage(raw)
+	return sid, errFlag, scanCompatUsage(opts.RawLog)
 }

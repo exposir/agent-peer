@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 path/filepath、internal/store 与同包 adapter.go 执行底座
-// [OUTPUT]: 提供 runPi 适配器与 piSessionExists 会话文件定位器，对接 pi JSON 模式与会话目录树检索
+// [INPUT]: 依赖 path/filepath、internal/store 与同包 adapter.go 执行底座及流式逐行迭代辅助
+// [OUTPUT]: 提供 runPi 适配器与 piSessionExists 会话文件定位器，对接 pi JSON 模式流式解析与会话目录树检索
 // [POS]: internal/adapter 的 Pi Agent CLI 专用适配实现，由 Dispatch 按 agent=pi 路由调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -86,22 +86,21 @@ func runPi(opts RunOpts, env []string, model string) (RunResult, error) {
 }
 
 func parsePiOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
-	raw, _ := os.ReadFile(opts.RawLog)
 	sid := ""
 	var parts []string
 	errFlag := false
 
-	for _, line := range strings.Split(string(raw), "\n") {
+	forEachLogLine(opts.RawLog, func(line string) {
 		s := strings.TrimSpace(line)
 		if !strings.HasPrefix(s, "{") {
 			if s != "" {
 				appendText(opts.RawLog+".err", s+"\n")
 			}
-			continue
+			return
 		}
 		d, ok := parseJSONMap(s)
 		if !ok {
-			continue
+			return
 		}
 		t := fieldStr(d, "type")
 		switch t {
@@ -135,8 +134,8 @@ func parsePiOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 				}
 			}
 		}
-	}
+	})
 
 	writeText(opts.RawLog+".answer", strings.Join(parts, ""))
-	return sid, errFlag, scanCompatUsage(raw)
+	return sid, errFlag, scanCompatUsage(opts.RawLog)
 }

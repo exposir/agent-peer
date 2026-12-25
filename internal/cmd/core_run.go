@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 internal/adapter、internal/proc、internal/store、internal/board 与同包 common.go
-// [OUTPUT]: 提供 runAsk 核心单轮会话执行引擎、模型标识 slug 推断器与资源互斥锁排队获取器
+// [INPUT]: 依赖 internal/adapter、internal/proc（含 ReadTail 有界尾读）、internal/store、internal/board 与同包 common.go
+// [OUTPUT]: 提供 runAsk 核心单轮会话执行引擎、模型标识 slug 推断器、有界诊断尾输出器与资源互斥锁排队获取器
 // [POS]: internal/cmd 的 Agent 会话执行内核，所有 ask/say/new/fork/spawn/discuss/verify 最终经此驱动
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -104,9 +104,16 @@ func coreCutRunes(s string, n int) string {
 }
 
 func corePrintDiagTail(w io.Writer, path string) {
-	b, err := os.ReadFile(path)
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return
+	}
+	b, err := proc.ReadTail(path, proc.TailReadBytes)
 	if err != nil {
 		return
+	}
+	if st.Size() > proc.TailReadBytes {
+		b = proc.DropPartialFirstLine(b)
 	}
 	lines := coreSplitLines(string(b))
 	if len(lines) > 5 {

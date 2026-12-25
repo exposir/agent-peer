@@ -221,6 +221,16 @@ test("overview-snapshot & raw-tail: cold-start disk index reload/invalidation, d
   t.after(() => store1.close());
   const snap1 = await store1.getOverviewSnapshot();
   assert.equal(snap1.revision, 1);
+  assert.equal(snap1.payload.bootId, store1.bootId);
+  assert.equal(snap1.bootId, store1.bootId);
+  assert.match(store1.bootId, /^[0-9a-f-]{36}$/);
+
+  // O_APPEND target file seeded before capturing the disk index stamp
+  const usagePath = path.join(tDir, "usage.jsonl");
+  await fs.writeFile(
+    usagePath,
+    `${JSON.stringify({ turn: 1, input_tokens: 10, output_tokens: 5 })}\n`,
+  );
 
   // Force flush disk index directly and verify a cold-started store hits the disk cache
   const entriesObj = {};
@@ -231,18 +241,32 @@ test("overview-snapshot & raw-tail: cold-start disk index reload/invalidation, d
     dirMtimeMs: dStat.mtimeMs,
     rawMtimeMs: rStat.mtimeMs,
     aiMtimeMs: 0,
+    filesStamp: await store1._topicAppendFilesStamp(tDir),
   };
   await fs.mkdir(path.join(peerHome, "cache"), { recursive: true });
   await fs.writeFile(
     store1._diskIndexPath(),
-    JSON.stringify({ version: 2, summariesDirMtimeMs: 0, entries: entriesObj }),
+    JSON.stringify({ version: 3, summariesDirMtimeMs: 0, entries: entriesObj }),
   );
 
   const store2 = new PeerStore({ peerHome, watch: true });
   t.after(() => store2.close());
+  assert.notEqual(store2.bootId, store1.bootId);
   await store2._loadDiskIndexOnce();
   const hit = await store2._collectTopicWithDiskCache("alpha", true);
   assert.equal(hit.fromCache, true);
+
+  // O_APPEND in-place growth keeps dir mtime intact but changes filesStamp -> cache miss
+  const dirBeforeAppend = await fs.stat(tDir);
+  await fs.appendFile(
+    usagePath,
+    `${JSON.stringify({ turn: 2, input_tokens: 20, output_tokens: 7 })}\n`,
+  );
+  await fs.utimes(tDir, dirBeforeAppend.atime, dirBeforeAppend.mtime);
+  const appendMiss = await store2._collectTopicWithDiskCache("alpha", true);
+  assert.equal(appendMiss.fromCache, false);
+  assert.equal(appendMiss.summary.usage?.turns, 2);
+  assert.equal(appendMiss.summary.usage?.totalTokens, 42);
 
   // Atomic temp+rename update (matching Go store.AtomicWriteFile) bumps dir mtime & invalidates disk cache
   await new Promise((r) => setTimeout(r, 15));
@@ -263,14 +287,23 @@ test("overview-snapshot & raw-tail: cold-start disk index reload/invalidation, d
   assert.equal(miss.fromCache, false);
   assert.equal(miss.summary.displaySummary, "更新后的结论");
 
-  // Patch ring omits unchanged config/locks/scopes on topic-only update
+  // Patch ring omits unchanged config/locks/scopes on topic-only update and carries bootId
   store1.invalidate("alpha");
   const snap2 = await store1.getOverviewSnapshot();
   assert.equal(snap2.revision, 2);
+  assert.equal(snap2.payload.bootId, store1.bootId);
+  assert.match(
+    snap2.sseFrame.toString("utf8"),
+    new RegExp(`^id: ${store1.bootId}:2\\nevent: overview\\ndata: `),
+  );
   const frames = store1.getPatchFramesSince(1, 2);
   assert.equal(frames?.length, 1);
   const frameText = frames[0].toString("utf8");
-  assert.match(frameText, /^id: 2\nevent: patch\ndata: /);
+  assert.match(
+    frameText,
+    new RegExp(`^id: ${store1.bootId}:2\\nevent: patch\\ndata: `),
+  );
+  assert.match(frameText, new RegExp(`"bootId":"${store1.bootId}"`));
   assert.doesNotMatch(frameText, /"scopes":/);
   assert.equal(store1.getPatchFramesSince(99, 2), null);
 
@@ -328,6 +361,10 @@ test("sse-static: enforces security headers, HEAD static semantics, symlink esca
   const res1 = makeMockRes();
   applySecurityHeaders(res1);
   assert.equal(res1.headers.get("x-frame-options"), "DENY");
+  assert.equal(
+    res1.headers.get("content-security-policy"),
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'",
+  );
   sendJson(res1, 201, { ok: true });
   sendText(res1, 500, "ignored after end");
   assert.equal(res1.statusCode, 201);

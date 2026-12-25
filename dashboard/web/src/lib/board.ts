@@ -1,11 +1,12 @@
-// [INPUT]: 依赖 ./filters、./hierarchy 与 ../types 的 TopicSummary/TopicStatus
-// [OUTPUT]: 导出 BOARD_COLUMNS 五列定义、naturalColumnForStatus、orderColumns、moveItem 与 buildBoardColumns 看板分列投影器
+// [INPUT]: 依赖 ./filters、./hierarchy 与 ../types 的 TopicSummary/TopicStatus/PeerState
+// [OUTPUT]: 导出 BOARD_COLUMNS 五列定义、naturalColumnForStatus（含 peerState needs_you 注意力归列）、orderColumns、moveItem 与 buildBoardColumns 看板分列投影器
 // [POS]: dashboard/web/src/lib 的五列看板领域模型层，支持全部/主任务/含子Peer 三档范围与家族状态上浮
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
-import type { TopicStatus, TopicSummary } from "../types";
+import type { PeerState, TopicStatus, TopicSummary } from "../types";
 import {
   isAttentionStatus,
+  isNeedsYouTopic,
   matchesTopicFilters,
   type DashboardFilters,
 } from "./filters";
@@ -29,7 +30,7 @@ export const BOARD_COLUMNS = [
   {
     id: "attention",
     title: "Attention",
-    description: "残留锁与卡住",
+    description: "残留锁 · 卡住 · 待介入",
     tone: "red",
   },
   {
@@ -84,12 +85,28 @@ export const DEFAULT_COLUMN_ORDER: ColumnOrder = BOARD_COLUMNS.map(
   (column) => column.id,
 );
 
-export function naturalColumnForStatus(status: TopicStatus): ReadonlyColumnId {
+export function naturalColumnForStatus(
+  status: TopicStatus,
+  peerState: PeerState | null = null,
+): ReadonlyColumnId {
   if (isAttentionStatus(status)) return "attention";
   if (status === "running") return "running";
+  if (peerState === "needs_you" && status !== "merged") return "attention";
   if (status === "unmerged") return "unmerged";
   if (status === "failed") return "failed";
   return "done";
+}
+
+function needsYouFor(
+  topic: TopicSummary,
+  rollup?: Map<string, TopicFamilyRollup>,
+): PeerState | null {
+  if (isNeedsYouTopic(topic)) return "needs_you";
+  const family = rollup?.get(topic.name);
+  if (family?.descendants.some((child) => isNeedsYouTopic(child))) {
+    return "needs_you";
+  }
+  return topic.peerState ?? null;
 }
 
 function timestamp(
@@ -214,7 +231,9 @@ export function buildBoardColumns(
         matchedDescendants.set(root.name, match.matchedDescendantNames);
       }
       const status = rollup ? rollup.effectiveStatus : root.status;
-      grouped[naturalColumnForStatus(status)].push(root);
+      grouped[
+        naturalColumnForStatus(status, needsYouFor(root, hierarchy.rollups))
+      ].push(root);
     }
 
     for (const status of Object.keys(grouped) as ReadonlyColumnId[]) {
@@ -249,7 +268,9 @@ export function buildBoardColumns(
     .filter((topic): topic is TopicSummary => Boolean(topic));
   for (const topic of visible) {
     if (pinnedSet.has(topic.name)) continue;
-    grouped[naturalColumnForStatus(topic.status)].push(topic);
+    grouped[
+      naturalColumnForStatus(topic.status, topic.peerState ?? null)
+    ].push(topic);
   }
   for (const status of Object.keys(grouped) as ReadonlyColumnId[]) {
     grouped[status] = applyManualOrder(

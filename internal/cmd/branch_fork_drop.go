@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/gitwt 工作树生命周期接口、internal/store 与同包 branch_common.go/runAsk
-// [OUTPUT]: 提供 cmdFork（含深度上限门禁、继承/隔离 worktree 创建与异步分支派发）与 cmdDrop 分支清理
+// [OUTPUT]: 提供 cmdFork（含深度上限门禁、兄弟前缀感知 .b<n> 命名、只读免同仓告警、继承/隔离 worktree 创建与异步分支派发）与 cmdDrop 分支清理
 // [POS]: internal/cmd 的分支派生与丢弃命令层，负责创建子话题、校验层级深度并安全销毁分支
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -194,6 +194,7 @@ func (a *App) cmdFork(args []string) int {
 		return 1
 	}
 
+	effReadonly := effectiveReadonly(readonly)
 	repoRoot, baseSHA := "", ""
 	if worktree {
 		repoRoot = brGitMainTop(cwd)
@@ -205,22 +206,20 @@ func (a *App) cmdFork(args []string) int {
 			return brFail(a, "无效的 --base 引用：%s", baseRef)
 		}
 		baseSHA = strings.TrimSpace(out)
-	} else {
+	} else if !effReadonly {
 		brWarnSameRepo(a, scope, cwd)
 	}
 
+	topicsDir := filepath.Join(a.Cfg.PeerHome, "topics")
 	n := 1
 	var b, bdir string
 	for {
-		for {
-			b = fmt.Sprintf("%s.b%d", rootFrom, n)
-			if name != "" {
-				b += "-" + name
-			}
-			if !brExists(a.topicDir(b)) {
-				break
-			}
+		for brBranchNumUsed(topicsDir, rootFrom, n) {
 			n++
+		}
+		b = fmt.Sprintf("%s.b%d", rootFrom, n)
+		if name != "" {
+			b += "-" + name
 		}
 		bdir = a.topicDir(b)
 		arc := a.Cfg.Admit(a.LM, b, scope, false, a.Stderr)
@@ -282,11 +281,29 @@ func (a *App) cmdFork(args []string) int {
 		CWD:      cwd,
 		Uses:     uses,
 		Model:    model,
-		Readonly: effectiveReadonly(readonly),
+		Readonly: effReadonly,
 		Offline:  effectiveOffline(offline),
 		Msg:      prompt,
 		GoalHint: prompt,
 	})
+}
+
+// brBranchNumUsed reports whether any existing topic already occupies
+// <rootFrom>.b<n> or a named sibling <rootFrom>.b<n>-*, so named forks
+// dispatched back-to-back advance to distinct .b<n> indices.
+func brBranchNumUsed(topicsDir, rootFrom string, n int) bool {
+	entries, err := os.ReadDir(topicsDir)
+	if err != nil {
+		return false
+	}
+	base := fmt.Sprintf("%s.b%d", rootFrom, n)
+	for _, e := range entries {
+		name := e.Name()
+		if name == base || strings.HasPrefix(name, base+"-") {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- drop ----------

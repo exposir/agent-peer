@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 react 状态钩子、../lib/api 的 fetchOverview 与 ../types 的 Overview/OverviewPatch
-// [OUTPUT]: 导出 useOverviewStream 与 applyOverviewPatch，订阅 /api/events?mode=patch 增量 SSE 流并在断线时自动回退重连
+// [INPUT]: 依赖 react 状态钩子、../lib/api 的 fetchOverview、../store/use-toast-store 与 ../types 的 Overview/OverviewPatch
+// [OUTPUT]: 导出 useOverviewStream 与 applyOverviewPatch，订阅 /api/events?mode=patch 增量 SSE 流，按 bootId 重置 revision 并在 ops-error 时弹出可关闭错误提示
 // [POS]: dashboard/web/src/hooks 的全局概览实时数据泵，以 2KB 级差量补丁驱动整座看板零轮询刷新
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { fetchOverview } from "../lib/api";
 import { errorMessage } from "../lib/utils";
+import { useToastStore } from "../store/use-toast-store";
 import type { Overview, OverviewPatch, TopicSummary } from "../types";
 
 export type ConnectionState = "connecting" | "live" | "reconnecting";
@@ -69,6 +70,7 @@ export function applyOverviewPatch(
   return {
     generatedAt: patch.generatedAt,
     revision: patch.revision,
+    bootId: patch.bootId ?? current.bootId,
     peerHome: current.peerHome,
     concurrency: patch.concurrency ?? current.concurrency,
     config: patch.config ?? current.config,
@@ -85,11 +87,19 @@ export function useOverviewStream() {
   const [error, setError] = useState<string | null>(null);
   const overviewRef = useRef<Overview | null>(null);
   const revisionRef = useRef<number | null>(null);
+  const bootIdRef = useRef<string | null>(null);
   const timestampRef = useRef(Number.NEGATIVE_INFINITY);
   const lastEventIdRef = useRef<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
 
   const acceptOverview = useCallback((value: Overview) => {
+    const incomingBootId =
+      typeof value?.bootId === "string" && value.bootId ? value.bootId : null;
+    if (incomingBootId && incomingBootId !== bootIdRef.current) {
+      revisionRef.current = 0;
+      timestampRef.current = Number.NEGATIVE_INFINITY;
+      bootIdRef.current = incomingBootId;
+    }
     const timestamp = Date.parse(value?.generatedAt || "");
     if (
       typeof value?.revision === "number" &&
@@ -118,6 +128,7 @@ export function useOverviewStream() {
   const refresh = useCallback(async () => {
     controllerRef.current?.abort();
     controllerRef.current = new AbortController();
+    revisionRef.current = 0;
     try {
       lastEventIdRef.current = null;
       acceptOverview(await fetchOverview(controllerRef.current.signal));
@@ -159,6 +170,17 @@ export function useOverviewStream() {
         }
         if (event.lastEventId) lastEventIdRef.current = event.lastEventId;
         const patch = JSON.parse(event.data) as OverviewPatch;
+        const incomingBootId =
+          typeof patch.bootId === "string" && patch.bootId ? patch.bootId : null;
+        if (
+          incomingBootId &&
+          bootIdRef.current !== null &&
+          incomingBootId !== bootIdRef.current
+        ) {
+          void refresh();
+          return;
+        }
+        if (incomingBootId) bootIdRef.current = incomingBootId;
         const current = overviewRef.current;
         if (
           !current ||
@@ -174,11 +196,31 @@ export function useOverviewStream() {
         setError(errorMessage(parseError));
       }
     };
+    const onOpsError = (event: MessageEvent) => {
+      try {
+        const payload = JSON.parse(event.data) as {
+          topic?: string;
+          code?: number | null;
+          message?: string;
+        };
+        const topic = payload?.topic ? String(payload.topic) : "";
+        const detail = payload?.message
+          ? String(payload.message)
+          : "异步执行失败";
+        const text = topic
+          ? `话题 ${topic} 异步执行失败：${detail}`
+          : `异步执行失败：${detail}`;
+        useToastStore.getState().notify(text, "error");
+      } catch (parseError) {
+        setError(errorMessage(parseError));
+      }
+    };
 
     source.addEventListener("open", onOpen);
     source.addEventListener("error", onError);
     source.addEventListener("overview", onOverview as EventListener);
     source.addEventListener("patch", onPatch as EventListener);
+    source.addEventListener("ops-error", onOpsError as EventListener);
     return () => {
       controllerRef.current?.abort();
       source.close();

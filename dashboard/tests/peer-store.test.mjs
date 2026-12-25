@@ -2132,8 +2132,13 @@ test("watched PeerStore caches overview and orchestration snapshots and invalida
   const snap1 = await store.getOverviewSnapshot();
   assert.equal(snap1.payload.topics.length, 1);
   assert.equal(snap1.revision, 1);
+  assert.equal(snap1.payload.bootId, store.bootId);
   assert.ok(Buffer.isBuffer(snap1.jsonBuffer));
-  assert.ok(snap1.sseFrame.toString("utf8").includes("id: 1\nevent: overview\n"));
+  assert.ok(
+    snap1.sseFrame
+      .toString("utf8")
+      .includes(`id: ${store.bootId}:1\nevent: overview\n`),
+  );
 
   // Steady-state hit returns the exact same cached snapshot object & Buffer (0 syscalls)
   const snap2 = await store.getOverviewSnapshot();

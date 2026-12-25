@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 database/sql、modernc.org/sqlite 纯 Go SQLite 驱动与同包错误/类型定义
-// [OUTPUT]: 提供 openBoard、withTx 事务重试封装、ensureSchema 建表与存量 JSONL/tasks 自动导入能力
+// [OUTPUT]: 提供 openBoard（user_version 只读快路径）、withTx 事务重试、ensureSchema 按需迁移、CheckpointWAL 与单调 RFC3339Nano updated_at 生成器
 // [POS]: internal/board 的存储连接与 Schema 生命周期底座，供 posts/tasks/mirror 调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -17,12 +17,32 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 var validTaskStatuses = []string{"open", "claimed", "proved", "refuted", "split"}
 
+const boardSchemaVersion = 1
+
 var verifyTimeout = 300 * time.Second
+
+var updatedAtNano atomic.Int64
+
+// nextUpdatedAt returns a strictly increasing RFC3339Nano timestamp for task
+// updated_at so optimistic TOCTOU checks never collide within the same second.
+func nextUpdatedAt() string {
+	for {
+		prev := updatedAtNano.Load()
+		now := time.Now().UnixNano()
+		if now <= prev {
+			now = prev + 1
+		}
+		if updatedAtNano.CompareAndSwap(prev, now) {
+			return time.Unix(0, now).Format("2006-01-02T15:04:05.999999999-07:00")
+		}
+	}
+}
 
 type bErr struct {
 	msg      string
@@ -123,9 +143,15 @@ func openHandle(rootDir string) (*handle, error) {
 		return nil, err
 	}
 	var jm string
-	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&jm); err != nil {
+	if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&jm); err != nil {
 		h.Close()
 		return nil, err
+	}
+	if !strings.EqualFold(jm, "wal") {
+		if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&jm); err != nil {
+			h.Close()
+			return nil, err
+		}
 	}
 	if _, err := conn.ExecContext(ctx, "PRAGMA synchronous=NORMAL"); err != nil {
 		h.Close()
@@ -259,11 +285,25 @@ func anyIntPtr(v any) *int {
 	return nil
 }
 
+// ensureSchema fast-paths already-initialized boards with a single read-only
+// PRAGMA user_version check; DDL and column backfill only run when the stored
+// schema version is below boardSchemaVersion. Legacy board.jsonl import is only
+// attempted when that file actually exists on disk.
 func ensureSchema(h *handle) error {
-	rootDir := h.root
-	dbPath := filepath.Join(rootDir, "board.db")
-	jsonlPath := filepath.Join(rootDir, "board.jsonl")
-	_ = dbPath
+	ctx := context.Background()
+	var ver int
+	if err := h.conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver); err != nil {
+		return err
+	}
+	if ver < boardSchemaVersion {
+		if err := migrateSchema(h); err != nil {
+			return err
+		}
+	}
+	return importLegacyJSONL(h)
+}
+
+func migrateSchema(h *handle) error {
 	_, err := withTx(h, func(c *sql.Conn) (struct{}, error) {
 		ctx := context.Background()
 		stmts := []string{
@@ -343,84 +383,133 @@ func ensureSchema(h *handle) error {
 		if _, err := c.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)"); err != nil {
 			return struct{}{}, err
 		}
-		var cnt int
-		if err := c.QueryRowContext(ctx, "SELECT COUNT(*) FROM posts").Scan(&cnt); err != nil {
+		if _, err := c.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", boardSchemaVersion)); err != nil {
 			return struct{}{}, err
 		}
-		if cnt == 0 && fileExists(jsonlPath) {
-			raw, err := os.ReadFile(jsonlPath)
-			if err != nil {
-				return struct{}{}, err
+		return struct{}{}, nil
+	})
+	return err
+}
+
+// importLegacyJSONL migrates board.jsonl rows into an empty posts table. It
+// returns immediately without querying posts when no legacy file exists; the
+// count probe is read-only so populated boards never take a write lock.
+func importLegacyJSONL(h *handle) error {
+	rootDir := h.root
+	jsonlPath := filepath.Join(rootDir, "board.jsonl")
+	if !fileExists(jsonlPath) {
+		return nil
+	}
+	ctx := context.Background()
+	var cnt int
+	if err := h.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM posts").Scan(&cnt); err != nil {
+		return err
+	}
+	if cnt != 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(jsonlPath)
+	if err != nil {
+		return err
+	}
+	_, err = withTx(h, func(c *sql.Conn) (struct{}, error) {
+		ctx := context.Background()
+		var again int
+		if err := c.QueryRowContext(ctx, "SELECT COUNT(*) FROM posts").Scan(&again); err != nil {
+			return struct{}{}, err
+		}
+		if again != 0 {
+			return struct{}{}, nil
+		}
+		maxSeq := 0
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
 			}
-			maxSeq := 0
-			for _, line := range strings.Split(string(raw), "\n") {
-				line = strings.TrimSpace(line)
-				if line == "" {
-					continue
-				}
-				dec := json.NewDecoder(strings.NewReader(line))
-				dec.UseNumber()
-				var o map[string]any
-				if err := dec.Decode(&o); err != nil || o == nil {
-					continue
-				}
-				seqVal, hasSeq := o["seq"]
-				ts := nowISO()
-				if pyTruthy(o["time"]) {
-					ts = pyStr(o["time"])
-				}
-				author := "?"
-				if pyTruthy(o["from"]) {
-					author = pyStr(o["from"])
-				} else if pyTruthy(o["author"]) {
-					author = pyStr(o["author"])
-				}
-				topic := topicName(rootDir)
-				if pyTruthy(o["topic"]) {
-					topic = pyStr(o["topic"])
-				}
-				kind := "post"
-				if pyTruthy(o["kind"]) {
-					kind = pyStr(o["kind"])
-				}
-				replyTo := anyIntPtr(o["reply_to"])
-				taskID := anyIntPtr(o["task_id"])
-				body := ""
-				if bv, ok := o["body"]; ok && bv != nil {
-					body = pyStr(bv)
-				} else if pyTruthy(o["text"]) {
-					body = pyStr(o["text"])
-				}
-				seqInt := 0
-				if hasSeq {
-					if num, ok := seqVal.(json.Number); ok {
-						if i, err := num.Int64(); err == nil && i > 0 {
-							seqInt = int(i)
-						}
-					}
-				}
-				if seqInt > 0 {
-					if _, err := c.ExecContext(ctx, "INSERT OR IGNORE INTO posts(seq, time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?,?)", seqInt, ts, author, topic, kind, nullInt(replyTo), nullInt(taskID), body); err != nil {
-						return struct{}{}, err
-					}
-					if seqInt > maxSeq {
-						maxSeq = seqInt
-					}
-				} else {
-					if _, err := c.ExecContext(ctx, "INSERT INTO posts(time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?)", ts, author, topic, kind, nullInt(replyTo), nullInt(taskID), body); err != nil {
-						return struct{}{}, err
+			dec := json.NewDecoder(strings.NewReader(line))
+			dec.UseNumber()
+			var o map[string]any
+			if err := dec.Decode(&o); err != nil || o == nil {
+				continue
+			}
+			seqVal, hasSeq := o["seq"]
+			ts := nowISO()
+			if pyTruthy(o["time"]) {
+				ts = pyStr(o["time"])
+			}
+			author := "?"
+			if pyTruthy(o["from"]) {
+				author = pyStr(o["from"])
+			} else if pyTruthy(o["author"]) {
+				author = pyStr(o["author"])
+			}
+			topic := topicName(rootDir)
+			if pyTruthy(o["topic"]) {
+				topic = pyStr(o["topic"])
+			}
+			kind := "post"
+			if pyTruthy(o["kind"]) {
+				kind = pyStr(o["kind"])
+			}
+			replyTo := anyIntPtr(o["reply_to"])
+			taskID := anyIntPtr(o["task_id"])
+			body := ""
+			if bv, ok := o["body"]; ok && bv != nil {
+				body = pyStr(bv)
+			} else if pyTruthy(o["text"]) {
+				body = pyStr(o["text"])
+			}
+			seqInt := 0
+			if hasSeq {
+				if num, ok := seqVal.(json.Number); ok {
+					if i, err := num.Int64(); err == nil && i > 0 {
+						seqInt = int(i)
 					}
 				}
 			}
-			if maxSeq > 0 {
-				if _, err := c.ExecContext(ctx, "INSERT OR REPLACE INTO sqlite_sequence(name, seq) VALUES('posts', MAX(?, COALESCE((SELECT seq FROM sqlite_sequence WHERE name='posts'), 0)))", maxSeq); err != nil {
+			if seqInt > 0 {
+				if _, err := c.ExecContext(ctx, "INSERT OR IGNORE INTO posts(seq, time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?,?)", seqInt, ts, author, topic, kind, nullInt(replyTo), nullInt(taskID), body); err != nil {
 					return struct{}{}, err
 				}
+				if seqInt > maxSeq {
+					maxSeq = seqInt
+				}
+			} else {
+				if _, err := c.ExecContext(ctx, "INSERT INTO posts(time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?)", ts, author, topic, kind, nullInt(replyTo), nullInt(taskID), body); err != nil {
+					return struct{}{}, err
+				}
+			}
+		}
+		if maxSeq > 0 {
+			if _, err := c.ExecContext(ctx, "INSERT OR REPLACE INTO sqlite_sequence(name, seq) VALUES('posts', MAX(?, COALESCE((SELECT seq FROM sqlite_sequence WHERE name='posts'), 0)))", maxSeq); err != nil {
+				return struct{}{}, err
 			}
 		}
 		return struct{}{}, nil
 	})
 	return err
+}
+
+// CheckpointWAL runs PRAGMA wal_checkpoint(TRUNCATE) on an idle topic's board.db
+// to reclaim WAL space. Non-zero busy means another connection blocked truncation.
+func CheckpointWAL(rootDir string) error {
+	if !fileExists(filepath.Join(rootDir, "board.db")) {
+		return nil
+	}
+	h, err := openHandle(rootDir)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	var busy, logFrames, checkpointed int
+	if err := h.conn.QueryRowContext(context.Background(), "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return fmt.Errorf("wal_checkpoint busy=%d", busy)
+	}
+	return nil
 }
 
 func openBoard(rootDir string) (*handle, error) {

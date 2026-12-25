@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 internal/store 与同包 adapter.go 通用执行及边车文件辅助
-// [OUTPUT]: 提供 runClaude 适配器，拼装 claude stream-json 参数、会话续接、只读工具封禁与 token/cost 解析
+// [INPUT]: 依赖 internal/store 与同包 adapter.go 通用执行、边车文件及流式日志逐行迭代辅助
+// [OUTPUT]: 提供 runClaude 适配器，拼装 claude stream-json 参数、会话续接、只读工具封禁与逐行 token/cost 解析
 // [POS]: internal/adapter 的 Claude Code CLI 专用适配实现，由 Dispatch 按 agent=claude 路由调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -7,7 +7,6 @@ package adapter
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,16 +64,15 @@ func runClaude(opts RunOpts, env []string, model string) (RunResult, error) {
 }
 
 func parseClaudeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
-	raw, _ := os.ReadFile(opts.RawLog)
 	sid, text := "", ""
 	var errs []string
 	found, errFlag := false, false
 	var usage *store.UsageRecord
 
-	for _, line := range strings.Split(string(raw), "\n") {
+	forEachLogLine(opts.RawLog, func(line string) {
 		s := strings.TrimSpace(line)
 		if s == "" {
-			continue
+			return
 		}
 		var d map[string]any
 		if strings.HasPrefix(s, "{") {
@@ -84,10 +82,10 @@ func parseClaudeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 		}
 		if d == nil {
 			errs = append(errs, s)
-			continue
+			return
 		}
 		if fieldStr(d, "type") != "result" {
-			continue
+			return
 		}
 		found = true
 		if u := claudeUsageFromResult(d, opts.Model); u != nil {
@@ -119,7 +117,7 @@ func parseClaudeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 		} else if str, ok := d["result"].(string); ok {
 			text = str
 		}
-	}
+	})
 
 	if found && !errFlag {
 		writeText(opts.RawLog+".answer", text)
@@ -308,22 +306,22 @@ func usageFromCompatEvent(d map[string]any) (store.UsageRecord, bool) {
 	return rec, rec.HasMetrics()
 }
 
-func scanCompatUsage(raw []byte) *store.UsageRecord {
+func scanCompatUsage(path string) *store.UsageRecord {
 	var acc store.UsageRecord
-	for _, line := range strings.Split(string(raw), "\n") {
+	forEachLogLine(path, func(line string) {
 		s := strings.TrimSpace(line)
 		if !strings.HasPrefix(s, "{") {
-			continue
+			return
 		}
 		d, ok := parseJSONMap(s)
 		if !ok {
-			continue
+			return
 		}
 		rec, ok := usageFromCompatEvent(d)
 		if !ok {
-			continue
+			return
 		}
 		addUsageRecord(&acc, &rec)
-	}
+	})
 	return finalizeUsage(&acc, "")
 }

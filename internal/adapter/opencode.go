@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 os/exec、internal/store 与同包 adapter.go 执行底座
-// [OUTPUT]: 提供 runOpencode 适配器与 opencodeSessionExists 校验器，执行会话存在性预检与 JSON 事件提取
+// [INPUT]: 依赖 os/exec、internal/store 与同包 adapter.go 执行底座及流式逐行迭代辅助
+// [OUTPUT]: 提供 runOpencode 适配器与 opencodeSessionExists 校验器，执行会话存在性预检与 JSON 事件流式提取
 // [POS]: internal/adapter 的 OpenCode CLI 专用适配实现，由 Dispatch 按 agent=opencode 路由调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -7,7 +7,6 @@ package adapter
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -69,7 +68,6 @@ func runOpencode(opts RunOpts, env []string, model string) (RunResult, error) {
 }
 
 func parseOpencodeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
-	raw, _ := os.ReadFile(opts.RawLog)
 	sid := ""
 	texts := map[string][]string{}
 	last := ""
@@ -77,13 +75,13 @@ func parseOpencodeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 	var errs []string
 	errFlag := false
 
-	for _, line := range strings.Split(string(raw), "\n") {
+	forEachLogLine(opts.RawLog, func(line string) {
 		d, ok := parseJSONMap(line)
 		if !ok {
 			if strings.TrimSpace(line) != "" {
 				errs = append(errs, strings.TrimRight(line, "\r\n"))
 			}
-			continue
+			return
 		}
 		if s := fieldStr(d, "sessionID"); s != "" {
 			sid = s
@@ -101,7 +99,7 @@ func parseOpencodeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 				texts[last] = append(texts[last], txt)
 			}
 		}
-	}
+	})
 
 	if hasLast {
 		writeText(opts.RawLog+".answer", strings.Join(texts[last], "\n"))
@@ -114,5 +112,5 @@ func parseOpencodeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 		sb.WriteByte('\n')
 	}
 	writeText(opts.RawLog+".err", sb.String())
-	return sid, errFlag, scanCompatUsage(raw)
+	return sid, errFlag, scanCompatUsage(opts.RawLog)
 }

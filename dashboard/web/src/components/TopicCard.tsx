@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 @dnd-kit/sortable、lucide-react、../lib/format、../lib/hierarchy 与 ./ui/primitives
-// [OUTPUT]: 导出 memo 化的 TopicCard 话题卡片（展示 AI 标题摘要、主从聚合计数、内联实时尾事件、子分支折叠列表与快捷操作）
+// [OUTPUT]: 导出 memo 化的 TopicCard 话题卡片（展示 AI 标题摘要、主从聚合计数、needs_you 徽标、内联实时尾事件、子分支折叠列表与快捷操作）
 // [POS]: dashboard/web/src/components 的高频看板卡片单元，通过浅比较精细备忘避免无关话题更新触发重绘
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -212,6 +212,12 @@ export const TopicCard = memo(function TopicCard({
   const eventText = latestEvent
     ? latestEvent.title || latestEvent.detail || latestEvent.kind
     : null;
+  const needsYou = Boolean(
+    (topic.peerState === "needs_you" && topic.status !== "merged") ||
+      family?.descendants.some(
+        (child) => child.peerState === "needs_you" && child.status !== "merged",
+      ),
+  );
 
   const allChildren = family?.descendants || [];
   const visibleChildren =
@@ -282,6 +288,11 @@ export const TopicCard = memo(function TopicCard({
                 ? topicStatusLabel(topic)
                 : statusLabel(effectiveStatus)}
           </Badge>
+          {needsYou ? (
+            <Badge tone="amber" mono data-peer-state="needs_you">
+              需要你
+            </Badge>
+          ) : null}
           {effectiveStatus === "running" &&
           topic.running?.outputMode === "buffered" &&
           !hasFamilyChildren ? (

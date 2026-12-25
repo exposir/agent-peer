@@ -1,6 +1,6 @@
 // [INPUT]: 依赖 electron 主进程 API、../src/peer-store.mjs、../src/server.mjs 及同目录 path-env/status-summary/window-state/smoke-check
-// [OUTPUT]: 启动嵌入式本地 HTTP 服务、BrowserWindow、macOS 状态栏托盘菜单、单实例锁与窗口几何持久化生命周期
-// [POS]: dashboard/electron 的桌面应用主入口（package.json main），统筹进程预热、托盘联动与优雅退出
+// [OUTPUT]: 启动嵌入式本地 HTTP 服务、BrowserWindow（含渲染进程崩溃退避自愈）、macOS 托盘与 needs_you/deadlock 徽标通知、单实例锁与窗口几何持久化生命周期
+// [POS]: dashboard/electron 的桌面应用主入口（package.json main），统筹进程预热、托盘联动、原生通知与优雅退出
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import path from "node:path";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   BrowserWindow,
   Menu,
+  Notification,
   Tray,
   app,
   nativeImage,
@@ -22,6 +23,7 @@ import { installGuiPath } from "./path-env.mjs";
 import { executeSmokeCheck } from "./smoke-check.mjs";
 import {
   buildPeerMenuTemplate,
+  diffNewTopicAlerts,
   summarizePeerOverview,
 } from "./status-summary.mjs";
 import {
@@ -45,6 +47,9 @@ const POLL_INTERVAL_MS = parsedMilliseconds(
   process.env.PEER_DASHBOARD_REFRESH_MS,
   2500,
 );
+const RENDERER_RECOVERY_BASE_MS = 1000;
+const RENDERER_RECOVERY_MAX_MS = 30_000;
+const RENDERER_STABLE_RESET_MS = 30_000;
 const SMOKE_EXIT_MS = parsedMilliseconds(
   process.env.PEER_DASHBOARD_SMOKE_EXIT_MS,
   null,
@@ -77,6 +82,10 @@ let quitting = false;
 let quitInProgress = false;
 let lastSummary = null;
 let lastTraySignature = null;
+let knownAlertKeys = null;
+let rendererRecoveryAttempt = 0;
+let rendererRecoveryTimer = null;
+let rendererStableTimer = null;
 
 function parsedMilliseconds(value, fallback) {
   if (value === undefined || value === null || value === "") return fallback;
@@ -229,6 +238,70 @@ async function persistWindowState() {
   }
 }
 
+function notifyTopicAlerts(alerts) {
+  const list = Array.isArray(alerts) ? alerts : [];
+  const nextKeys = new Set(list.map((alert) => alert.key));
+  if (knownAlertKeys === null) {
+    knownAlertKeys = nextKeys;
+    return;
+  }
+  const freshAlerts = diffNewTopicAlerts(knownAlertKeys, list);
+  knownAlertKeys = nextKeys;
+  if (IS_SMOKE || freshAlerts.length === 0) return;
+  if (typeof Notification !== "function") return;
+  if (typeof Notification.isSupported === "function" && !Notification.isSupported()) {
+    return;
+  }
+  for (const alert of freshAlerts) {
+    try {
+      new Notification({ title: alert.title, body: alert.body }).show();
+    } catch (error) {
+      console.error(
+        `[peer-dashboard] failed to show notification: ${error.message}`,
+      );
+    }
+  }
+}
+
+function clearRendererRecoveryTimers() {
+  clearTimeout(rendererRecoveryTimer);
+  rendererRecoveryTimer = null;
+  clearTimeout(rendererStableTimer);
+  rendererStableTimer = null;
+}
+
+function scheduleRendererRecovery(window, details) {
+  if (!window || window.isDestroyed()) return;
+  if (IS_SMOKE) {
+    void requestQuit(1);
+    return;
+  }
+  const delayMs = Math.min(
+    RENDERER_RECOVERY_BASE_MS * 2 ** rendererRecoveryAttempt,
+    RENDERER_RECOVERY_MAX_MS,
+  );
+  rendererRecoveryAttempt += 1;
+  clearTimeout(rendererRecoveryTimer);
+  rendererRecoveryTimer = setTimeout(() => {
+    rendererRecoveryTimer = null;
+    if (window.isDestroyed()) return;
+    console.error(
+      `[peer-dashboard] reloading renderer after crash (reason=${details?.reason || "unknown"}, attempt=${rendererRecoveryAttempt})`,
+    );
+    window.webContents.reload();
+  }, delayMs);
+  rendererRecoveryTimer.unref?.();
+}
+
+function scheduleRendererStableReset() {
+  clearTimeout(rendererStableTimer);
+  rendererStableTimer = setTimeout(() => {
+    rendererStableTimer = null;
+    rendererRecoveryAttempt = 0;
+  }, RENDERER_STABLE_RESET_MS);
+  rendererStableTimer.unref?.();
+}
+
 function createWindow(initialState) {
   const state = normalizeWindowState(initialState);
   const visible = hasVisiblePlacement(state);
@@ -289,7 +362,14 @@ function createWindow(initialState) {
     });
   }
   window.webContents.on("did-finish-load", () => {
+    scheduleRendererStableReset();
     void runSmokeCheck();
+  });
+  window.webContents.on("render-process-gone", (_event, details) => {
+    console.error(
+      `[peer-dashboard] renderer process gone: reason=${details?.reason || "unknown"} exitCode=${details?.exitCode ?? "unknown"}`,
+    );
+    scheduleRendererRecovery(window, details);
   });
   window.webContents.on("console-message", (details) => {
     if (!IS_SMOKE) return;
@@ -375,6 +455,7 @@ async function refreshStatus({ notifyWindow = false } = {}) {
     const overview = await peerStore.getOverview();
     const summary = summarizePeerOverview(overview);
     updateTray(summary);
+    notifyTopicAlerts(summary.topicAlerts);
     if (notifyWindow && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(REFRESH_OVERVIEW_CHANNEL);
     }
@@ -471,6 +552,7 @@ async function requestQuit(exitCode = 0) {
   smokeTimer = null;
   clearTimeout(windowStateTimer);
   windowStateTimer = null;
+  clearRendererRecoveryTimers();
   await persistWindowState();
   tray?.destroy();
   tray = null;

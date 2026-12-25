@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -82,6 +83,7 @@ async function startServer(t, options = {}) {
   return {
     ...paths,
     server,
+    store,
     baseUrl: `http://127.0.0.1:${address.port}`,
   };
 }
@@ -133,9 +135,12 @@ async function pathExists(filePath) {
   }
 }
 
-async function openSse(url) {
+async function openSse(url, options = {}) {
   const controller = new AbortController();
-  const response = await fetch(url, { signal: controller.signal });
+  const response = await fetch(url, {
+    signal: controller.signal,
+    headers: options.headers,
+  });
   assert.equal(response.status, 200);
   assert.match(
     response.headers.get("content-type") || "",
@@ -980,7 +985,10 @@ test("POST /api/summaries/ensure filters invalid names, queues AI summaries, and
   // POST filters traversal names and queues valid topic
   const postResp = await fetch(`${baseUrl}/api/summaries/ensure`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Requested-With": "peer-dashboard",
+    },
     body: JSON.stringify({ topics: ["../etc/passwd", "sum-topic"] }),
   });
   assert.equal(postResp.status, 200);
@@ -997,3 +1005,157 @@ test("POST /api/summaries/ensure filters invalid names, queues AI summaries, and
   assert.equal(topic?.summarySource, "ai");
   assert.equal(topic?.summaryStale, false);
 });
+
+function rawHttpRequest(port, { method = "GET", path: requestPath = "/api/overview", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port, method, path: requestPath, headers },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+test("API enforces loopback Host and Origin guards and blocks CSRF on every POST route", async (t) => {
+  const context = await startServer(t);
+  await createSimpleTopic(context.peerHome);
+  const { port } = context.server.address();
+
+  const badHost = await rawHttpRequest(port, {
+    headers: { Host: "evil.example" },
+  });
+  assert.equal(badHost.status, 403);
+  assert.equal(JSON.parse(badHost.body).code, "ORIGIN_REJECTED");
+
+  const rebindingHost = await rawHttpRequest(port, {
+    headers: { Host: `127.0.0.1.evil.example:${port}` },
+  });
+  assert.equal(rebindingHost.status, 403);
+  assert.equal(JSON.parse(rebindingHost.body).code, "ORIGIN_REJECTED");
+
+  const localhostHost = await rawHttpRequest(port, {
+    headers: { Host: `localhost:${port}` },
+  });
+  assert.equal(localhostHost.status, 200);
+
+  const ipv6Host = await rawHttpRequest(port, {
+    headers: { Host: `[::1]:${port}` },
+  });
+  assert.equal(ipv6Host.status, 200);
+
+  const badOrigin = await rawHttpRequest(port, {
+    headers: {
+      Host: `127.0.0.1:${port}`,
+      Origin: "http://evil.example",
+    },
+  });
+  assert.equal(badOrigin.status, 403);
+  assert.equal(JSON.parse(badOrigin.body).code, "ORIGIN_REJECTED");
+
+  for (const origin of [
+    `http://127.0.0.1:${port}`,
+    `http://localhost:${port}`,
+    "null",
+    "file://",
+  ]) {
+    const allowed = await rawHttpRequest(port, {
+      headers: { Host: `127.0.0.1:${port}`, Origin: origin },
+    });
+    assert.equal(allowed.status, 200, `origin ${origin} should pass`);
+  }
+
+  // Every POST /api/* route now requires X-Requested-With: peer-dashboard
+  const summariesMissing = await rawHttpRequest(port, {
+    method: "POST",
+    path: "/api/summaries/ensure",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topics: ["topic-a"] }),
+  });
+  assert.equal(summariesMissing.status, 403);
+  assert.equal(JSON.parse(summariesMissing.body).code, "CSRF_REJECTED");
+
+  const summariesWithHeader = await rawHttpRequest(port, {
+    method: "POST",
+    path: "/api/summaries/ensure",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Requested-With": "peer-dashboard",
+    },
+    body: JSON.stringify({ topics: ["topic-a"] }),
+  });
+  assert.equal(summariesWithHeader.status, 200);
+});
+
+test("overview SSE resumes incrementally only when Last-Event-ID bootId matches", async (t) => {
+  const context = await startServer(t, {
+    overviewIntervalMs: 500,
+    heartbeatMs: 5000,
+  });
+  await createSimpleTopic(context.peerHome);
+  const first = await context.store.getOverviewSnapshot();
+  assert.equal(first.revision, 1);
+  assert.equal(first.payload.bootId, context.store.bootId);
+
+  await createSimpleTopic(context.peerHome, "resume-topic-two");
+  context.store.invalidate();
+  const latest = await context.store.getOverviewSnapshot();
+  assert.equal(latest.revision, 2);
+
+  const overviewJson = await (
+    await fetch(`${context.baseUrl}/api/overview`)
+  ).json();
+  assert.equal(overviewJson.bootId, context.store.bootId);
+  const csp = (
+    await fetch(`${context.baseUrl}/api/overview`)
+  ).headers.get("content-security-policy");
+  assert.equal(
+    csp,
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'",
+  );
+
+  // Matching bootId + cached patch range -> only incremental patch frames replayed
+  const resumed = await openSse(`${context.baseUrl}/api/events?mode=patch`, {
+    headers: { "Last-Event-ID": `${context.store.bootId}:1` },
+  });
+  const replay = await resumed.nextEvent();
+  resumed.close();
+  assert.equal(replay.event, "patch");
+  assert.equal(replay.id, `${context.store.bootId}:2`);
+  assert.equal(replay.data.baseRevision, 1);
+  assert.equal(replay.data.revision, 2);
+  assert.equal(replay.data.bootId, context.store.bootId);
+  assert.equal(replay.data.upserts[0].name, "resume-topic-two");
+
+  // Query lastEventId/bootId behaves the same as Last-Event-ID header
+  const queryResumed = await openSse(
+    `${context.baseUrl}/api/events?mode=patch&lastEventId=${encodeURIComponent(`${context.store.bootId}:1`)}&bootId=${encodeURIComponent(context.store.bootId)}`,
+  );
+  const queryReplay = await queryResumed.nextEvent();
+  queryResumed.close();
+  assert.equal(queryReplay.event, "patch");
+  assert.equal(queryReplay.data.revision, 2);
+
+  // Boot mismatch -> fresh full overview carrying the new bootId
+  const rebooted = await openSse(`${context.baseUrl}/api/events?mode=patch`, {
+    headers: { "Last-Event-ID": "stale-boot-id:1" },
+  });
+  const full = await rebooted.nextEvent();
+  rebooted.close();
+  assert.equal(full.event, "overview");
+  assert.equal(full.data.bootId, context.store.bootId);
+  assert.equal(full.data.revision, 2);
+  assert.equal(full.data.topics.length, 2);
+});
+

@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/gitwt、internal/store 与同包 multi_common.go、branch_common.go 的并发和分支底座
-// [OUTPUT]: 提供 mvParseSpawnInput 多分段输入解析器、跨 Agent 模型名映射器与 cmdSpawn 并行扇出命令
+// [OUTPUT]: 提供 mvParseSpawnInput 多分段输入解析器、跨 Agent 模型名映射器与 cmdSpawn 并行扇出命令（worker Wait=true 排队避免同 scope 误报 rc=3）
 // [POS]: internal/cmd 的多分支并行探路调度器，支持同题异构 Agent 并发派发、隔离 worktree 与汇总收敛
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -552,6 +552,7 @@ func (a *App) cmdSpawn(args []string) int {
 				Agent:      taskAgents[i],
 				Scope:      scope,
 				CWD:        cwd,
+				Wait:       true,
 				Model:      taskModels[i],
 				Readonly:   true,
 				Offline:    workerOffline,

@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 ./peer-store.mjs 的 PeerStoreError 及 validRawFileName
-// [OUTPUT]: 导出 HTTP 安全响应头构造器、sendJson/sendJsonBuffer/sendText、概览与日志 SSE 推流器及静态资源服务
+// [OUTPUT]: 导出 HTTP 安全响应头构造器（含严格 CSP）、sendJson/sendJsonBuffer/sendText、支持 bootId Last-Event-ID 续传与 ops-error 广播的 SSE 推流器及静态资源服务
 // [POS]: dashboard/src 的流式传输与静态资产托管层，支持 /api/events?mode=patch 增量帧推送与路径穿越防护
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -9,6 +9,8 @@ import path from "node:path";
 import { PeerStoreError, validRawFileName } from "./peer-store.mjs";
 
 const TOPIC_STREAM_LIMIT = 400;
+const CONTENT_SECURITY_POLICY =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'";
 
 const MIME_TYPES = new Map([
   [".html", "text/html; charset=utf-8"],
@@ -31,7 +33,7 @@ const MIME_TYPES = new Map([
 export function applySecurityHeaders(res) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+  res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Cache-Control", "no-store");
 }
@@ -139,12 +141,35 @@ function safeTimer(callback, milliseconds, sse) {
   return timer;
 }
 
+function parseResumeRequest(req, requestUrl) {
+  const headerId = req.headers?.["last-event-id"];
+  const queryId = requestUrl?.searchParams?.get("lastEventId");
+  const rawId = String(headerId || queryId || "").trim();
+  const queryBootId = String(
+    requestUrl?.searchParams?.get("bootId") || "",
+  ).trim();
+  if (!rawId) return null;
+  let bootId = queryBootId || null;
+  let revisionText = rawId;
+  const separator = rawId.lastIndexOf(":");
+  if (separator > 0) {
+    if (!bootId) bootId = rawId.slice(0, separator);
+    revisionText = rawId.slice(separator + 1);
+  }
+  if (!/^\d+$/.test(revisionText)) return null;
+  const revision = Number(revisionText);
+  if (!Number.isInteger(revision) || revision <= 0) return null;
+  return { bootId, revision };
+}
+
 export async function serveOverviewStream(req, res, store, options, requestUrl) {
   const sse = beginSse(req, res);
   const patchMode = requestUrl?.searchParams?.get("mode") === "patch";
+  const resume = parseResumeRequest(req, requestUrl);
   let busy = false;
   let pending = false;
   let lastRevision = -1;
+  let resumeAttempted = false;
 
   const emit = async (force = false) => {
     if (sse.isClosed()) return;
@@ -155,6 +180,27 @@ export async function serveOverviewStream(req, res, store, options, requestUrl) 
     busy = true;
     try {
       const snapshot = await store.getOverviewSnapshot();
+      if (!resumeAttempted) {
+        resumeAttempted = true;
+        if (
+          resume &&
+          resume.bootId &&
+          resume.bootId === snapshot.bootId &&
+          typeof store.getPatchFramesSince === "function"
+        ) {
+          const catchUpFrames = store.getPatchFramesSince(
+            resume.revision,
+            snapshot.revision,
+          );
+          if (catchUpFrames && catchUpFrames.length > 0) {
+            for (const frame of catchUpFrames) {
+              sse.sendFrame(frame);
+            }
+            lastRevision = snapshot.revision;
+            return;
+          }
+        }
+      }
       if (force || snapshot.revision !== lastRevision) {
         const prevRev = lastRevision;
         lastRevision = snapshot.revision;
@@ -190,10 +236,17 @@ export async function serveOverviewStream(req, res, store, options, requestUrl) 
     typeof store.onChange === "function"
       ? store.onChange(() => void emit(false))
       : () => {};
+  const unsubscribeOpsError =
+    typeof options.subscribeOpsError === "function"
+      ? options.subscribeOpsError((payload) => {
+          sse.send("ops-error", payload);
+        })
+      : () => {};
   const overviewTimer = safeTimer(() => void emit(false), options.overviewIntervalMs, sse);
   const pingTimer = safeTimer(() => sse.ping(), options.heartbeatMs, sse);
   res.on("close", () => {
     unsubscribe();
+    unsubscribeOpsError();
     clearInterval(overviewTimer);
     clearInterval(pingTimer);
   });

@@ -1,6 +1,6 @@
-// [INPUT]: 依赖标准库 os、regexp 与 strings
+// [INPUT]: 依赖标准库 os、regexp、strings 与同包 tail.go 的 ReadTail/DropPartialFirstLine
 // [OUTPUT]: 提供 StripANSI、DetectQuotaError 与 WatchLogQuotaStall 实时日志配额限流与静默卡死探测器
-// [POS]: internal/proc 的配额限流识别层，辅助 adapter 在第三方 CLI 触发 429/额度耗尽时及时熔断降级
+// [POS]: internal/proc 的配额限流识别层，以 64KB 有界尾读扫描日志，辅助 adapter 在 429/额度耗尽时熔断降级
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package proc
@@ -55,9 +55,16 @@ func splitLinesPreserveEnd(data []byte) []string {
 // tail -n 30 diag_file | grep -vE TOOL_EVENT_RE | grep -vxFf <prompt non-blank lines> | grep -m1 -iE QUOTA_RE
 func QuotaLine(rawLog, prompt string) string {
 	diag := DiagFile(rawLog)
-	b, err := os.ReadFile(diag)
+	st, err := os.Stat(diag)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	b, err := ReadTail(diag, TailReadBytes)
 	if err != nil {
 		return ""
+	}
+	if st.Size() > TailReadBytes {
+		b = DropPartialFirstLine(b)
 	}
 	lines := splitLinesPreserveEnd(b)
 	if len(lines) > quotaScanRows {

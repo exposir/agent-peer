@@ -1,5 +1,5 @@
-// [INPUT]: 依赖同包 openBoard、withTx、queryTasks、getTask、insertPost、mirrorTasksJSON 与 pyMarshal
-// [OUTPUT]: 提供 ParseSplitInput、TaskSplit、TaskList、TaskShow 及其文本/JSON 格式化输出器
+// [INPUT]: 依赖同包 openBoard、withTx、queryTasks、getTask、insertPost、mirrorTasksJSON、nextUpdatedAt 与 pyMarshal
+// [OUTPUT]: 提供 ParseSplitInput、TaskSplit（写入单调 RFC3339Nano updated_at）、TaskList、TaskShow 及其文本/JSON 格式化输出器
 // [POS]: internal/board 的任务拆解与只读视图投影层，支撑 peer task split/list/show
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -98,7 +98,8 @@ func TaskSplit(rootDir string, parentID int, items []SplitItem, author, topic st
 		return nil, err
 	}
 	defer h.Close()
-	ts := nowISO()
+	createdAt := nowISO()
+	updatedAt := nextUpdatedAt()
 	type splitRes struct {
 		parent  Task
 		created []int
@@ -112,12 +113,12 @@ func TaskSplit(rootDir string, parentID int, items []SplitItem, author, topic st
 		if err != nil {
 			return splitRes{}, err
 		}
-		if _, err := c.ExecContext(ctx, "UPDATE tasks SET status='split', updated_at=? WHERE id=?", ts, parentID); err != nil {
+		if _, err := c.ExecContext(ctx, "UPDATE tasks SET status='split', updated_at=? WHERE id=?", updatedAt, parentID); err != nil {
 			return splitRes{}, err
 		}
 		created := make([]int, 0, len(items))
 		for _, it := range items {
-			res, err := c.ExecContext(ctx, "INSERT INTO tasks(parent_id, title, body, status, owner, result, verify_cmd, created_at, updated_at) VALUES(?,?,?,'open','','','',?,?)", parentID, it.Title, it.Body, ts, ts)
+			res, err := c.ExecContext(ctx, "INSERT INTO tasks(parent_id, title, body, status, owner, result, verify_cmd, created_at, updated_at) VALUES(?,?,?,'open','','','',?,?)", parentID, it.Title, it.Body, createdAt, updatedAt)
 			if err != nil {
 				return splitRes{}, err
 			}

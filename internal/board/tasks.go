@@ -1,22 +1,20 @@
-// [INPUT]: 依赖同包 openBoard、withTx、insertPost、mirrorTasksJSON 及 internal/proc 的 VerifyEnv
-// [OUTPUT]: 提供 TaskAdd、TaskAddDeps、TaskClaim、TaskUpdate 与 DAG 依赖就绪拓扑判定器
-// [POS]: internal/board 的任务池状态机与验证门禁执行层，守护原子认领、DAG 依赖解锁与 TOCTOU 防护
+// [INPUT]: 依赖同包 openBoard、withTx、insertPost、mirrorTasksJSON、nextUpdatedAt 及 internal/proc 的 VerifyEnv/RunShell
+// [OUTPUT]: 提供 TaskAdd、TaskAddDeps、TaskClaim、TaskUpdate（进程组隔离验证门禁）与递归 split DAG 依赖就绪判定器
+// [POS]: internal/board 的任务池状态机与验证门禁执行层，守护原子认领、split 子树依赖解锁与纳秒级 TOCTOU 防护
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package board
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"github.com/exposir/agent-peer/internal/proc"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const taskCols = "id, parent_id, depends_on, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at"
@@ -77,9 +75,92 @@ func formatDepRefs(ids []int) string {
 	return strings.Join(parts, ",")
 }
 
-func taskDepsReady(ctx context.Context, q interface {
+type taskQuerier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, deps []int) (ready bool, pending []int, refuted []int, err error) {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+type depState int
+
+const (
+	depPending depState = iota
+	depProved
+	depRefuted
+)
+
+// depVerdict resolves one dependency task recursively. A split task is ready
+// only when it has children and every child is proved; any refuted descendant
+// classifies it refuted; otherwise it stays pending.
+func depVerdict(ctx context.Context, q taskQuerier, id int, seen map[int]bool) (depState, error) {
+	if seen[id] {
+		return depPending, nil
+	}
+	seen[id] = true
+	var st string
+	err := q.QueryRowContext(ctx, "SELECT status FROM tasks WHERE id=?", id).Scan(&st)
+	if err == sql.ErrNoRows {
+		return depPending, nil
+	}
+	if err != nil {
+		return depPending, err
+	}
+	switch st {
+	case "proved":
+		return depProved, nil
+	case "refuted":
+		return depRefuted, nil
+	case "split":
+		return splitChildrenVerdict(ctx, q, id, seen)
+	default:
+		return depPending, nil
+	}
+}
+
+func splitChildrenVerdict(ctx context.Context, q taskQuerier, parentID int, seen map[int]bool) (depState, error) {
+	rows, err := q.QueryContext(ctx, "SELECT id FROM tasks WHERE parent_id=? ORDER BY id ASC", parentID)
+	if err != nil {
+		return depPending, err
+	}
+	var children []int
+	for rows.Next() {
+		var cid int
+		if err := rows.Scan(&cid); err != nil {
+			rows.Close()
+			return depPending, err
+		}
+		children = append(children, cid)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return depPending, err
+	}
+	rows.Close()
+	if len(children) == 0 {
+		return depPending, nil
+	}
+	anyPending, anyRefuted := false, false
+	for _, cid := range children {
+		v, err := depVerdict(ctx, q, cid, seen)
+		if err != nil {
+			return depPending, err
+		}
+		switch v {
+		case depRefuted:
+			anyRefuted = true
+		case depPending:
+			anyPending = true
+		}
+	}
+	if anyRefuted {
+		return depRefuted, nil
+	}
+	if anyPending {
+		return depPending, nil
+	}
+	return depProved, nil
+}
+
+func taskDepsReady(ctx context.Context, q taskQuerier, deps []int) (ready bool, pending []int, refuted []int, err error) {
 	if len(deps) == 0 {
 		return true, nil, nil, nil
 	}
@@ -93,27 +174,41 @@ func taskDepsReady(ctx context.Context, q interface {
 	if err != nil {
 		return false, nil, nil, err
 	}
-	defer rows.Close()
 	statusByID := make(map[int]string, len(deps))
 	for rows.Next() {
 		var id int
 		var st string
 		if err := rows.Scan(&id, &st); err != nil {
+			rows.Close()
 			return false, nil, nil, err
 		}
 		statusByID[id] = st
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return false, nil, nil, err
 	}
+	rows.Close()
 	for _, id := range deps {
-		st := statusByID[id]
-		if st == "proved" {
+		switch st := statusByID[id]; st {
+		case "proved":
 			continue
-		}
-		if st == "refuted" {
+		case "refuted":
 			refuted = append(refuted, id)
-		} else {
+		case "split":
+			verdict, derr := splitChildrenVerdict(ctx, q, id, map[int]bool{id: true})
+			if derr != nil {
+				return false, nil, nil, derr
+			}
+			switch verdict {
+			case depProved:
+				continue
+			case depRefuted:
+				refuted = append(refuted, id)
+			default:
+				pending = append(pending, id)
+			}
+		default:
 			pending = append(pending, id)
 		}
 	}
@@ -182,7 +277,8 @@ func TaskAddDeps(rootDir, title, body string, parentID *int, dependsOn []int, ve
 	defer h.Close()
 	depNorm := parseDependsOn(formatDependsOn(dependsOn))
 	depCSV := formatDependsOn(depNorm)
-	ts := nowISO()
+	createdAt := nowISO()
+	updatedAt := nextUpdatedAt()
 	tid, err := withTx(h, func(c *sql.Conn) (int, error) {
 		ctx := context.Background()
 		if parentID != nil {
@@ -205,7 +301,7 @@ func TaskAddDeps(rootDir, title, body string, parentID *int, dependsOn []int, ve
 				return 0, err
 			}
 		}
-		res, err := c.ExecContext(ctx, "INSERT INTO tasks(parent_id, depends_on, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at) VALUES(?,?,?,?,'open','','',?,?,?,?)", nullInt(parentID), depCSV, title, body, verifyCmd, verifyCWD, ts, ts)
+		res, err := c.ExecContext(ctx, "INSERT INTO tasks(parent_id, depends_on, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at) VALUES(?,?,?,?,'open','','',?,?,?,?)", nullInt(parentID), depCSV, title, body, verifyCmd, verifyCWD, createdAt, updatedAt)
 		if err != nil {
 			return 0, err
 		}
@@ -255,7 +351,7 @@ func TaskClaim(rootDir, owner, topic string, taskID *int) (Task, error) {
 		return Task{}, err
 	}
 	defer h.Close()
-	ts := nowISO()
+	ts := nextUpdatedAt()
 	type claimRes struct {
 		task     Task
 		found    bool
@@ -426,40 +522,23 @@ func TaskUpdate(rootDir string, taskID int, status, owner, result, topic, fallba
 		if authorForVerify == "" {
 			authorForVerify = "verify"
 		}
-		vctx, cancel := context.WithTimeout(context.Background(), verifyTimeout)
-		cmd := exec.CommandContext(vctx, "bash", "-lc", vcmd)
-		cmd.Dir = vcwd
-		cmd.Env = proc.VerifyEnv()
-		var outb, errb bytes.Buffer
-		cmd.Stdout = &outb
-		cmd.Stderr = &errb
-		runErr := cmd.Run()
-		timedOut := vctx.Err() == context.DeadlineExceeded
-		cancel()
-		if timedOut {
-			vmsg := fmt.Sprintf("任务 T#%d 验证命令超时（>300s）：%s", taskID, vcmd)
+		vres, runErr := proc.RunShell(context.Background(), vcwd, vcmd, true, verifyTimeout)
+		if runErr != nil {
+			return Task{}, runErr
+		}
+		if vres.TimedOut {
+			secs := int(verifyTimeout / time.Second)
+			if secs <= 0 {
+				secs = 1
+			}
+			vmsg := fmt.Sprintf("任务 T#%d 验证命令超时（>%ds）：%s", taskID, secs, vcmd)
 			if _, err := insertPost(h, authorForVerify, topic, "verify", "FAIL "+vmsg, nil, &taskID); err != nil {
 				return Task{}, err
 			}
 			return Task{}, verifyf("%s", vmsg)
 		}
-		if runErr != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(runErr, &exitErr) {
-				return Task{}, runErr
-			}
-		}
-		rc := 0
-		if runErr != nil {
-			var exitErr *exec.ExitError
-			errors.As(runErr, &exitErr)
-			rc = exitErr.ExitCode()
-		}
-		vout := outb.String()
-		if errb.Len() > 0 {
-			vout += "\n" + errb.String()
-		}
-		vout = strings.TrimSpace(vout)
+		rc := vres.ExitCode
+		vout := strings.TrimSpace(vres.Output)
 		if rc != 0 {
 			tail := "(no output)"
 			if vout != "" {
@@ -478,7 +557,7 @@ func TaskUpdate(rootDir string, taskID int, status, owner, result, topic, fallba
 		}
 	}
 
-	ts := nowISO()
+	ts := nextUpdatedAt()
 	type updRes struct {
 		state   string
 		updated Task

@@ -1,8 +1,9 @@
-// [INPUT]: 依赖 ./store-parsers.mjs、./proc-inspector.mjs 及 topic-collector/raw-tail/overview-snapshot/orchestration-* 方法簇
-// [OUTPUT]: 导出 PeerStore 核心状态引擎及全部公共解析器、进程探针与常量重导出契约
+// [INPUT]: 依赖 node:crypto、./store-parsers.mjs、./proc-inspector.mjs 及 topic-collector/raw-tail/overview-snapshot/orchestration-* 方法簇
+// [OUTPUT]: 导出 PeerStore 核心状态引擎（含实例级 bootId 重启纪元）及全部公共解析器、进程探针与常量重导出契约
 // [POS]: dashboard/src 的存储门面与 fs.watch 事件总线枢纽，聚合话题采集、增量快照、日志流与编排图能力
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
+import { randomUUID } from "node:crypto";
 import fsSync, { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -68,6 +69,7 @@ export class PeerStore {
         path.join(os.homedir(), ".peer"),
     );
     this.now = options.now || (() => new Date());
+    this.bootId = randomUUID();
     this.procInspector = normalizeProcInspector(options.procInspector);
     this.maxParallel =
       integerOrNull(options.maxParallel ?? process.env.PEER_MAX_PARALLEL) || 10;
