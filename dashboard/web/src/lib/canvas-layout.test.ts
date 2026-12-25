@@ -302,14 +302,14 @@ describe("@partition canvas-layout DAG engine", () => {
       },
     ];
 
-    // Active mode + orchestrated scope hides 1-peer cloudflare-page,
-    // keeps BOTH synthesized multi-peer host cluster (4 meego-all) AND ensemble cluster (2 workers)
+    // Active mode + orchestrated scope keeps executing solo cloudflare-page visible,
+    // alongside the synthesized multi-peer host cluster (4 meego-all) and ensemble cluster (2 workers)
     const activeOrch = buildCanvasGraph(topics, EMPTY_FILTERS, {
       mode: "active",
       boardScope: "orchestrated",
       scopes,
     });
-    expect(activeOrch.clusters).toHaveLength(2);
+    expect(activeOrch.clusters).toHaveLength(3);
     const hostCluster = activeOrch.clusters.find((c) =>
       c.id.includes("agy-10de8786"),
     )!;
@@ -319,7 +319,10 @@ describe("@partition canvas-layout DAG engine", () => {
       c.id.includes("ensemble:run_9ccf15a3"),
     )!;
     expect(ensCluster.root.displayTitle).toBe("Ensemble · run_9ccf15a3");
-    expect(activeOrch.counts.runningNodes).toBe(6);
+    expect(
+      activeOrch.clusters.some((c) => c.id.includes("agy-other")),
+    ).toBe(true);
+    expect(activeOrch.counts.runningNodes).toBe(7);
     expect(
       activeOrch.nodes.some((n) => n.kind === "board"),
     ).toBe(false);
@@ -356,5 +359,57 @@ describe("@partition canvas-layout DAG engine", () => {
     );
     expect(agyWaves).toHaveLength(2);
     expect(agyWaves.map((w) => w.rollup.counts.total).sort()).toEqual([2, 4]);
+  });
+
+  it("keeps executing solo topics visible in active mode under orchestrated scope while separating pending merges from running work", () => {
+    const solo = makeTopic("claude-20261224-180000", "running", {
+      cwd: "/work/repo",
+      repoName: "repo",
+      displayTitle: "单节点巡检",
+    });
+    const scopes = [
+      {
+        scope: "agy-solo",
+        lastAgent: "claude",
+        current: { claude: solo.name },
+        topics: [solo.name],
+      },
+    ];
+    const active = buildCanvasGraph([solo], EMPTY_FILTERS, {
+      mode: "active",
+      boardScope: "orchestrated",
+      scopes,
+    });
+    expect(active.clusters).toHaveLength(1);
+    expect(active.clusters[0].isSyntheticHost).toBe(true);
+    expect(active.counts.runningClusters).toBe(1);
+    expect(active.counts.pendingClusters).toBe(0);
+    expect(active.counts.runningNodes).toBe(1);
+    expect(active.nodes.some((node) => node.topic?.name === solo.name)).toBe(
+      true,
+    );
+
+    // Orchestrated recent mode still keeps multi-peer scope only.
+    const recent = buildCanvasGraph([solo], EMPTY_FILTERS, {
+      mode: "recent",
+      boardScope: "orchestrated",
+      scopes,
+    });
+    expect(recent.clusters).toHaveLength(0);
+
+    const pendingRoot = makeTopic("pending-root", "idle", {
+      branches: ["pending-root.b1"],
+    });
+    const pendingChild = makeTopic("pending-root.b1", "unmerged", {
+      parent: "pending-root",
+    });
+    const pending = buildCanvasGraph([pendingRoot, pendingChild], EMPTY_FILTERS, {
+      mode: "active",
+    });
+    expect(pending.clusters).toHaveLength(1);
+    expect(pending.counts.activeClusters).toBe(1);
+    expect(pending.counts.runningClusters).toBe(0);
+    expect(pending.counts.pendingClusters).toBe(1);
+    expect(pending.counts.runningNodes).toBe(0);
   });
 });

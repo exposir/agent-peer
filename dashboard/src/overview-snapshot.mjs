@@ -1,6 +1,6 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 ./store-parsers.mjs 的聚合及磁盘辅助函数
-// [OUTPUT]: 导出 overviewSnapshotMethods（含 bootId 纪元、冷启动磁盘索引缓存、O_APPEND 文件戳、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
-// [POS]: dashboard/src 的全局概览快照与增量 SSE Patch 计算引擎，实现惰性 Buffer 序列化与 O(变化量) 推送
+// [OUTPUT]: 导出 overviewSnapshotMethods（含 bootId 纪元、冷启动磁盘索引缓存、话题文件指纹比对、worktree 物理探针失效重采、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
+// [POS]: dashboard/src 的全局概览快照与增量 SSE Patch 计算引擎，实现惰性 Buffer 序列化、O(变化量) 推送与存量话题指纹巡检
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import fs from "node:fs/promises";
@@ -14,15 +14,35 @@ import {
   validTopicName,
 } from "./store-parsers.mjs";
 
-const DISK_INDEX_VERSION = 3;
+const DISK_INDEX_VERSION = 5;
 const APPEND_WATCH_FILES = Object.freeze([
   "state.json",
+  "meta",
   "branches",
+  "merged",
+  "closed",
+  "parent",
+  "lock",
+  "lock/pid",
+  "lock/owner",
+  "lock/info",
+  "lock/phase",
+  "lock/round",
   "board.jsonl",
+  "tasks.json",
   "usage.jsonl",
   "board.db",
   "board.db-wal",
 ]);
+
+function fingerprintMatches(left, right) {
+  if (!left || !right) return false;
+  return (
+    Math.abs((left.dirMtimeMs || 0) - (right.dirMtimeMs || 0)) < 1 &&
+    Math.abs((left.rawMtimeMs || 0) - (right.rawMtimeMs || 0)) < 1 &&
+    left.filesStamp === right.filesStamp
+  );
+}
 
 export const overviewSnapshotMethods = {
   _diskIndexPath() {
@@ -82,6 +102,20 @@ export const overviewSnapshotMethods = {
     return stats
       .map((stat) => (stat ? `${stat.mtimeMs}:${stat.size}` : "0:0"))
       .join("|");
+  },
+
+  async _topicFingerprint(dir) {
+    const [dirStat, rawStat, filesStamp] = await Promise.all([
+      statOrNull(dir),
+      statOrNull(path.join(dir, "raw")),
+      this._topicAppendFilesStamp(dir),
+    ]);
+    if (!dirStat?.isDirectory()) return null;
+    return {
+      dirMtimeMs: dirStat.mtimeMs || 0,
+      rawMtimeMs: rawStat?.mtimeMs || 0,
+      filesStamp,
+    };
   },
 
   async _collectTopicWithDiskCache(topic, summariesSame) {
@@ -383,19 +417,27 @@ export const overviewSnapshotMethods = {
     return this._overviewSnapshot;
   },
 
-  async _computeOverviewSnapshot() {
+  async _computeOverviewSnapshot(options = {}) {
+    const force = Boolean(options?.force);
     const topicsRoot = path.join(this.peerHome, "topics");
     const wallNowMs = Date.now();
+    if (force) this.worktreeProber?.invalidate?.();
 
     // Fast path when watching & warm: O(1) zero-syscall hit!
     if (this._watching && this._overviewSnapshot) {
       const reconcileDue =
-        wallNowMs - this._lastReconcileMs >= this.reconcileIntervalMs;
+        force || wallNowMs - this._lastReconcileMs >= this.reconcileIntervalMs;
+      const reconcileWorktrees = reconcileDue || this._worktreeReconcileDirty;
+      if (reconcileWorktrees) {
+        this._worktreeReconcileDirty = false;
+        this.worktreeProber?.invalidate?.();
+      }
       const hasLiveState =
         this._activeTopics.size > 0 ||
         Boolean(this._cachedLocks && this._cachedLocks.length > 0);
       const activeRefreshDue =
-        hasLiveState && wallNowMs - this._lastActiveRefreshMs >= 1000;
+        force ||
+        (hasLiveState && wallNowMs - this._lastActiveRefreshMs >= 1000);
       if (
         !reconcileDue &&
         !activeRefreshDue &&
@@ -415,6 +457,7 @@ export const overviewSnapshotMethods = {
         }
       }
 
+      let scannedFingerprints = new Map();
       if (this._topicsDirDirty || reconcileDue) {
         this._topicsDirDirty = false;
         this._lastReconcileMs = wallNowMs;
@@ -427,12 +470,45 @@ export const overviewSnapshotMethods = {
         for (const cachedName of [...this._topicSummaries.keys()]) {
           if (!onDisk.has(cachedName)) {
             this._topicSummaries.delete(cachedName);
+            this._topicFingerprints.delete(cachedName);
             toRefresh.delete(cachedName);
           }
         }
-        for (const diskName of onDisk) {
-          if (!this._topicSummaries.has(diskName)) {
-            toRefresh.add(diskName);
+        const diskNames = [...onDisk];
+        const scanned = await Promise.all(
+          diskNames.map(async (name) => [
+            name,
+            await this._topicFingerprint(this.topicDir(name)),
+          ]),
+        );
+        scannedFingerprints = new Map(scanned);
+        for (const [name, fingerprint] of scanned) {
+          if (!fingerprint) {
+            this._topicSummaries.delete(name);
+            this._topicFingerprints.delete(name);
+            toRefresh.delete(name);
+            continue;
+          }
+          const cachedFingerprint = this._topicFingerprints.get(name);
+          if (
+            !this._topicSummaries.has(name) ||
+            !fingerprintMatches(cachedFingerprint, fingerprint)
+          ) {
+            toRefresh.add(name);
+          }
+        }
+      }
+
+      if (reconcileWorktrees) {
+        for (const [name, summary] of this._topicSummaries) {
+          if (
+            summary &&
+            (summary.status === "unmerged" ||
+              summary.worktreePath ||
+              summary.worktreeBranch ||
+              summary.worktreeState)
+          ) {
+            toRefresh.add(name);
           }
         }
       }
@@ -441,11 +517,22 @@ export const overviewSnapshotMethods = {
         await Promise.all(
           [...toRefresh].map(async (name) => {
             try {
+              // Capture the pre-collect fingerprint so a write racing the read
+              // triggers a second reconcile instead of bookmarking stale data.
+              const preFingerprint =
+                scannedFingerprints.get(name) ||
+                (await this._topicFingerprint(this.topicDir(name)));
               const record = await this._collectTopic(name);
               this._topicSummaries.set(name, record.summary);
+              if (preFingerprint) {
+                this._topicFingerprints.set(name, preFingerprint);
+              } else {
+                this._topicFingerprints.delete(name);
+              }
             } catch (error) {
               if (error?.code === "TOPIC_NOT_FOUND") {
                 this._topicSummaries.delete(name);
+                this._topicFingerprints.delete(name);
               } else {
                 throw error;
               }
@@ -516,10 +603,18 @@ export const overviewSnapshotMethods = {
     ]);
 
     this._topicSummaries.clear();
+    this._topicFingerprints.clear();
     const nextDiskEntries = this._watching ? {} : null;
     let anyColdMiss = false;
     for (const record of records) {
       this._topicSummaries.set(record.summary.name, record.summary);
+      if (this._watching) {
+        this._topicFingerprints.set(record.summary.name, {
+          dirMtimeMs: record.dirMtimeMs || 0,
+          rawMtimeMs: record.rawMtimeMs || 0,
+          filesStamp: record.filesStamp || "",
+        });
+      }
       if (nextDiskEntries) {
         if (!record.fromCache) anyColdMiss = true;
         const s = record.summary.status;
@@ -544,6 +639,7 @@ export const overviewSnapshotMethods = {
     this._cachedScopes = scopes;
     this._topicsDirDirty = false;
     this._metaDirty = false;
+    this._worktreeReconcileDirty = false;
     this._dirtyTopics.clear();
     this._lastReconcileMs = wallNowMs;
     this._lastActiveRefreshMs = wallNowMs;

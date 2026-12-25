@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ./hierarchy、./host-scope 的家族与宿主拓扑解析器以及 ./canvas-geometry 的几何常量、类型与排序比较器
-// [OUTPUT]: 导出 buildCanvasGraph 多簇 DAG 网格布局引擎并重导出全部画布几何类型与视口辅助函数
+// [OUTPUT]: 导出 buildCanvasGraph 多簇 DAG 网格布局引擎（输出运行簇与待合入簇计数、active 模式保留运行中单节点）并重导出全部画布几何类型与视口辅助函数
 // [POS]: dashboard/web/src/lib 的无限编排画布排版核心，负责将 1..N 主从家族与宿主会话投影为稳定世界坐标
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -40,6 +40,7 @@ import {
   computeFitViewport,
   edgeToneForTopic,
   isActiveFamilyStatus,
+  isExecutingFamilyStatus,
   stableCreatedMs,
   synthesizeHostFamily,
   timestampMs,
@@ -57,6 +58,7 @@ export {
   bezierEdgePath,
   computeFitViewport,
   isActiveFamilyStatus,
+  isExecutingFamilyStatus,
   type CanvasBounds,
   type CanvasCluster,
   type CanvasEdge,
@@ -359,10 +361,15 @@ export function buildCanvasGraph(
 
   const matchingRoots = matchedFamilies.filter((entry) => {
     if (scope !== "orchestrated") return true;
+    // Active mode keeps every executing solo topic visible even outside a
+    // multi-peer orchestration so a `peer.sh say` round never disappears.
+    const executing =
+      options.mode === "active" &&
+      isExecutingFamilyStatus(entry.rollup.effectiveStatus);
     if (entry.isSyntheticHost) {
-      return entry.rollup.counts.total >= 2;
+      return entry.rollup.counts.total >= 2 || executing;
     }
-    return hasPeerCollaboration(entry.root, entry.rollup);
+    return hasPeerCollaboration(entry.root, entry.rollup) || executing;
   });
 
   const activeItems = matchingRoots
@@ -523,6 +530,12 @@ export function buildCanvasGraph(
     bounds,
     counts: {
       activeClusters: activeItems.length,
+      runningClusters: activeItems.filter((entry) =>
+        isExecutingFamilyStatus(entry.rollup.effectiveStatus),
+      ).length,
+      pendingClusters: activeItems.filter(
+        (entry) => entry.rollup.effectiveStatus === "unmerged",
+      ).length,
       recentClusters: recentItems.length,
       totalNodes: nodes.length,
       runningNodes,

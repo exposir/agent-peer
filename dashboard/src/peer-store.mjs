@@ -1,6 +1,6 @@
-// [INPUT]: 依赖 node:crypto、./store-parsers.mjs、./proc-inspector.mjs 及 topic-collector/raw-tail/overview-snapshot/orchestration-* 方法簇
-// [OUTPUT]: 导出 PeerStore 核心状态引擎（含实例级 bootId 重启纪元）及全部公共解析器、进程探针与常量重导出契约
-// [POS]: dashboard/src 的存储门面与 fs.watch 事件总线枢纽，聚合话题采集、增量快照、日志流与编排图能力
+// [INPUT]: 依赖 node:crypto、./store-parsers.mjs、./proc-inspector.mjs、./worktree-prober.mjs 及 topic-collector/raw-tail/overview-snapshot/orchestration-* 方法簇
+// [OUTPUT]: 导出 PeerStore 核心状态引擎（含实例级 bootId 重启纪元、worktree 物理探针、强制核验与快照超时保护）及全部公共解析器、进程探针与常量重导出契约
+// [POS]: dashboard/src 的存储门面与 fs.watch 自愈事件总线枢纽，聚合话题采集、增量快照、日志流与编排图能力
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import { randomUUID } from "node:crypto";
@@ -43,6 +43,7 @@ import {
   validTopicName,
 } from "./store-parsers.mjs";
 import { topicCollectorMethods } from "./topic-collector.mjs";
+import { createWorktreeProber } from "./worktree-prober.mjs";
 
 export {
   DEADLOCK_GRACE_SEC,
@@ -71,17 +72,36 @@ export class PeerStore {
     this.now = options.now || (() => new Date());
     this.bootId = randomUUID();
     this.procInspector = normalizeProcInspector(options.procInspector);
+    this.worktreeProber =
+      options.worktreeProber ||
+      createWorktreeProber({
+        ttlMs: integerOrNull(options.worktreeProbeTtlMs) || 5_000,
+        nowMs: () => this.nowMs(),
+      });
+    this.probeWorktree = (input) => this.worktreeProber.probe(input);
     this.maxParallel =
       integerOrNull(options.maxParallel ?? process.env.PEER_MAX_PARALLEL) || 10;
     this.reconcileIntervalMs =
-      integerOrNull(options.reconcileIntervalMs) || 15_000;
+      integerOrNull(options.reconcileIntervalMs) || 5_000;
+    const overviewTimeoutMs = Number(options.overviewTimeoutMs);
+    this.overviewTimeoutMs =
+      Number.isFinite(overviewTimeoutMs) && overviewTimeoutMs > 0
+        ? overviewTimeoutMs
+        : 20_000;
+    this.watchRetryBaseMs =
+      integerOrNull(options.watchRetryBaseMs) || 500;
+    this.watchRetryMaxMs =
+      integerOrNull(options.watchRetryMaxMs) || 30_000;
 
     // Event-driven incremental index & zero-copy snapshot cache
     this._watching = false;
     this._watchers = [];
+    this._watchRetryTimer = null;
+    this._watchRetryAttempt = 0;
     this._changeListeners = new Set();
     this._notifyTimer = null;
     this._topicSummaries = new Map();
+    this._topicFingerprints = new Map();
     this._activeTopics = new Set();
     this._dirtyTopics = new Set();
     this._topicsDirDirty = true;
@@ -109,6 +129,7 @@ export class PeerStore {
     this._overviewInFlight = null;
     this._lastReconcileMs = 0;
     this._lastActiveRefreshMs = 0;
+    this._worktreeReconcileDirty = false;
     this._revision = 0;
     this._orchCache = new Map();
     if (options.watch) {
@@ -150,88 +171,150 @@ export class PeerStore {
     this._scheduleNotify();
   }
 
-  startWatch() {
-    if (this._watching) return true;
-    this._watching = true;
+  forceReconcile() {
     this._topicsDirDirty = true;
     this._metaDirty = true;
+    this._worktreeReconcileDirty = true;
+    this.worktreeProber?.invalidate?.();
+    this._orchCache.clear();
+    this._scheduleNotify();
+  }
 
-    const handleEvent = (eventType, filename) => {
-      const rel = String(filename || "").replace(/\\/g, "/");
-      if (!rel) {
-        this._topicsDirDirty = true;
-        this._metaDirty = true;
-        this._orchCache.clear();
+  _handleWatchEvent(eventType, filename) {
+    const rel = String(filename || "").replace(/\\/g, "/");
+    if (!rel) {
+      this._topicsDirDirty = true;
+      this._metaDirty = true;
+      this._orchCache.clear();
+      this._scheduleNotify();
+      return;
+    }
+    if (rel.startsWith("cache/overview-index")) {
+      return;
+    }
+    if (rel.startsWith("cache/summaries/")) {
+      const base = path.basename(rel);
+      const topic = base.endsWith(".json") ? base.slice(0, -5) : "";
+      if (topic && validTopicName(topic)) {
+        this._dirtyTopics.add(topic);
         this._scheduleNotify();
         return;
       }
-      if (rel.startsWith("cache/overview-index")) {
-        return;
-      }
-      if (rel.startsWith("cache/summaries/")) {
-        const base = path.basename(rel);
-        const topic = base.endsWith(".json") ? base.slice(0, -5) : "";
-        if (topic && validTopicName(topic)) {
-          this._dirtyTopics.add(topic);
-          this._scheduleNotify();
-          return;
+    }
+    if (rel === "topics" || rel.startsWith("topics/")) {
+      const rest = rel.slice("topics/".length);
+      const firstSep = rest.indexOf("/");
+      const topic = firstSep >= 0 ? rest.slice(0, firstSep) : rest;
+      if (topic && validTopicName(topic)) {
+        this._dirtyTopics.add(topic);
+        for (const [key, cached] of this._orchCache.entries()) {
+          if (key === topic || cached.memberNames.includes(topic)) {
+            this._orchCache.delete(key);
+          }
         }
-      }
-      if (rel === "topics" || rel.startsWith("topics/")) {
-        const rest = rel.slice("topics/".length);
-        const firstSep = rest.indexOf("/");
-        const topic = firstSep >= 0 ? rest.slice(0, firstSep) : rest;
-        if (topic && validTopicName(topic)) {
-          this._dirtyTopics.add(topic);
-          for (const [key, cached] of this._orchCache.entries()) {
-            if (key === topic || cached.memberNames.includes(topic)) {
-              this._orchCache.delete(key);
-            }
-          }
-          if (firstSep < 0 || eventType === "rename") {
-            this._topicsDirDirty = true;
-          }
-        } else {
+        if (firstSep < 0 || eventType === "rename") {
           this._topicsDirDirty = true;
         }
       } else {
-        this._metaDirty = true;
+        this._topicsDirDirty = true;
       }
-      this._scheduleNotify();
-    };
+    } else {
+      this._metaDirty = true;
+    }
+    this._scheduleNotify();
+  }
 
+  _closeWatchers() {
+    const watchers = this._watchers;
+    this._watchers = [];
+    for (const watcher of watchers) {
+      try {
+        watcher.close();
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+
+  _scheduleWatcherRetry() {
+    if (!this._watching || this._watchRetryTimer) return;
+    const exponent = Math.min(this._watchRetryAttempt, 10);
+    const delayMs = Math.min(
+      this.watchRetryMaxMs,
+      this.watchRetryBaseMs * 2 ** exponent,
+    );
+    this._watchRetryAttempt += 1;
+    this._watchRetryTimer = setTimeout(() => {
+      this._watchRetryTimer = null;
+      if (!this._watching) return;
+      this.forceReconcile();
+      this._openWatcher();
+    }, delayMs);
+    this._watchRetryTimer.unref?.();
+  }
+
+  _handleWatcherFailure(watcher) {
+    try {
+      watcher.close();
+    } catch {
+      // ignore close error
+    }
+    this._watchers = this._watchers.filter((item) => item !== watcher);
+    this.forceReconcile();
+    this._scheduleWatcherRetry();
+  }
+
+  _openWatcher() {
+    if (!this._watching) return false;
+    this._closeWatchers();
+    const onEvent = (eventType, filename) =>
+      this._handleWatchEvent(eventType, filename);
+    const attachError = (watcher) => {
+      watcher.on("error", () => this._handleWatcherFailure(watcher));
+    };
     try {
       if (existsSync(this.peerHome)) {
         const watcher = fsSync.watch(
           this.peerHome,
           { recursive: true, persistent: false },
-          handleEvent,
+          onEvent,
         );
-        watcher.on("error", () => {
-          this._topicsDirDirty = true;
-          this._metaDirty = true;
-        });
+        attachError(watcher);
         this._watchers.push(watcher);
+        this._watchRetryAttempt = 0;
+        return true;
       }
     } catch {
-      try {
-        const topicsRoot = path.join(this.peerHome, "topics");
-        if (existsSync(topicsRoot)) {
-          const watcher = fsSync.watch(
-            topicsRoot,
-            { persistent: false },
-            (eventType, filename) =>
-              handleEvent(eventType, filename ? `topics/${filename}` : "topics"),
-          );
-          watcher.on("error", () => {
-            this._topicsDirDirty = true;
-          });
-          this._watchers.push(watcher);
-        }
-      } catch {
-        // Ignore watch setup failure; periodic reconcile handles updates
-      }
+      // Fall through to a non-recursive topics-only watcher.
     }
+    try {
+      const topicsRoot = path.join(this.peerHome, "topics");
+      if (existsSync(topicsRoot)) {
+        const watcher = fsSync.watch(
+          topicsRoot,
+          { persistent: false },
+          (eventType, filename) =>
+            onEvent(eventType, filename ? `topics/${filename}` : "topics"),
+        );
+        attachError(watcher);
+        this._watchers.push(watcher);
+        this._watchRetryAttempt = 0;
+        return true;
+      }
+    } catch {
+      // Retry below with backoff.
+    }
+    this._scheduleWatcherRetry();
+    return false;
+  }
+
+  startWatch() {
+    if (this._watching) return true;
+    this._watching = true;
+    this._topicsDirDirty = true;
+    this._metaDirty = true;
+    this._watchRetryAttempt = 0;
+    this._openWatcher();
     return true;
   }
 
@@ -241,18 +324,15 @@ export class PeerStore {
       clearTimeout(this._notifyTimer);
       this._notifyTimer = null;
     }
+    if (this._watchRetryTimer) {
+      clearTimeout(this._watchRetryTimer);
+      this._watchRetryTimer = null;
+    }
     if (this._diskIndexSaveTimer) {
       clearTimeout(this._diskIndexSaveTimer);
       this._diskIndexSaveTimer = null;
     }
-    for (const watcher of this._watchers) {
-      try {
-        watcher.close();
-      } catch {
-        // ignore close error
-      }
-    }
-    this._watchers = [];
+    this._closeWatchers();
     this._changeListeners.clear();
     this._orchCache.clear();
   }
@@ -294,12 +374,68 @@ export class PeerStore {
   }
 
 
-  async getOverviewSnapshot() {
-    if (this._overviewInFlight) return this._overviewInFlight;
-    this._overviewInFlight = this._computeOverviewSnapshot().finally(() => {
-      this._overviewInFlight = null;
+  _guardOverviewRun(promise) {
+    const timeoutMs = this.overviewTimeoutMs;
+    if (!(timeoutMs > 0)) return promise;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(
+          new PeerStoreError(
+            "overview snapshot timed out",
+            504,
+            "OVERVIEW_TIMEOUT",
+          ),
+        );
+      }, timeoutMs);
+      timer.unref?.();
+      promise.then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
     });
-    return this._overviewInFlight;
+  }
+
+  async getOverviewSnapshot(options = {}) {
+    const force = Boolean(options === true || options?.force);
+    if (force) {
+      this._topicsDirDirty = true;
+      this._metaDirty = true;
+      this._orchCache.clear();
+    }
+    while (this._overviewInFlight) {
+      if (!force) return this._overviewInFlight;
+      try {
+        await this._overviewInFlight;
+      } catch {
+        // A prior compute failure must not starve the forced refresh.
+      }
+    }
+    const guarded = this._guardOverviewRun(
+      this._computeOverviewSnapshot({ force }),
+    );
+    this._overviewInFlight = guarded;
+    guarded.then(
+      () => {
+        if (this._overviewInFlight === guarded) this._overviewInFlight = null;
+      },
+      () => {
+        if (this._overviewInFlight === guarded) this._overviewInFlight = null;
+      },
+    );
+    return guarded;
   }
 
   async getOverview() {

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -269,5 +269,153 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
 
     await user.click(container.querySelector('[data-canvas-kind="host"]') as HTMLElement);
     expect(onSelect).toHaveBeenCalledWith("claude-20261224-175206");
+  });
+
+  it("shows executing solo topics in active canvas even under orchestrated scope", () => {
+    useDashboardStore.getState().setBoardScope("orchestrated");
+    const solo = makeTopic("claude-20261224-181500", "running", {
+      cwd: "/work/repo",
+      repoName: "repo",
+      displayTitle: "单节点 say 运行",
+    });
+    const { container } = render(
+      <CanvasView
+        topics={[solo]}
+        scopes={[
+          {
+            scope: "agy-solo-run",
+            lastAgent: "claude",
+            current: { claude: solo.name },
+            topics: [solo.name],
+          },
+        ]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("1 节点运行中")).toBeVisible();
+    expect(
+      container.querySelector(`[data-canvas-node="${solo.name}"]`),
+    ).toBeTruthy();
+    const stage = container.querySelector("[data-peer-canvas]") as HTMLElement;
+    expect(stage.getAttribute("data-canvas-running-clusters")).toBe("1");
+    expect(stage.getAttribute("data-canvas-active-tone")).toBe("running");
+    expect(
+      screen.getByRole("button", { name: /实时运行/ }),
+    ).toHaveAttribute("data-canvas-active-tone", "running");
+  });
+
+  it("renders SHARED BOARD badge from converged/pending/none tri-state instead of only boolean", () => {
+    const convergedView = render(
+      <CanvasView
+        topics={[
+          makeTopic("board-ok-root", "running", {
+            branches: ["board-ok-root.b1"],
+            hasBoard: true,
+            boardSummary: {
+              posts: 4,
+              tasksTotal: 2,
+              tasksDone: 2,
+              converged: true,
+              convergeState: "converged",
+            },
+          }),
+          makeTopic("board-ok-root.b1", "running", {
+            parent: "board-ok-root",
+          }),
+        ]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+    const convergedBoard = convergedView.container.querySelector(
+      '[data-canvas-node="board:board-ok-root"]',
+    ) as HTMLElement;
+    expect(within(convergedBoard).getByText("已收敛")).toBeVisible();
+    convergedView.unmount();
+
+    const activeView = render(
+      <CanvasView
+        topics={[
+          makeTopic("board-active-root", "running", {
+            branches: ["board-active-root.b1"],
+            hasBoard: true,
+            boardSummary: {
+              posts: 3,
+              tasksTotal: 2,
+              tasksDone: 1,
+              converged: false,
+              convergeState: "pending",
+            },
+          }),
+          makeTopic("board-active-root.b1", "running", {
+            parent: "board-active-root",
+          }),
+        ]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+    const activeBoard = activeView.container.querySelector(
+      '[data-canvas-node="board:board-active-root"]',
+    ) as HTMLElement;
+    expect(within(activeBoard).getByText("协作中")).toBeVisible();
+    activeView.unmount();
+
+    useDashboardStore.getState().setCanvasMode("recent");
+    const archivedView = render(
+      <CanvasView
+        topics={[
+          makeTopic("board-idle-root", "idle", {
+            branches: ["board-idle-root.b1"],
+            hasBoard: true,
+            boardSummary: {
+              posts: 32,
+              tasksTotal: 0,
+              tasksDone: 0,
+              converged: false,
+              convergeState: "none",
+            },
+          }),
+          makeTopic("board-idle-root.b1", "idle", {
+            parent: "board-idle-root",
+          }),
+        ]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+    const archivedBoard = archivedView.container.querySelector(
+      '[data-canvas-node="board:board-idle-root"]',
+    ) as HTMLElement;
+    expect(within(archivedBoard).getByText("已归档")).toBeVisible();
+  });
+
+  it("labels pending unmerged branches as 待合入 instead of a green running pill", () => {
+    const root = makeTopic("merge-pending", "idle", {
+      branches: ["merge-pending.b1"],
+      displayTitle: "待合入主线",
+    });
+    const branch = makeTopic("merge-pending.b1", "unmerged", {
+      parent: "merge-pending",
+      displayTitle: "待合入分支",
+    });
+    const { container } = render(
+      <CanvasView
+        topics={[root, branch]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    const activeBtn = screen.getByRole("button", { name: /待合入/ });
+    expect(activeBtn).toHaveAttribute("data-canvas-active-tone", "pending");
+    expect(activeBtn.textContent).not.toContain("实时运行");
+    expect(screen.queryByText("实时运行")).toBeNull();
+    expect(screen.getByText("1 组待合入 · 0 节点运行中")).toBeVisible();
+    const stage = container.querySelector("[data-peer-canvas]") as HTMLElement;
+    expect(stage.getAttribute("data-canvas-running-clusters")).toBe("0");
+    expect(stage.getAttribute("data-canvas-pending-clusters")).toBe("1");
   });
 });

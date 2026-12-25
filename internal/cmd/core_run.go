@@ -464,6 +464,7 @@ func (a *App) runAsk(opts AskOpts) int {
 	}
 
 	dir := a.topicDir(topic)
+	writeLockPhase(filepath.Join(dir, "lock"), "starting", "")
 	cwd := opts.CWD
 	session := ""
 	if coreFileExists(filepath.Join(dir, "meta")) {
@@ -514,7 +515,7 @@ func (a *App) runAsk(opts AskOpts) int {
 		timeoutSec = opts.TimeoutSec
 	}
 	info := fmt.Sprintf("agent=%s\ncwd=%s\ntimeout=%d\nuses=%s\noutput_mode=%s\n", agent, cwd, timeoutSec, opts.Uses, adapter.OutputMode(agent))
-	_ = os.WriteFile(filepath.Join(lockDir, "info"), []byte(info), 0o644)
+	_ = store.AtomicWriteFile(filepath.Join(lockDir, "info"), []byte(info), 0o644)
 
 	turn := store.Turns(dir) + 1
 	goalHint := opts.GoalHint

@@ -171,6 +171,26 @@ describe("@partition dashboard interactions", () => {
     expect(hooks.ensureTopicSummaries).toHaveBeenCalledTimes(1);
   });
 
+  it("forces overview refresh when the Electron shell requests a refresh", () => {
+    let triggerRefresh: (() => void) | undefined;
+    window.peerDashboard = {
+      isElectron: true,
+      onSelectTopic: vi.fn(),
+      onRefreshOverview: (callback) => {
+        triggerRefresh = callback;
+      },
+    };
+    try {
+      render(<Dashboard />);
+      expect(triggerRefresh).toBeTypeOf("function");
+      triggerRefresh?.();
+      expect(hooks.refresh).toHaveBeenCalledWith({ force: true });
+    } finally {
+      window.peerDashboard = undefined;
+      window.peerDesktop = undefined;
+    }
+  });
+
   it("auto-selects active root task and opens child via [root, child] infinite route stack when nested child row is clicked", async () => {
     const user = userEvent.setup();
     const root = makeTopic("discuss-root", "idle", {

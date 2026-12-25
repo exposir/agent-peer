@@ -387,7 +387,7 @@ export function Dashboard() {
   useEffect(() => {
     const bridge = window.peerDashboard || window.peerDesktop;
     bridge?.onSelectTopic?.((name) => selectTopic(name));
-    bridge?.onRefreshOverview?.(() => void refresh());
+    bridge?.onRefreshOverview?.(() => void refresh({ force: true }));
   }, [refresh, selectTopic]);
 
   useEffect(() => {
@@ -519,7 +519,7 @@ export function Dashboard() {
                 latestEvents={latestEvents}
                 onSelect={selectTopic}
                 onSelectChild={selectChildTopic}
-                onRefresh={() => void refresh()}
+                onRefresh={() => void refresh({ force: true })}
               />
             ) : view === "canvas" ? (
               <Suspense fallback={null}>
@@ -602,7 +602,7 @@ export function Dashboard() {
               onGoBack={handleGoBack}
               onGoForward={handleGoForward}
               onJumpHistory={handleJumpHistory}
-              onRefresh={() => void refresh()}
+              onRefresh={() => void refresh({ force: true })}
               onCollapse={toggleInspector}
             />
           </Panel>
@@ -614,7 +614,7 @@ export function Dashboard() {
           <GcDialog
             open={gcOpen}
             onClose={() => setGcOpen(false)}
-            onExecuted={() => void refresh()}
+            onExecuted={() => void refresh({ force: true })}
           />
         </Suspense>
       ) : null}

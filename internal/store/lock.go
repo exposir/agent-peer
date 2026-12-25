@@ -97,10 +97,10 @@ func selfProcessStart() string {
 func writeLockOwner(lockDir string) {
 	pid := os.Getpid()
 	pidStr := strconv.Itoa(pid)
-	_ = os.WriteFile(filepath.Join(lockDir, "pid"), []byte(pidStr+"\n"), 0o644)
 	start := selfProcessStart()
 	owner := fmt.Sprintf("pid=%s\nstart=%s\ncreated=%d\n", pidStr, start, time.Now().Unix())
-	_ = os.WriteFile(filepath.Join(lockDir, "owner"), []byte(owner), 0o644)
+	_ = AtomicWriteFile(filepath.Join(lockDir, "owner"), []byte(owner), 0o644)
+	_ = AtomicWriteFile(filepath.Join(lockDir, "pid"), []byte(pidStr+"\n"), 0o644)
 }
 
 func readOwnerStart(lockDir string) string {

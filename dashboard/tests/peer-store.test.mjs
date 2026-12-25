@@ -412,6 +412,7 @@ test("branch records produce merged/unmerged states and overview stats", async (
     "main-topic.b3-done",
   ]);
   assert.equal(byName["main-topic.b1-open"].status, "unmerged");
+  assert.equal(byName["main-topic.b1-open"].worktreeState, "unknown");
   assert.equal(byName["main-topic.b2-readonly"].status, "idle");
   assert.equal(byName["main-topic.b3-done"].status, "merged");
   assert.equal(overview.stats.unmergedBranches, 1);
@@ -1517,6 +1518,7 @@ test("overview adds closedAt/mergedAt/hasBoard/boardSummary and keeps stats.usag
     tasksTotal: 2,
     tasksDone: 1,
     converged: true,
+    convergeState: "converged",
   });
   assert.equal(byName["discuss-20261222-100000"].closedAt, null);
   assert.equal(byName["discuss-20261222-100000"].mergedAt, null);
@@ -1540,6 +1542,7 @@ test("overview adds closedAt/mergedAt/hasBoard/boardSummary and keeps stats.usag
     tasksTotal: 0,
     tasksDone: 0,
     converged: false,
+    convergeState: "none",
   });
   assert.equal(byName["plain-topic"].hasBoard, false);
   assert.equal(byName["plain-topic"].boardSummary, null);

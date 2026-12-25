@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 internal/gitwt 变更合并器、internal/store 锁检测与同包 branch_common.go 摘要拼装器
-// [OUTPUT]: 提供 cmdMerge（单支/全量多级自底向上合并与 --land 着陆）、brPrecheckLand 与 cmdWait 阻塞等待
+// [INPUT]: 依赖 internal/gitwt 变更合并器与 Inspect 探针、internal/store 锁检测与同包 branch_common.go 摘要拼装器
+// [OUTPUT]: 提供 cmdMerge（单支/全量多级自底向上合并、--land 着陆与 --unmerged --land 跳过已清理 worktree）、brPrecheckLand 孤立提示与 cmdWait 阻塞等待
 // [POS]: internal/cmd 的分支收敛与同步等待命令层，负责子分支结论回灌、Git 着陆预检与并发汇合
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -82,12 +82,18 @@ func (a *App) cmdMerge(args []string) int {
 	}
 
 	if unmerged {
+		unmergedEligible := func(topic string) bool {
+			if topic == "" {
+				return false
+			}
+			return !(land && store.WtGet(a.topicDir(topic), "cleaned") != "")
+		}
 		if from == "" {
 			activeM := a.Cfg.ScopeActiveMainTopic(scope)
 			activeHasUnmerged := false
 			if activeM != "" && brFileExists(filepath.Join(a.topicDir(activeM), "branches")) {
 				for _, bCand := range store.ReadLines(filepath.Join(a.topicDir(activeM), "branches")) {
-					if bCand != "" && brFileExists(filepath.Join(a.topicDir(bCand), "parent")) && !brFileExists(filepath.Join(a.topicDir(bCand), "merged")) {
+					if unmergedEligible(bCand) && brFileExists(filepath.Join(a.topicDir(bCand), "parent")) && !brFileExists(filepath.Join(a.topicDir(bCand), "merged")) {
 						activeHasUnmerged = true
 						break
 					}
@@ -105,7 +111,7 @@ func (a *App) cmdMerge(args []string) int {
 						continue
 					}
 					for _, bCand := range store.ReadLines(filepath.Join(cdDir, "branches")) {
-						if bCand != "" && brFileExists(filepath.Join(a.topicDir(bCand), "parent")) && !brFileExists(filepath.Join(a.topicDir(bCand), "merged")) {
+						if unmergedEligible(bCand) && brFileExists(filepath.Join(a.topicDir(bCand), "parent")) && !brFileExists(filepath.Join(a.topicDir(bCand), "merged")) {
 							from = cand
 							break
 						}
@@ -133,7 +139,7 @@ func (a *App) cmdMerge(args []string) int {
 			return brFail(a, "主话题 %s 没有任何分支", from)
 		}
 		for _, bc := range store.ReadLines(filepath.Join(pdirU, "branches")) {
-			if bc == "" {
+			if !unmergedEligible(bc) {
 				continue
 			}
 			if brFileExists(filepath.Join(a.topicDir(bc), "parent")) &&
@@ -407,6 +413,10 @@ func (a *App) brPrecheckLand(lb string) int {
 		prePath := store.WtGet(lbdir, "path")
 		preRepo := store.WtGet(lbdir, "repo")
 		if !brIsDir(prePath) {
+			insp := gitwt.Inspect(lbdir)
+			if insp.State == "orphaned" {
+				return brFail(a, "分支 %s 的 worktree 与分支均已不存在；可运行 peer gc --yes 核销标记，确认已合入后运行 peer merge %s --no-ask 归档", lb, lb)
+			}
 			return brFail(a, "分支 %s 的 worktree 目录不存在：%s", lb, prePath)
 		}
 		preStatus, _ := brGit(prePath, "status", "--porcelain")

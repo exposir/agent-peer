@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 os/exec Git 命令调用、internal/store 的 TryMutex 原子锁与 ParseKV 键值解析器
-// [OUTPUT]: 提供 Create、Merge、Cleanup、ReadInfo 等分支独立 Git Worktree 创建、仓级合并锁串行着陆与 worktree prune 回收接口
+// [OUTPUT]: 提供 Create、ReadInfo、PreflightOne、LandOne、CleanupOne、DropCleanup 等隔离 Worktree 创建、仓级合并锁着陆、landed_sha 落盘、缺失目录自愈与 cleaned 原子标记接口
 // [POS]: internal/gitwt 的 Git 工作树生命周期实现层，支撑 fork/spawn/discuss 隔离并发编码与 merge 合入
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -42,12 +42,13 @@ func repoInProcSem(lockDir string) chan struct{} {
 func ReadInfo(branchDir string) WorktreeInfo {
 	m := store.ParseKV(filepath.Join(branchDir, "worktree"))
 	return WorktreeInfo{
-		Path:    m["path"],
-		Branch:  m["branch"],
-		Repo:    m["repo"],
-		BaseRef: m["base_ref"],
-		BaseSHA: m["base_sha"],
-		Cleaned: m["cleaned"],
+		Path:      m["path"],
+		Branch:    m["branch"],
+		Repo:      m["repo"],
+		BaseRef:   m["base_ref"],
+		BaseSHA:   m["base_sha"],
+		Cleaned:   m["cleaned"],
+		LandedSHA: m["landed_sha"],
 	}
 }
 
@@ -145,16 +146,6 @@ func mergeCheck(repo, branch string) (string, bool) {
 		}
 	}
 	return strings.Join(lines, "\n"), false
-}
-
-func appendCleaned(branchDir string) error {
-	f, err := os.OpenFile(filepath.Join(branchDir, "worktree"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.WriteString("cleaned=" + nowString() + "\n")
-	return err
 }
 
 // Create allocates a non-colliding peer/<branch>[-N] branch, adds a managed worktree under
@@ -409,6 +400,10 @@ func LandOne(branchDir string) error {
 	}
 
 	ahead := aheadCount(info.Repo, info.Branch, "0")
+	headSHA := ""
+	if out, err := gitRun(info.Repo, "rev-parse", "refs/heads/"+info.Branch); err == nil {
+		headSHA = strings.TrimSpace(out)
+	}
 	if isNonNegInt(ahead) && ahead != "0" {
 		conflicts, ok := mergeCheck(info.Repo, info.Branch)
 		if !ok {
@@ -427,13 +422,22 @@ func LandOne(branchDir string) error {
 			return fmt.Errorf("合入分支 %s 失败", info.Branch)
 		}
 	}
+	if headSHA != "" {
+		if err := MarkLanded(branchDir, headSHA); err != nil {
+			return fmt.Errorf("记录合并提交失败：%v", err)
+		}
+	}
 
 	if _, err := gitRun(info.Repo, "worktree", "remove", info.Path); err != nil {
 		return fmt.Errorf("移除 worktree 失败：%s", info.Path)
 	}
-	_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
+	if _, err := gitRun(info.Repo, "branch", "-d", info.Branch); err != nil {
+		if _, refErr := gitRun(info.Repo, "show-ref", "--verify", "--quiet", "refs/heads/"+info.Branch); refErr == nil {
+			return fmt.Errorf("删除已合入分支 %s 失败：%v", info.Branch, err)
+		}
+	}
 	pruneWorktrees(info.Repo)
-	if err := appendCleaned(branchDir); err != nil {
+	if err := MarkCleaned(branchDir, ""); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "[peer] 已合入 %s（%s 提交）并清理 worktree（%s）\n", info.Branch, ahead, info.Path)
@@ -447,13 +451,32 @@ func CleanupOne(branchDir string) error {
 	if _, err := os.Stat(filepath.Join(branchDir, "worktree")); err != nil {
 		return nil
 	}
-	info := ReadInfo(branchDir)
-	if info.Cleaned != "" {
+	insp := Inspect(branchDir)
+	if insp.State == "none" || insp.State == "cleaned" {
 		return nil
 	}
-	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
-		pruneWorktrees(info.Repo)
+	info := insp.Info
+	switch insp.State {
+	case "unknown":
 		return nil
+	case "orphaned":
+		pruneWorktrees(info.Repo)
+		return MarkCleaned(branchDir, "worktree-and-branch-missing")
+	case "branch_only":
+		pruneWorktrees(info.Repo)
+		ahead := aheadCount(info.Repo, info.Branch, "1")
+		if ahead != "0" {
+			fmt.Fprintf(os.Stderr, "[peer] 保留分支 %s 的 worktree（dirty=0 ahead=%s）：请用 merge --land 合入或 drop --force 放弃\n",
+				b, ahead)
+			return nil
+		}
+		if _, err := gitRun(info.Repo, "branch", "-d", info.Branch); err != nil {
+			if _, refErr := gitRun(info.Repo, "show-ref", "--verify", "--quiet", "refs/heads/"+info.Branch); refErr == nil {
+				return fmt.Errorf("删除分支 %s 失败：%v", info.Branch, err)
+			}
+		}
+		pruneWorktrees(info.Repo)
+		return MarkCleaned(branchDir, "worktree-dir-missing")
 	}
 	dirty := dirtyCount(info.Path)
 	ahead := aheadCount(info.Repo, info.Branch, "1")
@@ -465,9 +488,15 @@ func CleanupOne(branchDir string) error {
 	if _, err := gitRun(info.Repo, "worktree", "remove", info.Path); err != nil {
 		return nil
 	}
-	_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
+	if _, err := gitRun(info.Repo, "branch", "-d", info.Branch); err != nil {
+		if _, refErr := gitRun(info.Repo, "show-ref", "--verify", "--quiet", "refs/heads/"+info.Branch); refErr == nil {
+			return fmt.Errorf("删除分支 %s 失败：%v", info.Branch, err)
+		}
+	}
 	pruneWorktrees(info.Repo)
-	_ = appendCleaned(branchDir)
+	if err := MarkCleaned(branchDir, ""); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "[peer] 已清理分支 %s 的空/已合并 worktree（%s）\n", b, info.Path)
 	return nil
 }
@@ -479,13 +508,35 @@ func DropCleanup(branchDir string, force bool) error {
 	if _, err := os.Stat(filepath.Join(branchDir, "worktree")); err != nil {
 		return nil
 	}
-	info := ReadInfo(branchDir)
-	if info.Cleaned != "" {
+	insp := Inspect(branchDir)
+	if insp.State == "none" || insp.State == "cleaned" {
 		return nil
 	}
-	if st, err := os.Stat(info.Path); err != nil || !st.IsDir() {
-		pruneWorktrees(info.Repo)
+	info := insp.Info
+	switch insp.State {
+	case "unknown":
 		return nil
+	case "orphaned":
+		pruneWorktrees(info.Repo)
+		return MarkCleaned(branchDir, "worktree-and-branch-missing")
+	case "branch_only":
+		pruneWorktrees(info.Repo)
+		ahead := aheadCount(info.Repo, info.Branch, "0")
+		if !force && isNonNegInt(ahead) && ahead != "0" {
+			return fmt.Errorf("分支 %s 的 worktree 有未提交改动（0）或未合并提交（%s）；确认丢弃请加 --force",
+				b, ahead)
+		}
+		flag := "-d"
+		if force {
+			flag = "-D"
+		}
+		if _, err := gitRun(info.Repo, "branch", flag, info.Branch); err != nil {
+			if _, refErr := gitRun(info.Repo, "show-ref", "--verify", "--quiet", "refs/heads/"+info.Branch); refErr == nil {
+				return fmt.Errorf("删除分支 %s 失败：%v", info.Branch, err)
+			}
+		}
+		pruneWorktrees(info.Repo)
+		return MarkCleaned(branchDir, "worktree-dir-missing")
 	}
 	dirty := dirtyCount(info.Path)
 	ahead := aheadCount(info.Repo, info.Branch, "0")
@@ -507,7 +558,7 @@ func DropCleanup(branchDir string, force bool) error {
 		_, _ = gitRun(info.Repo, "branch", "-d", info.Branch)
 	}
 	pruneWorktrees(info.Repo)
-	if err := appendCleaned(branchDir); err != nil {
+	if err := MarkCleaned(branchDir, ""); err != nil {
 		return err
 	}
 	return nil

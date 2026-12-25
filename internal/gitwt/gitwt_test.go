@@ -450,6 +450,175 @@ func TestDropCleanupPrunesStaleWorktreeMetadata(t *testing.T) {
 	}
 }
 
+func TestInspectFiveStates(t *testing.T) {
+	root, cfg := setupRepo(t)
+
+	if got := Inspect(cfg.TopicDir("no-meta")); got.State != "none" {
+		t.Fatalf("missing worktree file state=%q want none", got.State)
+	}
+
+	cleanedDir := cfg.TopicDir("cleaned-meta")
+	writeFile(t, filepath.Join(cleanedDir, "worktree"), "path=/missing\nbranch=peer/x\nrepo="+root+"\ncleaned=2026-01-01\n")
+	if got := Inspect(cleanedDir); got.State != "cleaned" {
+		t.Fatalf("cleaned state=%q want cleaned", got.State)
+	}
+
+	info, err := Create(cfg, "st-pending", root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := Inspect(cfg.TopicDir("st-pending"))
+	if pending.State != "pending" || !pending.PathExists || !pending.RepoReachable {
+		t.Fatalf("pending inspect=%+v", pending)
+	}
+
+	if err := os.RemoveAll(info.Path); err != nil {
+		t.Fatal(err)
+	}
+	branchOnly := Inspect(cfg.TopicDir("st-pending"))
+	if branchOnly.State != "branch_only" || branchOnly.PathExists || !branchOnly.BranchExists || !branchOnly.RepoReachable {
+		t.Fatalf("branch_only inspect=%+v", branchOnly)
+	}
+
+	runGit(t, root, "worktree", "prune")
+	runGit(t, root, "branch", "-D", info.Branch)
+	orphaned := Inspect(cfg.TopicDir("st-pending"))
+	if orphaned.State != "orphaned" || orphaned.PathExists || orphaned.BranchExists || !orphaned.RepoReachable {
+		t.Fatalf("orphaned inspect=%+v", orphaned)
+	}
+
+	unknownDir := cfg.TopicDir("st-unknown")
+	writeFile(t, filepath.Join(unknownDir, "worktree"), "path=/missing/wt\nbranch=peer/nope\nrepo="+filepath.Join(t.TempDir(), "missing-repo")+"\n")
+	unknown := Inspect(unknownDir)
+	if unknown.State != "unknown" || unknown.RepoReachable {
+		t.Fatalf("unknown inspect=%+v", unknown)
+	}
+}
+
+func TestCleanupAndDropSelfHealMissingWorktreeDirectory(t *testing.T) {
+	root, cfg := setupRepo(t)
+
+	// Orphaned metadata: path and branch both gone -> mark cleaned with reason, never merged.
+	orphInfo, err := Create(cfg, "heal-orphan", root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(orphInfo.Path); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, root, "worktree", "prune")
+	runGit(t, root, "branch", "-D", orphInfo.Branch)
+	bdir := cfg.TopicDir("heal-orphan")
+	if err := CleanupOne(bdir); err != nil {
+		t.Fatalf("CleanupOne orphaned: %v", err)
+	}
+	kv := store.ParseKV(filepath.Join(bdir, "worktree"))
+	if kv["cleaned"] == "" || kv["cleaned_reason"] != "worktree-and-branch-missing" {
+		t.Fatalf("orphaned cleanup metadata=%v", kv)
+	}
+	if _, err := os.Stat(filepath.Join(bdir, "merged")); !os.IsNotExist(err) {
+		t.Fatalf("orphaned repair must not fabricate merged marker: %v", err)
+	}
+
+	// Branch-only with clean branch -> CleanupOne removes branch and marks cleaned.
+	boInfo, err := Create(cfg, "heal-bo", root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(boInfo.Path); err != nil {
+		t.Fatal(err)
+	}
+	bdir = cfg.TopicDir("heal-bo")
+	runGit(t, root, "worktree", "prune")
+	if err := CleanupOne(bdir); err != nil {
+		t.Fatalf("CleanupOne branch_only: %v", err)
+	}
+	if _, err := gitRun(root, "show-ref", "--verify", "--quiet", "refs/heads/"+boInfo.Branch); err == nil {
+		t.Fatalf("branch %s should be removed", boInfo.Branch)
+	}
+	if kv := store.ParseKV(filepath.Join(bdir, "worktree")); kv["cleaned"] == "" || kv["cleaned_reason"] != "worktree-dir-missing" {
+		t.Fatalf("branch_only cleanup metadata=%v", kv)
+	}
+
+	// Branch-only with ahead commit: CleanupOne retains, DropCleanup refuses without force and cleans with force.
+	aheadInfo, err := Create(cfg, "heal-ahead", root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(aheadInfo.Path, "a.txt"), "a\n")
+	runGit(t, aheadInfo.Path, "add", ".")
+	runGit(t, aheadInfo.Path, "commit", "-m", "ahead")
+	if err := os.RemoveAll(aheadInfo.Path); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, root, "worktree", "prune")
+	bdir = cfg.TopicDir("heal-ahead")
+	if err := CleanupOne(bdir); err != nil {
+		t.Fatalf("CleanupOne ahead branch_only: %v", err)
+	}
+	if _, err := gitRun(root, "show-ref", "--verify", "--quiet", "refs/heads/"+aheadInfo.Branch); err != nil {
+		t.Fatalf("ahead branch must be retained: %v", err)
+	}
+	if ReadInfo(bdir).Cleaned != "" {
+		t.Fatal("ahead branch_only must not be marked cleaned")
+	}
+	if err := DropCleanup(bdir, false); err == nil || !strings.Contains(err.Error(), "未合并提交（1）") {
+		t.Fatalf("DropCleanup branch_only ahead should refuse, got %v", err)
+	}
+	if err := DropCleanup(bdir, true); err != nil {
+		t.Fatalf("DropCleanup branch_only force: %v", err)
+	}
+	if kv := store.ParseKV(filepath.Join(bdir, "worktree")); kv["cleaned"] == "" || kv["cleaned_reason"] != "worktree-dir-missing" {
+		t.Fatalf("branch_only drop metadata=%v", kv)
+	}
+
+	// Unknown repo must stay untouched.
+	unknownDir := cfg.TopicDir("heal-unknown")
+	writeFile(t, filepath.Join(unknownDir, "worktree"), "path=/missing/wt\nbranch=peer/x\nrepo="+filepath.Join(t.TempDir(), "missing")+"\n")
+	if err := CleanupOne(unknownDir); err != nil {
+		t.Fatalf("CleanupOne unknown: %v", err)
+	}
+	if ReadInfo(unknownDir).Cleaned != "" {
+		t.Fatal("unknown repo must not be marked cleaned")
+	}
+}
+
+func TestLandOneRecordsLandedSHAAndRemovesBranch(t *testing.T) {
+	root, cfg := setupRepo(t)
+	info, err := Create(cfg, "land-sha", root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(info.Path, "sha.txt"), "sha\n")
+	runGit(t, info.Path, "add", ".")
+	runGit(t, info.Path, "commit", "-m", "sha")
+	headSHA := runGit(t, info.Path, "rev-parse", "HEAD")
+	bdir := cfg.TopicDir("land-sha")
+
+	if err := LandOne(bdir); err != nil {
+		t.Fatalf("LandOne: %v", err)
+	}
+	got := ReadInfo(bdir)
+	if got.LandedSHA != headSHA {
+		t.Fatalf("landed_sha=%q want %q", got.LandedSHA, headSHA)
+	}
+	if got.Cleaned == "" {
+		t.Fatal("cleaned marker missing after LandOne")
+	}
+	if _, err := gitRun(root, "show-ref", "--verify", "--quiet", "refs/heads/"+info.Branch); err == nil {
+		t.Fatalf("branch %s should be deleted after LandOne", info.Branch)
+	}
+	entries, err := os.ReadDir(bdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp.") {
+			t.Fatalf("atomic metadata write left temp file %q", entry.Name())
+		}
+	}
+}
+
 func TestLandOneHelperProcess(t *testing.T) {
 	branchDir := os.Getenv("GITWT_HELPER_LAND")
 	if branchDir == "" {

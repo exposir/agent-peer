@@ -5,6 +5,7 @@ import {
   clearDeadlock,
   clearDeadlocks,
   ensureTopicSummaries,
+  fetchOverview,
 } from "./api";
 
 function jsonResponse(payload: unknown, status = 200) {
@@ -67,6 +68,23 @@ describe("ops request headers", () => {
         headers: expect.objectContaining(OPS_HEADERS),
         body: JSON.stringify({ topics: ["deadlock-a", "deadlock-b"] }),
       }),
+    );
+  });
+
+  it("adds force=1 to overview requests only when forced", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchOverview();
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/overview",
+      expect.objectContaining({ headers: expect.any(Object) }),
+    );
+
+    await fetchOverview(undefined, { force: true });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "/api/overview?force=1",
+      expect.objectContaining({ headers: expect.any(Object) }),
     );
   });
 

@@ -1,12 +1,13 @@
-// [INPUT]: 依赖 internal/gitwt 工作树回收、internal/store、internal/proc 有界尾读与同包 ops_common.go、ops_gc_compress.go
-// [OUTPUT]: 提供 cmdRunning（活跃会话快照 + 64KB 有界尾读）、cmdGCTopicLock（僵死锁摘除）与 cmdGC（垃圾回收 + --compress-days 存储压缩入口）
-// [POS]: internal/cmd 的运行时巡检与过期资产回收层，守护孤儿锁清理、陈旧话题归档与 worktree 释放
+// [INPUT]: 依赖 internal/gitwt 工作树回收与 Inspect 探针、internal/store、internal/proc 有界尾读与同包 ops_common.go、ops_gc_compress.go
+// [OUTPUT]: 提供 cmdRunning（活跃会话快照 + 64KB 有界尾读）、cmdGCTopicLock（僵死锁摘除）与 cmdGC（垃圾回收、孤立 worktree 标记核销与 --compress-days 存储压缩入口）
+// [POS]: internal/cmd 的运行时巡检与过期资产回收层，守护孤儿锁清理、陈旧话题归档、孤立 worktree 对账与 worktree 释放
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package cmd
 
 import (
 	"fmt"
+	"github.com/exposir/agent-peer/internal/gitwt"
 	"github.com/exposir/agent-peer/internal/proc"
 	"github.com/exposir/agent-peer/internal/store"
 	"os"
@@ -335,7 +336,7 @@ func (a *App) cmdGC(args []string) int {
 	if yes {
 		mark = "已删"
 	}
-	nl, ns, np, ne, nb, nr := 0, 0, 0, 0, 0, 0
+	nl, ns, np, ne, nb, nr, nw := 0, 0, 0, 0, 0, 0, 0
 	gone := map[string]bool{}
 	lockToks := map[string]bool{}
 	staleLocked := map[string]bool{}
@@ -610,6 +611,30 @@ func (a *App) cmdGC(args []string) int {
 			a.outf("未合并分支的 worktree 有未提交改动：%s → %s（%d 个文件，核对后合回主工作树或丢弃）", t, c, n)
 		}
 	}
+
+	// 5b. Orphan worktree metadata reconciliation (Git directory + branch both gone).
+	for _, t := range opsGlobNames(topicsDir) {
+		d := filepath.Join(topicsDir, t)
+		if !opsIsFile(filepath.Join(d, "worktree")) ||
+			opsIsFile(filepath.Join(d, "merged")) ||
+			opsIsFile(filepath.Join(d, "closed")) ||
+			opsLockAliveTopic(d) {
+			continue
+		}
+		if insp := gitwt.Inspect(d); insp.State != "orphaned" {
+			continue
+		}
+		nw++
+		if yes {
+			if err := gitwt.MarkCleaned(d, "worktree-and-branch-missing"); err != nil {
+				a.errf("peer: 修复孤立 worktree 标记失败 %s：%v", t, err)
+				continue
+			}
+			a.outf("孤立 worktree 标记（已修复）：%s（目录与分支均已不存在）", t)
+		} else {
+			a.outf("孤立 worktree 标记（可修复）：%s（目录与分支均已不存在）", t)
+		}
+	}
 	compressSum := gcCompressSummary{}
 	if compressDays >= 0 {
 		compressSum = a.gcCompressAndCheckpoint(topicsDir, compressDays, yes, "")
@@ -632,7 +657,7 @@ func (a *App) cmdGC(args []string) int {
 	if pidOut := opsOpencodeServePids(); pidOut != "" {
 		a.outf("opencode 常驻服务在跑（进程 %s）：不归 peer 管，要停由你决定", pidOut)
 	}
-	if !yes && (nl+ns+np+ne+nr) != 0 {
+	if !yes && (nl+ns+np+ne+nr+nw) != 0 {
 		a.outf("加 --yes 删除以上可删项")
 	}
 	if !yes && compressDays >= 0 && (compressSum.logs+compressSum.walCount) != 0 {

@@ -246,7 +246,7 @@ test("overview-snapshot & raw-tail: cold-start disk index reload/invalidation, d
   await fs.mkdir(path.join(peerHome, "cache"), { recursive: true });
   await fs.writeFile(
     store1._diskIndexPath(),
-    JSON.stringify({ version: 3, summariesDirMtimeMs: 0, entries: entriesObj }),
+    JSON.stringify({ version: 5, summariesDirMtimeMs: 0, entries: entriesObj }),
   );
 
   const store2 = new PeerStore({ peerHome, watch: true });

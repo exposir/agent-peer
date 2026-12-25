@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 electron 主进程 API、../src/peer-store.mjs、../src/server.mjs 及同目录 path-env/status-summary/window-state/smoke-check
-// [OUTPUT]: 启动嵌入式本地 HTTP 服务、BrowserWindow（含渲染进程崩溃退避自愈）、macOS 托盘与 needs_you/deadlock 徽标通知、单实例锁与窗口几何持久化生命周期
+// [OUTPUT]: 启动嵌入式本地 HTTP 服务、BrowserWindow（含渲染进程崩溃退避自愈）、休眠唤醒重连刷新、macOS 托盘与 needs_you/deadlock 徽标通知、单实例锁与窗口几何持久化生命周期
 // [POS]: dashboard/electron 的桌面应用主入口（package.json main），统筹进程预热、托盘联动、原生通知与优雅退出
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -13,6 +13,7 @@ import {
   Tray,
   app,
   nativeImage,
+  powerMonitor,
   screen,
   shell,
 } from "electron";
@@ -54,6 +55,7 @@ const SMOKE_EXIT_MS = parsedMilliseconds(
   process.env.PEER_DASHBOARD_SMOKE_EXIT_MS,
   null,
 );
+const WAKE_REFRESH_MIN_MS = 1000;
 const IS_SMOKE = SMOKE_EXIT_MS !== null;
 const SMOKE_SCREENSHOT_PATH = process.env.PEER_DASHBOARD_SMOKE_SCREENSHOT
   ? path.resolve(process.env.PEER_DASHBOARD_SMOKE_SCREENSHOT)
@@ -86,6 +88,7 @@ let knownAlertKeys = null;
 let rendererRecoveryAttempt = 0;
 let rendererRecoveryTimer = null;
 let rendererStableTimer = null;
+let lastWakeRefreshAt = 0;
 
 function parsedMilliseconds(value, fallback) {
   if (value === undefined || value === null || value === "") return fallback;
@@ -336,6 +339,8 @@ function createWindow(initialState) {
   window.once("ready-to-show", () => {
     if (!IS_SMOKE) showMainWindow();
   });
+  window.on("focus", refreshAfterWake);
+  window.on("show", refreshAfterWake);
   window.on("resize", persistWindowStateSoon);
   window.on("move", persistWindowStateSoon);
   window.on("maximize", persistWindowStateSoon);
@@ -446,6 +451,19 @@ function updateTrayError(error) {
     menuTopics: [],
   });
   if (process.platform === "darwin" && app.dock) app.dock.setBadge("!");
+}
+
+function refreshAfterWake() {
+  if (!peerStore) return;
+  const now = Date.now();
+  if (now - lastWakeRefreshAt < WAKE_REFRESH_MIN_MS) return;
+  lastWakeRefreshAt = now;
+  if (typeof peerStore.forceReconcile === "function") {
+    peerStore.forceReconcile();
+  } else if (typeof peerStore.invalidate === "function") {
+    peerStore.invalidate();
+  }
+  void refreshStatus({ notifyWindow: true });
 }
 
 async function refreshStatus({ notifyWindow = false } = {}) {
@@ -579,6 +597,7 @@ async function startDesktop() {
   await warmup;
   await refreshStatus();
   if (!IS_SMOKE) app.dock?.show();
+  powerMonitor.on("resume", refreshAfterWake);
   peerStore.onChange(() => {
     void refreshStatus();
   });

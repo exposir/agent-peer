@@ -343,4 +343,185 @@ describe("useOverviewStream bootId resume & ops-error", () => {
       vi.useRealTimers();
     }
   });
+
+  it("forces a fresh overview on manual refresh, reconnect recovery, and visibilitychange resync", async () => {
+    const sourceRef = stubEventSource();
+    const fetchSpy = vi.spyOn(api, "fetchOverview").mockResolvedValue({
+      ...makeOverview([]),
+      bootId: "boot-a",
+      revision: 4,
+      generatedAt: "2026-12-24T10:00:30.000Z",
+    });
+    const { result } = renderHook(() => useOverviewStream());
+    const source = sourceRef();
+
+    await act(async () => {
+      await result.current.refresh({ force: true });
+    });
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.any(AbortSignal), {
+      force: true,
+    });
+
+    fetchSpy.mockClear();
+    act(() => {
+      source.emit("error", {});
+    });
+    expect(result.current.connection).toBe("reconnecting");
+    await act(async () => {
+      source.emit("open", {});
+    });
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.any(AbortSignal), {
+      force: true,
+    });
+
+    fetchSpy.mockClear();
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.any(AbortSignal), {
+      force: true,
+    });
+  });
+
+  it("forces a fresh overview only when visibility transitions from hidden to visible and applies the state", async () => {
+    const sourceRef = stubEventSource();
+    let visibility: DocumentVisibilityState = "hidden";
+    const originalVisibility = Object.getOwnPropertyDescriptor(
+      document,
+      "visibilityState",
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    try {
+      const resumedTopic = makeTopic("t-resumed", "running", {
+        updatedAt: "2026-12-24T10:05:00.000Z",
+      });
+      const refreshed = {
+        ...makeOverview([resumedTopic]),
+        bootId: "boot-a",
+        revision: 9,
+        generatedAt: "2026-12-24T10:05:01.000Z",
+        concurrency: { running: 1, limit: 10 },
+      };
+      refreshed.stats = { ...refreshed.stats, running: 1 };
+      const fetchSpy = vi
+        .spyOn(api, "fetchOverview")
+        .mockResolvedValue(refreshed);
+
+      const { result } = renderHook(() => useOverviewStream());
+      const source = sourceRef();
+      const initialTopic = makeTopic("t-old", "failed", {
+        updatedAt: "2026-12-24T10:00:00.000Z",
+      });
+      const initial = {
+        ...makeOverview([initialTopic]),
+        bootId: "boot-a",
+        revision: 3,
+        generatedAt: "2026-12-24T10:00:00.000Z",
+        concurrency: { running: 0, limit: 10 },
+      };
+      act(() => {
+        source.emit("overview", initial, "boot-a:3");
+      });
+      expect(result.current.overview?.concurrency.running).toBe(0);
+
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(fetchSpy).toHaveBeenLastCalledWith(expect.any(AbortSignal), {
+        force: true,
+      });
+      await waitFor(() => {
+        expect(result.current.overview?.revision).toBe(9);
+      });
+      expect(result.current.overview?.topics[0]).toMatchObject({
+        name: "t-resumed",
+        status: "running",
+      });
+      expect(result.current.overview?.concurrency.running).toBe(1);
+      expect(result.current.overview?.stats.running).toBe(1);
+      expect(result.current.connection).toBe("live");
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(document, "visibilityState", originalVisibility);
+      } else {
+        delete (document as unknown as { visibilityState?: DocumentVisibilityState })
+          .visibilityState;
+      }
+    }
+  });
+
+  it("applies an SSE patch that flips a failed topic to running and updates Running counters", () => {
+    const sourceRef = stubEventSource();
+    const fetchSpy = vi
+      .spyOn(api, "fetchOverview")
+      .mockResolvedValue(makeOverview([]));
+    const { result } = renderHook(() => useOverviewStream());
+    const source = sourceRef();
+    const failedTopic = makeTopic("t-flip", "failed", {
+      updatedAt: "2026-12-24T10:00:00.000Z",
+    });
+    const base = {
+      ...makeOverview([failedTopic]),
+      bootId: "boot-patch",
+      revision: 7,
+      generatedAt: "2026-12-24T10:00:00.000Z",
+      concurrency: { running: 0, limit: 10 },
+    };
+    base.stats = { ...base.stats, running: 0 };
+    act(() => {
+      source.emit("overview", base, "boot-patch:7");
+    });
+    expect(result.current.overview?.topics[0].status).toBe("failed");
+    expect(result.current.overview?.concurrency.running).toBe(0);
+
+    const runningTopic = makeTopic("t-flip", "running", {
+      updatedAt: "2026-12-24T10:06:00.000Z",
+    });
+    act(() => {
+      source.emit(
+        "patch",
+        {
+          generatedAt: "2026-12-24T10:06:01.000Z",
+          revision: 8,
+          baseRevision: 7,
+          bootId: "boot-patch",
+          concurrency: { running: 1, limit: 10 },
+          stats: { ...base.stats, running: 1 },
+          upserts: [runningTopic],
+          removed: [],
+        },
+        "boot-patch:8",
+      );
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.current.overview?.revision).toBe(8);
+    expect(result.current.overview?.topics).toHaveLength(1);
+    expect(result.current.overview?.topics[0]).toMatchObject({
+      name: "t-flip",
+      status: "running",
+    });
+    expect(result.current.overview?.topics[0].running).not.toBeNull();
+    expect(result.current.overview?.concurrency.running).toBe(1);
+    expect(result.current.overview?.stats.running).toBe(1);
+    expect(result.current.connection).toBe("live");
+  });
 });

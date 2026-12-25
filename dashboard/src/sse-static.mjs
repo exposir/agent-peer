@@ -1,6 +1,6 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 ./peer-store.mjs 的 PeerStoreError 及 validRawFileName
 // [OUTPUT]: 导出 HTTP 安全响应头构造器（含严格 CSP）、sendJson/sendJsonBuffer/sendText、支持 bootId Last-Event-ID 续传与 ops-error 广播的 SSE 推流器及静态资源服务
-// [POS]: dashboard/src 的流式传输与静态资产托管层，支持 /api/events?mode=patch 增量帧推送与路径穿越防护
+// [POS]: dashboard/src 的流式传输与静态资产托管层，支持 /api/events?mode=patch 增量帧推送、异常连接清理与路径穿越防护
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import fs from "node:fs/promises";
@@ -103,23 +103,30 @@ function beginSse(req, res) {
   res.on("close", markClosed);
   res.on("error", markClosed);
 
+  const safeWrite = (chunk) => {
+    if (closed || res.writableEnded) return false;
+    try {
+      return res.write(chunk);
+    } catch {
+      closed = true;
+      return false;
+    }
+  };
+
   return {
     isClosed: () => closed || res.writableEnded,
     send(eventName, data, id = null) {
-      if (closed || res.writableEnded) return false;
       let frame = "";
       if (id !== null) frame += `id: ${id}\n`;
       frame += `event: ${eventName}\n`;
       frame += `data: ${JSON.stringify(data)}\n\n`;
-      return res.write(frame);
+      return safeWrite(frame);
     },
     sendFrame(frameBuffer) {
-      if (closed || res.writableEnded) return false;
-      return res.write(frameBuffer);
+      return safeWrite(frameBuffer);
     },
     ping() {
-      if (closed || res.writableEnded) return false;
-      return res.write(": ping\n\n");
+      return safeWrite(": ping\n\n");
     },
     end() {
       if (closed || res.writableEnded) return;
@@ -244,12 +251,14 @@ export async function serveOverviewStream(req, res, store, options, requestUrl) 
       : () => {};
   const overviewTimer = safeTimer(() => void emit(false), options.overviewIntervalMs, sse);
   const pingTimer = safeTimer(() => sse.ping(), options.heartbeatMs, sse);
-  res.on("close", () => {
+  const cleanup = () => {
     unsubscribe();
     unsubscribeOpsError();
     clearInterval(overviewTimer);
     clearInterval(pingTimer);
-  });
+  };
+  res.on("close", cleanup);
+  res.on("error", cleanup);
 }
 
 export async function serveTopicStream(req, res, store, topic, requestedFile, options) {
@@ -356,10 +365,12 @@ export async function serveTopicStream(req, res, store, topic, requestedFile, op
 
   const pollTimer = safeTimer(poll, options.streamIntervalMs, sse);
   const pingTimer = safeTimer(() => sse.ping(), options.heartbeatMs, sse);
-  res.on("close", () => {
+  const cleanup = () => {
     clearInterval(pollTimer);
     clearInterval(pingTimer);
-  });
+  };
+  res.on("close", cleanup);
+  res.on("error", cleanup);
 }
 
 export async function serveStatic(req, res, publicDir, pathname) {

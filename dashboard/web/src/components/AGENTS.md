@@ -5,8 +5,8 @@ submodules:
   ui/: Nova 风格基础按钮、徽章、分段器、空状态与模态框设计原语
 members:
   BoardView.tsx: 五列可拖拽看板主视图，支持列排序、置顶折叠、needs_you 注意力归列、长列虚拟窗口与异常锁一键清理
-  CanvasView.tsx: 无限编排画布容器，驱动平移缩放、视口裁剪、惰性指针捕获拖拽与模式切换
-  CanvasWorld.tsx: 无限画布世界层渲染器（编排簇框、SVG 贝塞尔连线、节点卡片）、缩略小地图与缩放 HUD
+  CanvasView.tsx: 无限编排画布容器，驱动平移缩放、视口裁剪、惰性指针捕获拖拽、模式切换与运行/待合入状态文案区分
+  CanvasWorld.tsx: 无限画布世界层渲染器（编排簇框、SVG 贝塞尔连线、节点卡片与 SHARED BOARD 三态徽标）、缩略小地图与缩放 HUD
   Dashboard.tsx: 顶层工作台布局容器，连接增量 SSE、深链同步、AI 摘要预取、快捷键与双栏伸缩面板
   FlowSubcomponents.tsx: 编排流原子展示组件集（拓扑节点卡、四阶段步进条、任务树行与黑板帖子卡片）
   FlowTimelineBoard.tsx: 编排流下半区同步并发泳道甘特图与共享黑板任务树/回复线程双栏面板

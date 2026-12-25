@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 图元类型、../lib/format 状态格式化与 ./ui/primitives 的 Badge
-// [OUTPUT]: 导出 CanvasWorld（GPU 世界层簇框/贝塞尔边/节点卡片渲染）、CanvasMinimap 与 CanvasHud 视口控件
+// [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 图元类型与执行态势判定、../lib/format 状态格式化与 ./ui/primitives 的 Badge
+// [OUTPUT]: 导出 CanvasWorld（GPU 世界层簇框/贝塞尔边/节点卡片渲染，含 SHARED BOARD 已收敛/协作中/已归档三态徽标）、CanvasMinimap 与 CanvasHud 视口控件
 // [POS]: dashboard/web/src/components 的无限画布渲染视图层，由 CanvasView 注入裁剪后的可见图元与拖拽回调
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -25,6 +25,7 @@ import {
 import type { LatestEventMap } from "../hooks/use-latest-events";
 import {
   bezierEdgePath,
+  isExecutingFamilyStatus,
   type CanvasCluster,
   type CanvasEdge,
   type CanvasGraph,
@@ -271,7 +272,15 @@ export function CanvasWorld({
 
             if (node.kind === "board" && node.topic && node.rollup) {
               const bs = node.topic.boardSummary;
-              const converged = Boolean(bs?.converged);
+              const convergeState = bs?.convergeState;
+              const converged =
+                Boolean(bs?.converged) || convergeState === "converged";
+              const boardBadge = converged
+                ? { tone: "green" as const, label: "已收敛" }
+                : isExecutingFamilyStatus(node.rollup.effectiveStatus) ||
+                    convergeState === "pending"
+                  ? { tone: "neutral" as const, label: "协作中" }
+                  : { tone: "neutral" as const, label: "已归档" };
               const posts = bs?.posts ?? 0;
               const tasksTotal = bs?.tasksTotal ?? 0;
               const tasksDone = bs?.tasksDone ?? 0;
@@ -300,8 +309,8 @@ export function CanvasWorld({
                       <Database className="h-3 w-3" />
                       SHARED BOARD
                     </span>
-                    <Badge tone={converged ? "green" : "neutral"} mono>
-                      {converged ? "已收敛" : "协作中"}
+                    <Badge tone={boardBadge.tone} mono>
+                      {boardBadge.label}
                     </Badge>
                   </div>
                   <div className="canvas-hub-stats font-mono tabular">

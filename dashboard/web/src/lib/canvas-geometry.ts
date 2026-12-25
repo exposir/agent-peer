@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ../types 的 TopicSummary/ScopeState、./hierarchy 的家族聚合类型与 ./host-scope 的宿主协调器规格
-// [OUTPUT]: 导出画布类型契约、尺寸网格常量、synthesizeHostFamily 宿主簇合成器、稳定排序比较器与贝塞尔连线/自适应视口算法
+// [OUTPUT]: 导出画布类型契约、尺寸网格常量、synthesizeHostFamily 宿主簇合成器、运行/待合入状态判定、稳定排序比较器与贝塞尔连线/自适应视口算法
 // [POS]: dashboard/web/src/lib 的无限画布几何与宿主合成纯函数底座，供 canvas-layout.ts 与 CanvasView 复用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -80,6 +80,8 @@ export interface CanvasGraph {
   bounds: CanvasBounds;
   counts: {
     activeClusters: number;
+    runningClusters: number;
+    pendingClusters: number;
     recentClusters: number;
     totalNodes: number;
     runningNodes: number;
@@ -334,6 +336,10 @@ export function compareStableClusters(
 
 export function isActiveFamilyStatus(status: TopicStatus): boolean {
   return ACTIVE_STATUSES.has(status);
+}
+
+export function isExecutingFamilyStatus(status: TopicStatus): boolean {
+  return status === "running" || status === "stalled" || status === "deadlock";
 }
 
 export function edgeToneForTopic(

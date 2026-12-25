@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ../lib/canvas-layout 布局引擎、../store/use-dashboard-store 全局筛选状态与 ./CanvasWorld 渲染子组件
-// [OUTPUT]: 导出 CanvasView 无限编排画布容器（驱动平移缩放、视口裁剪、惰性指针捕获拖拽与小地图投影）
+// [OUTPUT]: 导出 CanvasView 无限编排画布容器（驱动平移缩放、视口裁剪、惰性指针捕获拖拽、小地图投影与运行/待合入状态文案）
 // [POS]: dashboard/web/src/components 的第三视图主入口，与 BoardView、TreeView 并列挂载于 Dashboard 主舞台
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -517,6 +517,22 @@ export function CanvasView({
     Object.keys(clusterOffsets).length > 0;
   const gridSpacing = Math.max(12, Math.round(24 * viewport.scale));
   const zoomPercent = Math.round(viewport.scale * 100);
+  const runningClusters = graph.counts.runningClusters ?? 0;
+  const pendingClusters = graph.counts.pendingClusters ?? 0;
+  const activeRunLabel =
+    runningClusters > 0 && pendingClusters > 0
+      ? "运行/待合入"
+      : runningClusters > 0
+        ? "实时运行"
+        : pendingClusters > 0
+          ? "待合入"
+          : "实时运行";
+  const activeRunTone =
+    runningClusters > 0
+      ? "running"
+      : pendingClusters > 0
+        ? "pending"
+        : "idle";
 
   // Minimap coordinate mapping
   const minimap = useMemo(() => {
@@ -586,6 +602,9 @@ export function CanvasView({
       data-peer-canvas
       data-canvas-mode={canvasMode}
       data-canvas-clusters={graph.clusters.length}
+      data-canvas-running-clusters={runningClusters}
+      data-canvas-pending-clusters={pendingClusters}
+      data-canvas-active-tone={activeRunTone}
       data-canvas-scale={zoomPercent}
       style={{
         backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
@@ -620,11 +639,21 @@ export function CanvasView({
               canvasMode === "active" && "is-active",
             )}
             data-canvas-mode-btn="active"
+            data-canvas-active-tone={activeRunTone}
             aria-pressed={canvasMode === "active"}
             onClick={() => switchMode("active")}
           >
-            <Activity className="h-3 w-3 text-[var(--green)]" />
-            <span>实时运行</span>
+            <Activity
+              className={cn(
+                "h-3 w-3",
+                activeRunTone === "running"
+                  ? "text-[var(--green)]"
+                  : activeRunTone === "pending"
+                    ? "text-[var(--amber)]"
+                    : "",
+              )}
+            />
+            <span>{activeRunLabel}</span>
             <span className="canvas-pill-count font-mono tabular">
               {graph.counts.activeClusters}
             </span>
@@ -648,11 +677,16 @@ export function CanvasView({
         </div>
 
         <span className="canvas-telemetry-badge font-mono tabular">
-          {graph.counts.runningNodes > 0 ? (
+          {runningClusters > 0 ? (
             <>
               <span className="running-pulse" />
-              {graph.counts.runningNodes} 节点运行中
+              {graph.counts.runningNodes > 0
+                ? `${graph.counts.runningNodes} 节点运行中`
+                : `${runningClusters} 组运行中`}
+              {pendingClusters > 0 ? ` · ${pendingClusters} 组待合入` : ""}
             </>
+          ) : pendingClusters > 0 ? (
+            <>{pendingClusters} 组待合入 · 0 节点运行中</>
           ) : (
             <>{graph.clusters.length} 组编排 · 拖拽平移 / ⌘滚轮缩放</>
           )}

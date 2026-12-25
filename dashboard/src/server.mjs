@@ -322,7 +322,9 @@ async function handleApi(req, res, requestUrl, context) {
 
   if (segments[1] === "overview" && segments.length === 2) {
     assertGet(req);
-    const snapshot = await context.store.getOverviewSnapshot();
+    const forceParam = requestUrl.searchParams.get("force");
+    const force = forceParam === "1" || forceParam === "true";
+    const snapshot = await context.store.getOverviewSnapshot({ force });
     sendJsonBuffer(res, 200, snapshot.jsonBuffer);
     return;
   }
@@ -429,7 +431,7 @@ export function createServer(options = {}) {
   const overviewIntervalMs = options.overviewIntervalMs ?? 2000;
   const reconcileIntervalMs =
     options.reconcileIntervalMs ??
-    (overviewIntervalMs < 1000 ? Math.max(overviewIntervalMs * 2, 120) : 15_000);
+    (overviewIntervalMs < 1000 ? Math.max(overviewIntervalMs * 2, 120) : 5_000);
   const store =
     options.store ||
     new PeerStore({

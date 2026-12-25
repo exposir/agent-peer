@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,86 @@ func TestTopicHierarchyTranscriptStateAndUsage(t *testing.T) {
 	}
 	if got := TailUTF8("甲乙丙丁戊", 3); got != "丙丁戊" {
 		t.Fatalf("TailUTF8 UTF-8 rune cut failed: %q", got)
+	}
+}
+
+func TestTryMutexAndWriteLockOwnerPersistCompleteOwnerAndPID(t *testing.T) {
+	base := t.TempDir()
+	freshLock := filepath.Join(base, "fresh", "lock")
+	var stderr bytes.Buffer
+	if !TryMutex(freshLock, &stderr) {
+		t.Fatal("TryMutex failed on fresh lock")
+	}
+
+	takeoverLock := filepath.Join(base, "takeover", "lock")
+	if err := os.MkdirAll(takeoverLock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(takeoverLock, "pid"), []byte("99999999\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prevReaper := StaleReaper
+	StaleReaper = func(string, io.Writer) {}
+	defer func() { StaleReaper = prevReaper }()
+	if !TryMutex(takeoverLock, &stderr) {
+		t.Fatal("TryMutex failed to take over dead-PID lock")
+	}
+
+	directLock := filepath.Join(base, "direct", "lock")
+	if err := os.MkdirAll(directLock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeLockOwner(directLock)
+
+	myPID := os.Getpid()
+	wantStart, alive, startErr := PIDStartTime(myPID)
+	if startErr != nil || !alive || wantStart == "" {
+		t.Fatalf("PIDStartTime(%d) = (%q, %v, %v); test process must expose start fingerprint", myPID, wantStart, alive, startErr)
+	}
+
+	for _, lockDir := range []string{freshLock, takeoverLock, directLock} {
+		pidRaw, err := os.ReadFile(filepath.Join(lockDir, "pid"))
+		if err != nil {
+			t.Fatalf("%s: missing pid file: %v", lockDir, err)
+		}
+		if got := strings.TrimSpace(string(pidRaw)); got != strconv.Itoa(myPID) {
+			t.Fatalf("%s: pid = %q, want %d", lockDir, got, myPID)
+		}
+
+		ownerRaw, err := os.ReadFile(filepath.Join(lockDir, "owner"))
+		if err != nil {
+			t.Fatalf("%s: missing owner file: %v", lockDir, err)
+		}
+		ownerText := string(ownerRaw)
+		for _, prefix := range []string{"pid=", "start=", "created="} {
+			if !strings.Contains(ownerText, "\n"+prefix) && !strings.HasPrefix(ownerText, prefix) {
+				t.Fatalf("%s: owner missing %q line: %q", lockDir, prefix, ownerText)
+			}
+		}
+		kv := ParseKV(filepath.Join(lockDir, "owner"))
+		if kv["pid"] != strconv.Itoa(myPID) {
+			t.Fatalf("%s: parsed owner pid = %q, want %d", lockDir, kv["pid"], myPID)
+		}
+		if kv["start"] != wantStart {
+			t.Fatalf("%s: parsed owner start = %q, want %q", lockDir, kv["start"], wantStart)
+		}
+		created, err := strconv.ParseInt(kv["created"], 10, 64)
+		if err != nil || created < time.Now().Add(-2*time.Minute).Unix() || created > time.Now().Add(time.Minute).Unix() {
+			t.Fatalf("%s: created = %q is not a recent unix timestamp (err=%v)", lockDir, kv["created"], err)
+		}
+		if pid, ownerAlive := LockOwnerAlive(lockDir); !ownerAlive || pid != myPID {
+			t.Fatalf("%s: LockOwnerAlive = (%d, %v), want (%d, true)", lockDir, pid, ownerAlive, myPID)
+		}
+
+		entries, err := os.ReadDir(lockDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.Contains(entry.Name(), ".tmp.") {
+				t.Fatalf("%s: atomic write left temp residue %q", lockDir, entry.Name())
+			}
+		}
 	}
 }
 

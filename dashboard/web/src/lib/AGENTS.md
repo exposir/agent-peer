@@ -5,8 +5,8 @@ members:
   api.ts: 统一封装全部后端查询与全量 POST CSRF 加头请求客户端
   board-dnd.ts: 看板卡片置顶、重排与跨只读状态列拖拽落点裁决纯函数
   board.ts: 五列看板定义（含 needs_you 注意力归列）、家族状态上浮分列投影与三档展示范围（含子Peer/主任务/全部）过滤器
-  canvas-geometry.ts: 无限画布几何网格常量、宿主会话簇合成器、稳定时间排序与贝塞尔曲线/自适应视口算法
-  canvas-layout.ts: 无限画布多簇 DAG 网格自动排版引擎（统一承载 1..N 主从家族与宿主协调器拓扑）
+  canvas-geometry.ts: 无限画布几何网格常量、宿主会话簇合成器、运行与待合入状态判定、稳定时间排序与贝塞尔曲线/自适应视口算法
+  canvas-layout.ts: 无限画布多簇 DAG 网格自动排版引擎（统一承载 1..N 主从家族与宿主协调器拓扑，active 模式保持运行中单节点可见）
   deep-link.ts: 无极钻取路由栈（?topic=&stack=）与浏览器地址栏双向编解码纯函数
   dnd-collision.ts: 隔离列容器与卡片容器的 dnd-kit 复合碰撞检测策略
   filters.ts: 搜索词、Agent、仓库、needs_you/异常态多维过滤匹配器及下拉选项提取函数

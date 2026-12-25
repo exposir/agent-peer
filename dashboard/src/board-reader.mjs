@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 Node 内置 node:sqlite（DatabaseSync 只读连接，自动降级 JSONL/JSON）
-// [OUTPUT]: 导出 readBoard、readBoardSummaryFast、parseUsageEntries 与 isConvergePost 黑板/任务池/DAG 依赖读取器
+// [OUTPUT]: 导出 readBoard、readBoardSummaryFast（含 converged 布尔与 convergeState 三态）、parseUsageEntries 与 isConvergePost 黑板/任务池/DAG 依赖读取器
 // [POS]: dashboard/src 的黑板存储只读访问层，优先直读 board.db SQLite 并在缺失或损坏时回退镜像文件
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -448,11 +448,18 @@ export async function readBoardSummaryFast(dir, rootNames) {
     const status = trimOrNull(task.status);
     return status === "done" || status === "proved";
   }).length;
+  const converged = convergePost || (tasksTotal > 0 && tasksDone === tasksTotal);
+  const convergeState = converged
+    ? "converged"
+    : tasksTotal > 0
+      ? "pending"
+      : "none";
   const value = {
     posts,
     tasksTotal,
     tasksDone,
-    converged: convergePost || (tasksTotal > 0 && tasksDone === tasksTotal),
+    converged,
+    convergeState,
   };
   SUMMARY_CACHE.set(dir, { signature, value });
   return { ...value };

@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 ./store-parsers.mjs、./proc-inspector.mjs、./board-reader.mjs、./log-parser.mjs 与 ./topic-summarizer.mjs
-// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器）
+// [INPUT]: 依赖 ./store-parsers.mjs、./proc-inspector.mjs、./board-reader.mjs、./log-parser.mjs、./topic-summarizer.mjs 与 PeerStore 注入的 worktree 物理探针
+// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，结合物理探针区分 pending/branch-only/orphaned/unknown）
 // [POS]: dashboard/src 的单话题元数据、死锁/超时/失败分类、AI 摘要指纹与轮次归档采集层
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -167,12 +167,15 @@ export const topicCollectorMethods = {
     const usage =
       parseUsageJsonl(usageText) || parseStateUsage(topicState?.usage);
     const topicModel = parseLatestUsageModel(usageText);
-    const worktreeBranch = worktreeCleaned
+    const rawWorktreeBranch = worktreeCleaned
       ? null
       : trimOrNull(worktreeKv.branch) || trimOrNull(topicState?.branch);
-    const worktreePath = worktreeCleaned
+    const rawWorktreePath = worktreeCleaned
       ? null
       : trimOrNull(worktreeKv.path) || trimOrNull(topicState?.worktree);
+    let worktreeBranch = rawWorktreeBranch;
+    let worktreePath = rawWorktreePath;
+    let worktreeState = null;
     const metaMissing = !rootNames.has("meta");
     const rawAgent = latestLogName ? detectAgent(latestLogName) : null;
     const agent =
@@ -256,8 +259,15 @@ export const topicCollectorMethods = {
       ? await statOrNull(`${latestBase}.quota`)
       : null;
 
+    // TryMutex creates lock/ before writing pid; only a pidless lock without
+    // lock/info yet is a genuine in-flight acquisition window.
+    const startingLock = Boolean(lockExists && !lockPid && !trimOrNull(infoText));
     let running = null;
-    if (lockExists && !deadlock && (processMatches || processUnknown)) {
+    if (
+      lockExists &&
+      !deadlock &&
+      (startingLock || processMatches || processUnknown)
+    ) {
       const phase = trimOrNull(phaseKv.phase);
       const outputMode =
         trimOrNull(info.output_mode) ||
@@ -285,6 +295,7 @@ export const topicCollectorMethods = {
       );
       const suppressStalled =
         processUnknown ||
+        startingLock ||
         phase === "queue_resources" ||
         phase === "starting" ||
         phase === "finalizing" ||
@@ -385,7 +396,36 @@ export const topicCollectorMethods = {
       }
     }
 
-    const hasPendingWorktree = Boolean(worktreePath || worktreeBranch);
+    if (
+      !worktreeCleaned &&
+      (rawWorktreePath || rawWorktreeBranch) &&
+      !isResolvedMerged &&
+      !isResolvedClosed
+    ) {
+      const probed =
+        typeof this.probeWorktree === "function"
+          ? await this.probeWorktree({
+              worktreePath: rawWorktreePath,
+              worktreeBranch: rawWorktreeBranch,
+              worktreeRepo: trimOrNull(worktreeKv.repo),
+            })
+          : { state: "unknown" };
+      if (probed?.state === "orphaned") {
+        worktreePath = null;
+        worktreeBranch = null;
+        worktreeState = "orphaned";
+      } else if (probed?.state === "branch-only") {
+        worktreePath = null;
+        worktreeBranch = rawWorktreeBranch;
+        worktreeState = "branch-only";
+      } else if (probed?.state === "pending" || probed?.state === "unknown") {
+        worktreeState = probed.state;
+      }
+    }
+    const hasPendingWorktree =
+      worktreeState === "pending" ||
+      worktreeState === "branch-only" ||
+      worktreeState === "unknown";
     let status = "idle";
     if (deadlock) status = "deadlock";
     else if (running?.stalled) status = "stalled";
@@ -516,6 +556,7 @@ export const topicCollectorMethods = {
       project,
       worktreeBranch,
       worktreePath,
+      worktreeState,
       peerState,
       goal: overviewGoal,
       summary: overviewSummary,

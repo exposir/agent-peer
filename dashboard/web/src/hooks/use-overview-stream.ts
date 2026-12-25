@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 react 状态钩子、../lib/api 的 fetchOverview、../store/use-toast-store 与 ../types 的 Overview/OverviewPatch
-// [OUTPUT]: 导出 useOverviewStream 与 applyOverviewPatch，订阅 /api/events?mode=patch 增量 SSE 流，按 bootId 重置 revision 并在 ops-error 时弹出可关闭错误提示
+// [OUTPUT]: 导出 useOverviewStream 与 applyOverviewPatch，订阅 /api/events?mode=patch 增量 SSE 流，按 bootId 重置 revision，支持 force 刷新、重连与 visibilitychange 重同步并在 ops-error 时弹出可关闭错误提示
 // [POS]: dashboard/web/src/hooks 的全局概览实时数据泵，以 2KB 级差量补丁驱动整座看板零轮询刷新
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -91,6 +91,8 @@ export function useOverviewStream() {
   const timestampRef = useRef(Number.NEGATIVE_INFINITY);
   const lastEventIdRef = useRef<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
+  const reconnectingRef = useRef(false);
+  const lastVisibilityResyncRef = useRef(0);
 
   const acceptOverview = useCallback((value: Overview) => {
     const incomingBootId =
@@ -125,29 +127,56 @@ export function useOverviewStream() {
     setError(null);
   }, []);
 
-  const refresh = useCallback(async () => {
-    controllerRef.current?.abort();
-    controllerRef.current = new AbortController();
-    revisionRef.current = 0;
-    try {
-      lastEventIdRef.current = null;
-      acceptOverview(await fetchOverview(controllerRef.current.signal));
-    } catch (fetchError) {
-      if ((fetchError as Error).name === "AbortError") return;
-      setError(errorMessage(fetchError));
-    }
-  }, [acceptOverview]);
+  const refresh = useCallback(
+    async (options: { force?: boolean } = {}) => {
+      controllerRef.current?.abort();
+      controllerRef.current = new AbortController();
+      revisionRef.current = 0;
+      try {
+        lastEventIdRef.current = null;
+        acceptOverview(
+          await fetchOverview(controllerRef.current.signal, {
+            force: Boolean(options.force),
+          }),
+        );
+      } catch (fetchError) {
+        if ((fetchError as Error).name === "AbortError") return;
+        setError(errorMessage(fetchError));
+      }
+    },
+    [acceptOverview],
+  );
 
   useEffect(() => {
     // `/api/events?mode=patch` immediately streams `event: overview` on open,
     // followed by sub-kilobyte `event: patch` deltas (avoiding duplicate 700KB fetch on boot).
     const source = new EventSource("/api/events?mode=patch");
-    const onOpen = () => setConnection("live");
+    const onOpen = () => {
+      setConnection("live");
+      if (reconnectingRef.current) {
+        reconnectingRef.current = false;
+        void refresh({ force: true });
+      }
+    };
     const onError = () => {
+      reconnectingRef.current = true;
       setConnection("reconnecting");
       if (!overviewRef.current) {
         void refresh();
       }
+    };
+    const onVisibilityChange = () => {
+      if (
+        typeof document === "undefined" ||
+        document.visibilityState !== "visible"
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastVisibilityResyncRef.current < 1000) return;
+      lastVisibilityResyncRef.current = now;
+      reconnectingRef.current = false;
+      void refresh({ force: true });
     };
     const onOverview = (event: MessageEvent) => {
       try {
@@ -221,7 +250,9 @@ export function useOverviewStream() {
     source.addEventListener("overview", onOverview as EventListener);
     source.addEventListener("patch", onPatch as EventListener);
     source.addEventListener("ops-error", onOpsError as EventListener);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       controllerRef.current?.abort();
       source.close();
     };

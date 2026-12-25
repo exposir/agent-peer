@@ -630,7 +630,7 @@ expect '[[ ! -f "$PEER_HOME/current/S31none/qoder" && $(wc -l < "$PEER_HOME/topi
 expect 'grep -q "^qodercli -p 分支追问 -r $bq " "$CALLS"' "分支续聊用分支自己的会话"
 # 31b. fork 中文截断不得劈开多字节 UTF-8 字符
 PEER_FORK_CHARS=5 "$PEER" fork --scope S30 --name utf8 <<<"验证中文截断" >/dev/null 2>"$T/err"; rc=$?
-b31u="$m30.b1-utf8"
+b31u="$m30.b2-utf8"
 expect '[[ $rc -eq 0 && -f "$PEER_HOME/topics/$b31u/transcript.md" ]] && python3 -c "import sys; open(sys.argv[1],\"rb\").read().decode(\"utf-8\")" "$PEER_HOME/topics/$b31u/transcript.md"' "fork 按字符截断中文保持合法 UTF-8（实际 $rc）"
 
 # 32. merge：把任务和最终回答发回主话题会话；主话题忙时排队；不能重复合并
@@ -1184,13 +1184,13 @@ m46m="$(cat "$PEER_HOME/current/S46m/claude")"
 expect '[[ $? -eq 1 && ! -f "$PEER_HOME/topics/$m46m.b1-r1/merged" && ! -f "$PEER_HOME/topics/$par_anchor.b1-p1/merged" ]]' "跨主话题批量 merge 应退出 1 且不写 merged"
 # 多分支原始打包合并（无 --digest）：单轮主会话调用合入两路结论
 : > "$CALLS"
-"$PEER" merge "$m46m.b1-r1" "$m46m.b1-r2" --scope S46m <<<"两路核对无误" >/dev/null 2>&1; rc=$?
+"$PEER" merge "$m46m.b1-r1" "$m46m.b2-r2" --scope S46m <<<"两路核对无误" >/dev/null 2>&1; rc=$?
 expect '[[ $rc -eq 0 && $(grep -c "^claude " "$CALLS") -eq 1 ]]' "多分支打包 merge 仅触发 1 轮主会话调用（rc=$rc）"
-expect '[[ -f "$PEER_HOME/topics/$m46m.b1-r1/merged" && -f "$PEER_HOME/topics/$m46m.b1-r2/merged" ]] && grep -q "\[批量分支合并\]" "$PEER_HOME/topics/$m46m/transcript.md"' "多分支打包 merge 写入双方结论并标记 merged"
+expect '[[ -f "$PEER_HOME/topics/$m46m.b1-r1/merged" && -f "$PEER_HOME/topics/$m46m.b2-r2/merged" ]] && grep -q "\[批量分支合并\]" "$PEER_HOME/topics/$m46m/transcript.md"' "多分支打包 merge 写入双方结论并标记 merged"
 # 活跃主话题上显式 --no-ask：0 轮 LLM 调用本地记档
 : > "$CALLS"
-"$PEER" merge "$m46m.b1-r3" --scope S46m --digest --no-ask <<<"静默归档r3" >/dev/null 2>&1; rc=$?
-expect '[[ $rc -eq 0 && ! -s "$CALLS" && -f "$PEER_HOME/topics/$m46m.b1-r3/merged" ]]' "活跃主话题 merge --no-ask 零 LLM 调用完成归档（rc=$rc）"
+"$PEER" merge "$m46m.b3-r3" --scope S46m --digest --no-ask <<<"静默归档r3" >/dev/null 2>&1; rc=$?
+expect '[[ $rc -eq 0 && ! -s "$CALLS" && -f "$PEER_HOME/topics/$m46m.b3-r3/merged" ]]' "活跃主话题 merge --no-ask 零 LLM 调用完成归档（rc=$rc）"
 # 同一作用域已有干净的活跃主话题时，用 spawn --anchor 另起独立探路，merge --unmerged 能自动定位到该 anchor
 PEER_SPAWN_STAGGER=0 "$PEER" spawn dst --anchor --scope S46m <<'EOF' > "$T/sp46anc.out" 2>/dev/null
 @anc1
@@ -1321,7 +1321,7 @@ expect '[[ $rc_lo -eq 0 && -f "$R47/feat1.txt" && ! -d "$wt47_1" && -f "$PEER_HO
 
 # 47e. 合并冲突拦截与 drop 防护/--force 清理
 "$PEER" fork codex --from "$m47" --scope S47a --name wtconf --worktree <<<"冲突测试分支" >/dev/null 2>&1
-b47_c="$m47.b1-wtconf"
+b47_c="$m47.b2-wtconf"
 wt47_c="$(sed -n 's/^path=//p' "$PEER_HOME/topics/$b47_c/worktree" 2>/dev/null | head -1)"
 printf 'branch-change\n' > "$wt47_c/app.txt"
 git -C "$wt47_c" add app.txt && git -C "$wt47_c" commit -q -m "branch edit app"
@@ -1380,7 +1380,7 @@ expect 'python3 -c '\''import json,sys; d=json.loads(sys.stdin.read()); assert l
 
 # 47h. 从已关闭分支暖继承 fork --inherit <branch>（归属挂在主话题下保持平铺，但上下文继承源分支）
 "$PEER" fork codex --inherit "$b47_c" --scope S47a --name inherit1 <<<"接续已关闭冲突分支的思路" >/dev/null 2>&1; rc_inh=$?
-b47_inh="$m47.b1-inherit1"
+b47_inh="$m47.b3-inherit1"
 expect '[[ $rc_inh -eq 0 && "$(cat "$PEER_HOME/topics/$b47_inh/parent")" == "$m47" ]]' "从已关闭分支 fork --inherit 成功且归属挂在主话题下保持平铺（rc=$rc_inh）"
 expect 'grep -q "冲突测试分支" "$PEER_HOME/topics/$b47_inh/transcript.md"' "fork --inherit 自动继承源分支的上下文记录"
 
@@ -1391,7 +1391,7 @@ cat > "$BIN/claude_verify_fix" <<'EOF'
 EOF
 rm -f "$BIN/claude_verify_fix"
 "$PEER" fork codex --from "$m47" --scope S47a --name vfix --worktree <<<"实现待验证模块" >/dev/null 2>&1
-b47_vf="$m47.b1-vfix"
+b47_vf="$m47.b4-vfix"
 wt47_vf="$(sed -n 's/^path=//p' "$PEER_HOME/topics/$b47_vf/worktree" 2>/dev/null | head -1)"
 # 第一次验证必然失败（缺少 ok.flag）
 "$PEER" verify "$b47_vf" --cmd "test -f ok.flag" --scope S47a >/dev/null 2>&1; rc_vf1=$?

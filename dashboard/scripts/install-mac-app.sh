@@ -34,14 +34,16 @@ xattr -cr "$STAGING" 2>/dev/null || true
 SIGN_ID="${PEER_SIGN_ID:-}"
 if [[ -z "$SIGN_ID" ]]; then
   SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null \
-    | awk -F'"' '/"(Developer ID Application|Apple Development):/{print $2; exit}')"
+    | awk -F'"' '/"Developer ID Application:/{print $2; exit}')"
 fi
 
 if [[ -n "$SIGN_ID" && "$SIGN_ID" != "-" ]]; then
-  codesign --force --deep --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$STAGING" 2>/dev/null \
-    || codesign --force --deep --entitlements "$ENTITLEMENTS" --sign - "$STAGING"
+  codesign --force --deep --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$STAGING" 2>/dev/null \
+    || codesign --force --deep --sign - "$STAGING"
 else
-  codesign --force --deep --entitlements "$ENTITLEMENTS" --sign - "$STAGING"
+  # Local ad-hoc signing without Hardened Runtime must omit cs.* entitlements;
+  # otherwise macOS AMFI terminates Electron 45 with SIGKILL (exit 137) on boot.
+  codesign --force --deep --sign - "$STAGING"
 fi
 
 codesign --verify --deep --strict "$STAGING"
