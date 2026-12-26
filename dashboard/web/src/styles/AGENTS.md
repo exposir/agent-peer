@@ -3,6 +3,7 @@ level: L2
 parent: ../AGENTS.md
 members:
   board-tree.css: 五列看板、话题卡片、子分支折叠列表与层级树视图样式模块
+  canvas-dag.css: 空间 DAG 阶段头、沙盒域框、任务池节点卡、模式/轮次芯片、扩展连线与 Root/WORKTREE/READONLY 时序泳道样式模块
   canvas.css: 无限编排画布舞台、簇框、SVG 贝塞尔边、节点卡片、缩略小地图与缩放 HUD 样式模块
   flow-overview.css: 嵌入式编排视图容器、汇总指标头与四阶段步进条样式模块
   flow-timeline-board.css: 编排流同步并发泳道甘特图与共享黑板任务树/消息线程双栏样式模块

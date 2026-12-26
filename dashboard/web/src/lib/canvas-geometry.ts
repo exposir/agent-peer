@@ -1,9 +1,11 @@
-// [INPUT]: 依赖 ../types 的 TopicSummary/ScopeState、./hierarchy 的家族聚合类型与 ./host-scope 的宿主协调器规格
-// [OUTPUT]: 导出画布类型契约、尺寸网格常量、synthesizeHostFamily 宿主簇合成器、运行/待合入状态判定、稳定排序比较器与贝塞尔连线/自适应视口算法
-// [POS]: dashboard/web/src/lib 的无限画布几何与宿主合成纯函数底座，供 canvas-layout.ts 与 CanvasView 复用
+// [INPUT]: 依赖 ../types 的 TopicSummary/ScopeState/BoardTaskBrief/CanvasVisualMode、./format 的 CST 感知时间解析、./hierarchy 的家族聚合类型与 ./host-scope 的宿主协调器规格
+// [OUTPUT]: 导出画布类型契约（含 task/stage/zone/swimlane 槽位与多阶段任务泳道常量）、synthesizeHostFamily 宿主簇合成器、CST 感知的 timestampMs/stableCreatedMs、运行/待合入状态判定、稳定排序比较器、贝塞尔/互评弧线与自适应视口算法
+// [POS]: dashboard/web/src/lib 的无限画布几何与宿主合成纯函数底座，供 canvas-dag、canvas-swimlane、canvas-layout 与 CanvasView 复用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import type {
+  BoardTaskBrief,
+  CanvasVisualMode,
   ScopeState,
   TopicStatus,
   TopicSummary,
@@ -11,6 +13,8 @@ import type {
 } from "../types";
 import type { BoardScope } from "./board";
 import type { DashboardFilters } from "./filters";
+import { parsePeerTimestampMs } from "./format";
+export { parsePeerTimestampMs };
 import {
   type TopicFamilyCounts,
   type TopicFamilyRollup,
@@ -40,7 +44,7 @@ export interface CanvasCluster {
 
 export interface CanvasNode {
   id: string;
-  kind: "root" | "host" | "child" | "board";
+  kind: "root" | "host" | "child" | "board" | "task";
   clusterId: string;
   topic?: TopicSummary;
   rollup?: TopicFamilyRollup;
@@ -50,18 +54,69 @@ export interface CanvasNode {
   width: number;
   height: number;
   depth: number;
+  stage?: number;
+  task?: BoardTaskBrief;
   isSyntheticHost?: boolean;
   targetTopicName?: string;
 }
+
+export type CanvasEdgeKind =
+  | "dispatch"
+  | "board"
+  | "inherit"
+  | "stage-flow"
+  | "task-dep"
+  | "task-owner"
+  | "peer-arc";
 
 export interface CanvasEdge {
   id: string;
   clusterId: string;
   fromId: string;
   toId: string;
-  kind: "dispatch" | "board";
+  kind: CanvasEdgeKind;
   tone: "green" | "blue" | "red" | "amber" | "neutral";
   animated: boolean;
+  dashed?: boolean;
+  label?: string;
+  count?: number;
+}
+
+export interface CanvasStageHeader {
+  id: string;
+  clusterId: string;
+  depth: number;
+  stage: number;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CanvasSandboxZone {
+  id: string;
+  clusterId: string;
+  depth: number;
+  stage: number;
+  mode: "worktree" | "readonly";
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CanvasSwimlaneRow {
+  id: string;
+  clusterId: string;
+  topic: TopicSummary;
+  label: string;
+  roleLabel: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface CanvasBounds {
@@ -77,6 +132,10 @@ export interface CanvasGraph {
   clusters: CanvasCluster[];
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  stageHeaders: CanvasStageHeader[];
+  sandboxZones: CanvasSandboxZone[];
+  swimlanes: CanvasSwimlaneRow[];
+  visualMode: CanvasVisualMode;
   bounds: CanvasBounds;
   counts: {
     activeClusters: number;
@@ -90,6 +149,7 @@ export interface CanvasGraph {
 
 export interface CanvasLayoutOptions {
   mode: CanvasMode;
+  visualMode?: CanvasVisualMode;
   boardScope?: BoardScope;
   scopes?: readonly ScopeState[];
   recentLimit?: number;
@@ -98,22 +158,57 @@ export interface CanvasLayoutOptions {
   clusterOffsets?: Record<string, PointOffset>;
 }
 
+export interface RawClusterLayout {
+  id: string;
+  root: TopicSummary;
+  rollup: TopicFamilyRollup;
+  width: number;
+  height: number;
+  activeCount: number;
+  isLive: boolean;
+  isSyntheticHost?: boolean;
+  primaryTopicName: string;
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  stageHeaders: CanvasStageHeader[];
+  sandboxZones: CanvasSandboxZone[];
+  swimlanes: CanvasSwimlaneRow[];
+}
+
 export const ROOT_W = 286;
 export const ROOT_H = 134;
 export const CHILD_W = 264;
 export const CHILD_H = 104;
 export const BOARD_W = 212;
 export const BOARD_H = 114;
+export const TASK_W = 208;
+export const TASK_H = 66;
 
 export const COL_GAP = 72;
 export const SUBCOL_GAP = 24;
 export const ROW_GAP = 16;
+export const TASK_COL_GAP = 32;
+export const TASK_ROW_GAP = 12;
 export const CLUSTER_PAD_X = 24;
 export const CLUSTER_PAD_TOP = 46;
 export const CLUSTER_PAD_BOTTOM = 22;
 export const CLUSTER_GAP_X = 64;
 export const CLUSTER_GAP_Y = 52;
 export const MAX_SINGLE_COL_CHILDREN = 7;
+export const STAGE_GAP_MS = 180_000;
+export const STAGE_HEADER_H = 24;
+export const STAGE_HEADER_BAND = 46;
+export const ZONE_PAD_X = 8;
+export const ZONE_PAD_TOP = 6;
+export const ZONE_PAD_BOTTOM = 8;
+
+export const SWIMLANE_HEADER_W = 204;
+export const SWIMLANE_NODE_W = 204;
+export const SWIMLANE_NODE_H = 78;
+export const SWIMLANE_LANE_H = 104;
+export const SWIMLANE_LANE_GAP = 12;
+export const SWIMLANE_COL_GAP = 44;
+export const SWIMLANE_TRACK_OFFSET = 24;
 
 export const ACTIVE_STATUSES = new Set<TopicStatus>([
   "deadlock",
@@ -288,8 +383,8 @@ export function synthesizeHostFamily(
 }
 
 export function timestampMs(value: string | null | undefined): number {
-  const parsed = Date.parse(value || "");
-  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+  const parsed = parsePeerTimestampMs(value);
+  return parsed === null ? Number.NEGATIVE_INFINITY : parsed;
 }
 
 /**
@@ -303,8 +398,8 @@ export function stableCreatedMs(topic: TopicSummary): number {
   if (match) {
     const [, ymd, hms] = match;
     const iso = `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}T${hms.slice(0, 2)}:${hms.slice(2, 4)}:${hms.slice(4, 6)}`;
-    const parsed = Date.parse(iso);
-    if (Number.isFinite(parsed)) return parsed;
+    const parsed = parsePeerTimestampMs(iso);
+    if (parsed !== null) return parsed;
   }
   return Number.POSITIVE_INFINITY;
 }
@@ -397,7 +492,7 @@ export function computeFitViewport(
   const availW = Math.max(120, viewportW - padding * 2);
   const availH = Math.max(120, viewportH - padding * 2 - 44);
   const rawScale = Math.min(availW / bounds.width, availH / bounds.height);
-  const scale = Math.max(0.22, Math.min(1.05, Number(rawScale.toFixed(3))));
+  const scale = Math.max(0.08, Math.min(1.05, Number(rawScale.toFixed(3))));
   const scaledW = bounds.width * scale;
   const scaledH = bounds.height * scale;
   const x = Math.round((viewportW - scaledW) / 2 - bounds.minX * scale);
@@ -415,4 +510,52 @@ export function bezierEdgePath(
   const y2 = to.y + to.height / 2;
   const dx = Math.max(36, Math.abs(x2 - x1) * 0.48);
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+}
+
+export function peerArcPath(
+  from: Pick<CanvasNode, "x" | "y" | "width" | "height">,
+  to: Pick<CanvasNode, "x" | "y" | "width" | "height">,
+  curveOffset = 0,
+): { d: string; midX: number; midY: number } {
+  const sameColumn = Math.abs(from.x - to.x) < 60;
+  if (sameColumn) {
+    const topNode = from.y <= to.y ? from : to;
+    const botNode = from.y <= to.y ? to : from;
+    const distY = Math.abs(botNode.y - topNode.y);
+    if (distY <= CHILD_H + ROW_GAP + 16 && curveOffset === 0) {
+      const x1 = topNode.x + topNode.width / 2;
+      const y1 = topNode.y + topNode.height;
+      const x2 = botNode.x + botNode.width / 2;
+      const y2 = botNode.y;
+      return {
+        d: `M ${x1} ${y1} L ${x2} ${y2}`,
+        midX: Math.round((x1 + x2) / 2),
+        midY: Math.round((y1 + y2) / 2),
+      };
+    }
+    const x1 = from.x + from.width;
+    const y1 = from.y + from.height * 0.65;
+    const x2 = to.x + to.width;
+    const y2 = to.y + to.height * 0.35;
+    const bow = Math.max(18, Math.min(86, 26 + distY * 0.08 + curveOffset));
+    const cx = Math.max(x1, x2) + bow;
+    return {
+      d: `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`,
+      midX: Math.round(Math.max(x1, x2) + bow * 0.76),
+      midY: Math.round((y1 + y2) / 2 + curveOffset * 0.35),
+    };
+  }
+  const left = from.x <= to.x ? from : to;
+  const right = from.x <= to.x ? to : from;
+  const x1 = left.x + left.width * 0.85;
+  const y1 = left.y;
+  const x2 = right.x + right.width * 0.15;
+  const y2 = right.y;
+  const lift = Math.max(20, 36 + curveOffset);
+  const cy = Math.min(y1, y2) - lift;
+  return {
+    d: `M ${x1} ${y1} Q ${(x1 + x2) / 2} ${cy}, ${x2} ${y2}`,
+    midX: Math.round((x1 + x2) / 2),
+    midY: Math.round(cy + lift * 0.45),
+  };
 }

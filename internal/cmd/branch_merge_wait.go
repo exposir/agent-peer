@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/gitwt 变更合并器与 Inspect 探针、internal/store 锁检测与同包 branch_common.go 摘要拼装器
-// [OUTPUT]: 提供 cmdMerge（单支/全量多级自底向上合并、--land 着陆与 --unmerged --land 跳过已清理 worktree）、brPrecheckLand 孤立提示与 cmdWait 阻塞等待
+// [OUTPUT]: 提供 cmdMerge（单支/全量多级自底向上合并、--land 着陆与 --unmerged --land 跳过已清理 worktree）、幂等 stampLandedBranches、brPrecheckLand 孤立提示与 cmdWait 阻塞等待
 // [POS]: internal/cmd 的分支收敛与同步等待命令层，负责子分支结论回灌、Git 着陆预检与并发汇合
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -217,19 +217,9 @@ func (a *App) cmdMerge(args []string) int {
 		}
 		// Immediately stamp merged on all landed branches so even if a later archive/ask step fails,
 		// git-landed branches are never left stuck as unmerged.
-		stampLanded := func() {
-			ts := brNow()
-			for _, lb := range landedOK {
-				lbdir := a.topicDir(lb)
-				if !brFileExists(filepath.Join(lbdir, "merged")) {
-					_ = os.WriteFile(filepath.Join(lbdir, "merged"), []byte(ts+"\n"), 0o644)
-				}
-				_ = store.StateWrite(lbdir, "merged", 0, "", "已合入主仓")
-			}
-		}
 		defer func() {
 			if len(landedOK) > 0 {
-				stampLanded()
+				stampLandedBranches(a, landedOK)
 			}
 		}()
 	}
@@ -393,6 +383,20 @@ func (a *App) cmdMerge(args []string) int {
 	}
 	a.errf("[peer] 已合并 %d 个分支回 %s", len(branches), parent)
 	return 0
+}
+
+// stampLandedBranches marks each git-landed branch merged and syncs state.json
+// once; branches already carrying a merged marker are skipped to avoid double writes.
+func stampLandedBranches(a *App, landed []string) {
+	ts := brNow()
+	for _, lb := range landed {
+		lbdir := a.topicDir(lb)
+		if brFileExists(filepath.Join(lbdir, "merged")) {
+			continue
+		}
+		_ = os.WriteFile(filepath.Join(lbdir, "merged"), []byte(ts+"\n"), 0o644)
+		_ = store.StateWrite(lbdir, "merged", 0, "", "已合入主仓")
+	}
 }
 
 func (a *App) brPrecheckLand(lb string) int {

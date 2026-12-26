@@ -1,6 +1,6 @@
-// [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 图元类型与执行态势判定、../lib/format 状态格式化与 ./ui/primitives 的 Badge
-// [OUTPUT]: 导出 CanvasWorld（GPU 世界层簇框/贝塞尔边/节点卡片渲染，含 SHARED BOARD 已收敛/协作中/已归档三态徽标）、CanvasMinimap 与 CanvasHud 视口控件
-// [POS]: dashboard/web/src/components 的无限画布渲染视图层，由 CanvasView 注入裁剪后的可见图元与拖拽回调
+// [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 图元类型与执行态势判定、../lib/canvas-dag 任务状态色调、../lib/format 状态格式化、./CanvasDagOverlays 的边层/域框/任务卡/芯片与 ./ui/primitives 的 Badge
+// [OUTPUT]: 导出 CanvasWorld（GPU 世界层簇框、阶段与沙盒域背景、SVG 贝塞尔/互评弧边层、任务池节点卡与 SHARED BOARD 三态徽标）、CanvasMinimap 与 CanvasHud 视口控件
+// [POS]: dashboard/web/src/components 的无限画布 DAG 渲染视图层，由 CanvasView 注入裁剪后的可见图元与拖拽回调
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import { type PointerEvent as ReactPointerEvent } from "react";
@@ -23,13 +23,15 @@ import {
 } from "lucide-react";
 
 import type { LatestEventMap } from "../hooks/use-latest-events";
+import { taskStatusTone } from "../lib/canvas-dag";
 import {
-  bezierEdgePath,
   isExecutingFamilyStatus,
   type CanvasCluster,
   type CanvasEdge,
   type CanvasGraph,
   type CanvasNode,
+  type CanvasSandboxZone,
+  type CanvasStageHeader,
 } from "../lib/canvas-layout";
 import {
   formatDuration,
@@ -44,6 +46,12 @@ import { shortChildLabel } from "../lib/hierarchy";
 import { formatCostUsd, formatTokens } from "../lib/orchestration";
 import { cn } from "../lib/utils";
 import type { TopicSummary } from "../types";
+import {
+  CanvasDagBackdrop,
+  CanvasEdgeLayer,
+  CanvasTaskCard,
+  CanvasTopicChips,
+} from "./CanvasDagOverlays";
 import { Badge } from "./ui/primitives";
 
 export const MINIMAP_W = 192;
@@ -78,6 +86,8 @@ export function CanvasWorld({
   visibleClusters,
   visibleEdges,
   visibleNodes,
+  visibleStageHeaders = [],
+  visibleSandboxZones = [],
   nodeMap,
   selectedTopic,
   latestEvents,
@@ -89,6 +99,8 @@ export function CanvasWorld({
   visibleClusters: CanvasCluster[];
   visibleEdges: CanvasEdge[];
   visibleNodes: CanvasNode[];
+  visibleStageHeaders?: CanvasStageHeader[];
+  visibleSandboxZones?: CanvasSandboxZone[];
   nodeMap: Map<string, CanvasNode>;
   selectedTopic: string | null;
   latestEvents: LatestEventMap;
@@ -161,34 +173,30 @@ export function CanvasWorld({
             );
           })}
 
-          {/* Dynamic Bezier SVG Edges Layer */}
-          <svg
-            className="canvas-edges-svg"
-            overflow="visible"
-            aria-hidden="true"
-          >
-            {visibleEdges.map((edge) => {
-              const from = nodeMap.get(edge.fromId);
-              const to = nodeMap.get(edge.toId);
-              if (!from || !to) return null;
-              const d = bezierEdgePath(from, to);
-              return (
-                <path
-                  key={edge.id}
-                  d={d}
-                  className={cn(
-                    "canvas-edge",
-                    `kind-${edge.kind}`,
-                    `tone-${edge.tone}`,
-                    edge.animated && "is-animated",
-                  )}
-                />
-              );
-            })}
-          </svg>
+          <CanvasDagBackdrop
+            stageHeaders={visibleStageHeaders}
+            sandboxZones={visibleSandboxZones}
+          />
+
+          <CanvasEdgeLayer
+            edges={visibleEdges}
+            nodeMap={nodeMap}
+            stageHeaders={visibleStageHeaders}
+          />
 
           {/* Draggable Orchestration Nodes */}
           {visibleNodes.map((node) => {
+            if (node.kind === "task" && node.task) {
+              return (
+                <CanvasTaskCard
+                  key={node.id}
+                  node={node}
+                  onPointerDown={startNodeDrag}
+                  onClick={handleNodeClick}
+                />
+              );
+            }
+
             if (node.kind === "host" && node.topic && node.rollup) {
               const hostTopic = node.topic;
               const tone = statusTone(node.rollup.effectiveStatus);
@@ -416,6 +424,7 @@ export function CanvasWorld({
                           : node.rollup.counts.total}
                       </Badge>
                     ) : null}
+                    <CanvasTopicChips topic={topic} includeMode={!isRoot} />
                   </div>
                   <span className="canvas-node-agent font-mono">
                     <Bot className="h-3 w-3" />
@@ -524,9 +533,11 @@ export function CanvasChrome({
               const tone =
                 node.kind === "board"
                   ? "blue"
-                  : node.topic
-                    ? topicStatusTone(node.topic)
-                    : statusTone("idle");
+                  : node.kind === "task" && node.task
+                    ? taskStatusTone(node.task.status)
+                    : node.topic
+                      ? topicStatusTone(node.topic)
+                      : statusTone("idle");
               return (
                 <rect
                   key={node.id}

@@ -117,6 +117,30 @@ describe("dashboard preferences store", () => {
     expect(useDashboardStore.getState().selectedTopic).toBe("root");
   });
 
+  it("prunes missing topics from both the current stack and navigation history", () => {
+    const store = useDashboardStore.getState();
+    store.setSelectedTopic("gone-topic");
+    store.setSelectedTopic("root");
+    store.pushTopic("root.b1", 0);
+    store.pushTopic("root.b1.gone", 1);
+
+    store.pruneMissingTopics(new Set(["root", "root.b1"]));
+    const next = useDashboardStore.getState();
+    expect(next.topicStack).toEqual(["root", "root.b1"]);
+    expect(next.selectedTopic).toBe("root.b1");
+    expect(next.navHistory.flat()).not.toContain("gone-topic");
+    expect(next.navHistory.flat()).not.toContain("root.b1.gone");
+    expect(next.navHistory.length).toBeGreaterThan(0);
+    expect(next.navIndex).toBeGreaterThanOrEqual(0);
+    expect(next.navIndex).toBeLessThan(next.navHistory.length);
+
+    next.goBack();
+    expect(useDashboardStore.getState().topicStack).toEqual(["root"]);
+    expect(useDashboardStore.getState().topicStack.flat()).not.toContain(
+      "gone-topic",
+    );
+  });
+
   it("never closes the right pane when clicking the left pane's own topic or drilling back to an ancestor", () => {
     const store = useDashboardStore.getState();
     store.setSelectedTopic("b1-tech-ai");
@@ -162,5 +186,24 @@ describe("dashboard preferences store", () => {
       "b1-tech-ai",
       "b1-world-geopolitics",
     ]);
+  });
+
+  it("defaults canvasVisualMode to dag, persists swimlane and normalizes invalid persisted values", () => {
+    const store = useDashboardStore.getState();
+    expect(store.canvasVisualMode).toBe("dag");
+    store.setCanvasVisualMode("swimlane");
+    expect(useDashboardStore.getState().canvasVisualMode).toBe("swimlane");
+
+    const partialize = useDashboardStore.persist.getOptions().partialize;
+    expect(partialize?.(useDashboardStore.getState())).toMatchObject({
+      canvasVisualMode: "swimlane",
+    });
+
+    const merge = useDashboardStore.persist.getOptions().merge!;
+    const merged = merge(
+      { canvasVisualMode: "unknown-mode" },
+      useDashboardStore.getState(),
+    ) as { canvasVisualMode: string };
+    expect(merged.canvasVisualMode).toBe("dag");
   });
 });

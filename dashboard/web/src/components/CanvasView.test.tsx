@@ -418,4 +418,200 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
     expect(stage.getAttribute("data-canvas-running-clusters")).toBe("0");
     expect(stage.getAttribute("data-canvas-pending-clusters")).toBe("1");
   });
+  it("renders staged columns, sandbox zones, board task DAG cards, chips and peer arcs", async () => {
+    const user = userEvent.setup();
+    const tasks = [
+      {
+        id: 1,
+        title: "采集模块骨架",
+        status: "done",
+        owner: "dag-root.b1",
+      },
+      {
+        id: 2,
+        title: "接入任务 DAG",
+        status: "claimed",
+        owner: "dag-root.b5",
+        dependsOn: [1],
+      },
+    ];
+    const topics = [
+      makeTopic("dag-root", "running", {
+        displayTitle: "编排画布主任务",
+        branches: [
+          "dag-root.b1",
+          "dag-root.b2",
+          "dag-root.b3",
+          "dag-root.b4",
+          "dag-root.b5",
+        ],
+        hasBoard: true,
+        boardSummary: {
+          posts: 6,
+          tasksTotal: 2,
+          tasksDone: 1,
+          converged: false,
+          convergeState: "pending",
+          tasks,
+          peerLinks: [
+            {
+              fromTopic: "dag-root.b1",
+              toTopic: "dag-root.b2",
+              kind: "review",
+              count: 2,
+            },
+          ],
+        },
+      }),
+      makeTopic("dag-root.b1", "running", {
+        parent: "dag-root",
+        created: "2026-12-24T10:00:00Z",
+        sandboxMode: "worktree",
+        turns: 1,
+      }),
+      makeTopic("dag-root.b2", "running", {
+        parent: "dag-root",
+        created: "2026-12-24T10:00:00Z",
+        sandboxMode: "worktree",
+        turns: 2,
+      }),
+      makeTopic("dag-root.b3", "running", {
+        parent: "dag-root",
+        created: "2026-12-24T10:00:00Z",
+        sandboxMode: "readonly",
+      }),
+      makeTopic("dag-root.b4", "running", {
+        parent: "dag-root",
+        created: "2026-12-24T10:00:00Z",
+        sandboxMode: "readonly",
+      }),
+      makeTopic("dag-root.b5", "running", {
+        parent: "dag-root",
+        created: "2026-12-24T10:00:00Z",
+        sandboxMode: "worktree",
+      }),
+    ];
+    const onSelect = vi.fn();
+    const { container } = render(
+      <CanvasView
+        topics={topics}
+        latestEvents={{}}
+        onSelect={onSelect}
+      />,
+    );
+
+    expect(screen.getByText("阶段 1")).toBeVisible();
+    expect(screen.getByText("阶段 2")).toBeVisible();
+    expect(
+      container.querySelectorAll("[data-canvas-stage-header]"),
+    ).toHaveLength(2);
+    expect(screen.getByText("WORKTREE 隔离写域")).toBeVisible();
+    expect(screen.getByText("READONLY 只读域")).toBeVisible();
+    expect(
+      container.querySelectorAll('[data-canvas-sandbox-zone="worktree"]'),
+    ).toHaveLength(1);
+    expect(
+      container.querySelectorAll('[data-canvas-sandbox-zone="readonly"]'),
+    ).toHaveLength(1);
+
+    const taskCards = container.querySelectorAll('[data-canvas-kind="task"]');
+    expect(taskCards).toHaveLength(2);
+    expect(screen.getByText("T#1")).toBeVisible();
+    expect(screen.getByText("T#2")).toBeVisible();
+    const taskTwo = container.querySelector(
+      '[data-canvas-node="task:dag-root:2"]',
+    ) as HTMLElement;
+    expect(taskTwo.getAttribute("data-canvas-task-status")).toBe("claimed");
+    expect(within(taskTwo).getByText("接入任务 DAG")).toBeVisible();
+    expect(within(taskTwo).getByText("b5")).toBeVisible();
+    expect(within(taskTwo).getByText("deps #1")).toBeVisible();
+
+    expect(
+      container.querySelectorAll('[data-canvas-edge-kind="task-dep"]'),
+    ).toHaveLength(1);
+    expect(
+      container.querySelectorAll('[data-canvas-edge-kind="task-owner"]'),
+    ).toHaveLength(2);
+    const peerArc = container.querySelector(
+      '[data-canvas-edge-kind="peer-arc"]',
+    ) as SVGPathElement;
+    expect(peerArc).toBeTruthy();
+    expect(screen.getByText("review · 2")).toBeVisible();
+
+    const b2Card = container.querySelector(
+      '[data-canvas-node="dag-root.b2"]',
+    ) as HTMLElement;
+    expect(within(b2Card).getByText("WORKTREE")).toBeVisible();
+    expect(within(b2Card).getByText("R2")).toBeVisible();
+    const b3Card = container.querySelector(
+      '[data-canvas-node="dag-root.b3"]',
+    ) as HTMLElement;
+    expect(within(b3Card).getByText("READONLY")).toBeVisible();
+
+    await user.click(taskTwo);
+    expect(onSelect).toHaveBeenCalledWith("dag-root");
+  });
+
+  it("switches between 空间 DAG and 时序泳道 views from the top toolbar", async () => {
+    const user = userEvent.setup();
+    const topics = [
+      makeTopic("swim-root", "running", {
+        displayTitle: "双视图主任务",
+        branches: ["swim-root.b1", "swim-root.b2"],
+      }),
+      makeTopic("swim-root.b1", "running", {
+        parent: "swim-root",
+        created: "2026-12-24T10:00:00Z",
+        sandboxMode: "worktree",
+      }),
+      makeTopic("swim-root.b2", "running", {
+        parent: "swim-root",
+        created: "2026-12-24T10:05:00Z",
+        sandboxMode: "readonly",
+      }),
+    ];
+    const { container } = render(
+      <CanvasView topics={topics} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+
+    const stage = container.querySelector("[data-peer-canvas]") as HTMLElement;
+    expect(stage.getAttribute("data-canvas-visual-mode")).toBe("dag");
+    expect(container.querySelector("[data-canvas-swimlane]")).toBeNull();
+    expect(
+      container.querySelectorAll("[data-canvas-stage-header]"),
+    ).toHaveLength(2);
+
+    await user.click(
+      screen.getByRole("button", { name: /时序泳道/ }),
+    );
+    expect(useDashboardStore.getState().canvasVisualMode).toBe("swimlane");
+    expect(stage.getAttribute("data-canvas-visual-mode")).toBe("swimlane");
+    expect(container.querySelector("[data-canvas-swimlane]")).toBeTruthy();
+    const roles = [
+      ...container.querySelectorAll<HTMLElement>("[data-canvas-lane-role]"),
+    ].map((el) => el.getAttribute("data-canvas-lane-role"));
+    expect(roles).toEqual(["ROOT", "WORKTREE", "READONLY"]);
+    expect(
+      container.querySelectorAll("[data-canvas-stage-header]"),
+    ).toHaveLength(2);
+    expect(
+      container.querySelectorAll("[data-canvas-swimlane-node]"),
+    ).toHaveLength(3);
+    const laneB1 = container.querySelector(
+      '[data-canvas-node="swim-root.b1"]',
+    ) as HTMLElement;
+    const laneB2 = container.querySelector(
+      '[data-canvas-node="swim-root.b2"]',
+    ) as HTMLElement;
+    expect(parseFloat(laneB2.style.left)).toBeGreaterThan(
+      parseFloat(laneB1.style.left),
+    );
+
+    await user.click(screen.getByRole("button", { name: /空间 DAG/ }));
+    expect(useDashboardStore.getState().canvasVisualMode).toBe("dag");
+    expect(container.querySelector("[data-canvas-swimlane]")).toBeNull();
+    expect(
+      container.querySelector('[data-canvas-node="swim-root.b2"]'),
+    ).toBeTruthy();
+  });
 });

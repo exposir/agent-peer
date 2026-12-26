@@ -468,6 +468,74 @@ describe("useOverviewStream bootId resume & ops-error", () => {
     }
   });
 
+  it("does not let an SSE patch abort an in-flight force refresh with a non-force refresh", async () => {
+    const sourceRef = stubEventSource();
+    const signals: AbortSignal[] = [];
+    let resolveForce!: (value: Overview) => void;
+    const fetchSpy = vi
+      .spyOn(api, "fetchOverview")
+      .mockImplementation((signal, options) => {
+        if (signal) signals.push(signal);
+        if (options?.force) {
+          return new Promise<Overview>((resolve) => {
+            resolveForce = resolve;
+          });
+        }
+        return Promise.resolve(makeOverview([]));
+      });
+    const { result } = renderHook(() => useOverviewStream());
+    const source = sourceRef();
+    const initial: Overview = {
+      ...makeOverview([]),
+      bootId: "boot-force",
+      revision: 10,
+      generatedAt: "2026-12-24T10:00:00.000Z",
+    };
+    act(() => {
+      source.emit("overview", initial, "boot-force:10");
+    });
+
+    let pending: Promise<void>;
+    act(() => {
+      pending = result.current.refresh({ force: true });
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(signals[0].aborted).toBe(false);
+
+    // A mismatched patch arrives while the force fetch is still in flight.
+    act(() => {
+      source.emit(
+        "patch",
+        {
+          generatedAt: "2026-12-24T10:00:01.000Z",
+          revision: 11,
+          baseRevision: 10,
+          bootId: "boot-force",
+          upserts: [],
+          removed: [],
+        },
+        "boot-force:11",
+      );
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(signals[0].aborted).toBe(false);
+
+    const forcedOverview: Overview = {
+      ...makeOverview([makeTopic("t-force", "idle")]),
+      bootId: "boot-force",
+      revision: 12,
+      generatedAt: "2026-12-24T10:00:02.000Z",
+    };
+    await act(async () => {
+      resolveForce(forcedOverview);
+      await pending!;
+    });
+    expect(result.current.overview?.revision).toBe(12);
+    expect(result.current.overview?.topics.map((topic) => topic.name)).toEqual([
+      "t-force",
+    ]);
+  });
+
   it("applies an SSE patch that flips a failed topic to running and updates Running counters", () => {
     const sourceRef = stubEventSource();
     const fetchSpy = vi

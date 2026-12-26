@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 @dnd-kit/core、../hooks/use-topic-detail、./InspectorLiveTab、./InspectorTabs、./InspectorComposer 与懒加载 ./FlowView
-// [OUTPUT]: 导出 Inspector 单实例飞书式无极钻取详情抽屉（含前进后退、层级滚动记忆、标签拖拽排序、静默详情刷新、交互控制面与运维确认弹窗）
+// [OUTPUT]: 导出 Inspector 单实例飞书式无极钻取详情抽屉（含前进后退、层级滚动记忆、标签拖拽排序、随黑板与 worktree 状态刷新的静默详情、交互控制面与运维确认弹窗）
 // [POS]: dashboard/web/src/components 的右侧详情主容器，由 InspectorDock 注入路由栈上下文与展开态控制
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -166,8 +166,14 @@ export function Inspector({
     moveInspectorTab(active.id as InspectorTab, over.id as InspectorTab);
   }
   const summary = topics.find((topic) => topic.name === selectedTopic) || null;
+  const boardSignal = summary?.boardSummary
+    ? `:${summary.boardSummary.posts}:${summary.boardSummary.tasksDone}/${summary.boardSummary.tasksTotal}:${summary.boardSummary.convergeState ?? ""}`
+    : "";
+  const worktreeSignal = summary?.worktreeState
+    ? `:${summary.worktreeState}`
+    : "";
   const detailRefreshSignal = summary
-    ? `${summary.status}:${summary.turns}:${summary.running?.latestLogFile || ""}`
+    ? `${summary.status}:${summary.turns}:${summary.running?.latestLogFile || ""}${boardSignal}${worktreeSignal}`
     : null;
   const { detail, loading, error, reload } = useTopicDetail(
     selectedTopic,
@@ -220,7 +226,7 @@ export function Inspector({
     for (const item of topics) {
       if (item.name === rootName || item.parent === rootName) {
         parts.push(
-          `${item.name}:${item.status}:${item.updatedAt ?? ""}:${item.turns}:${item.boardSummary?.posts ?? 0}:${item.boardSummary?.tasksDone ?? 0}`,
+          `${item.name}:${item.status}:${item.updatedAt ?? ""}:${item.turns}:${item.boardSummary?.posts ?? 0}:${item.boardSummary?.tasksDone ?? 0}/${item.boardSummary?.tasksTotal ?? 0}:${item.boardSummary?.convergeState ?? ""}:${item.worktreeState ?? ""}`,
         );
       }
     }
@@ -675,6 +681,7 @@ export function Inspector({
             }
           >
             <FlowView
+              key={topic.name}
               topics={topics}
               selectedTopic={topic.name}
               highlightedTopic={highlightedTopic}

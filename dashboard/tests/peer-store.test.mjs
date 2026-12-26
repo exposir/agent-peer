@@ -9,7 +9,7 @@ import {
   detectAgent,
   parseLogText,
 } from "../src/log-parser.mjs";
-import { parseUsageEntries } from "../src/board-reader.mjs";
+import { parseUsageEntries, readBoardSummaryFast } from "../src/board-reader.mjs";
 import {
   PeerStore,
   STALLED_THRESHOLD_SEC,
@@ -1519,6 +1519,11 @@ test("overview adds closedAt/mergedAt/hasBoard/boardSummary and keeps stats.usag
     tasksDone: 1,
     converged: true,
     convergeState: "converged",
+    tasks: [
+      { id: 1, parentId: null, dependsOn: [], title: "", status: "proved", owner: null },
+      { id: 2, parentId: null, dependsOn: [], title: "", status: "open", owner: null },
+    ],
+    peerLinks: [],
   });
   assert.equal(byName["discuss-20261222-100000"].closedAt, null);
   assert.equal(byName["discuss-20261222-100000"].mergedAt, null);
@@ -1543,6 +1548,8 @@ test("overview adds closedAt/mergedAt/hasBoard/boardSummary and keeps stats.usag
     tasksDone: 0,
     converged: false,
     convergeState: "none",
+    tasks: [],
+    peerLinks: [],
   });
   assert.equal(byName["plain-topic"].hasBoard, false);
   assert.equal(byName["plain-topic"].boardSummary, null);
@@ -2323,4 +2330,349 @@ test("stalled and deadlock detection avoid false positives for queued/buffered/c
   const rawPayload = await store.getRaw("anchor-topic", "002-claude.log");
   assert.equal(rawPayload.events.length, 1);
   assert.equal(rawPayload.events[0].detail, "FINAL_NO_NL");
+});
+
+test("semantic updatedAt adopts state.updated_at/logs and ignores dir/meta/branches mtime noise", async (t) => {
+  const { peerHome } = await fixture(t);
+  const now = Date.parse("2026-12-25T12:00:00.000Z");
+  const dir = path.join(peerHome, "topics", "semantic-ts");
+  await write(
+    path.join(dir, "meta"),
+    "agent=claude\nsession=s1\ncwd=/work/r\ncreated=2026-12-01 10:00\n",
+  );
+  const stateUpdated = "2026-12-20 10:00:00 CST";
+  await write(
+    path.join(dir, "state.json"),
+    JSON.stringify({
+      topic: "semantic-ts",
+      status: "waiting",
+      last_rc: 0,
+      updated_at: stateUpdated,
+    }),
+  );
+  await write(path.join(dir, "raw", "001-claude.log"), "round one\n");
+  await write(path.join(dir, "raw", "001-claude.log.answer"), "ok\n");
+  const logMs = Date.parse("2026-12-21T10:00:00+08:00");
+  await setMtime(path.join(dir, "raw", "001-claude.log"), logMs);
+  await setMtime(path.join(dir, "state.json"), now - 1000);
+  await setMtime(path.join(dir, "meta"), now);
+  await write(path.join(dir, "branches"), "semantic-ts.b1\n");
+  await setMtime(path.join(dir, "branches"), now);
+  await setMtime(dir, now);
+
+  const fallbackDir = path.join(peerHome, "topics", "created-fallback");
+  const createdText = "2026-12-01 10:00";
+  await write(
+    path.join(fallbackDir, "meta"),
+    `agent=claude\nsession=s2\ncwd=/work/r\ncreated=${createdText}\n`,
+  );
+  await setMtime(path.join(fallbackDir, "meta"), now);
+  await setMtime(fallbackDir, now);
+
+  const store = new PeerStore({
+    peerHome,
+    now: () => new Date(now),
+    procInspector: inspectorFor(),
+  });
+  const detail = await store.getTopic("semantic-ts");
+  assert.equal(detail.topic.updatedAt, new Date(logMs).toISOString());
+
+  await fs.rm(path.join(dir, "raw", "001-claude.log"));
+  await setMtime(dir, now);
+  const afterLogRemoved = await store.getTopic("semantic-ts");
+  assert.equal(
+    afterLogRemoved.topic.updatedAt,
+    new Date(Date.UTC(2026, 11, 20, 2, 0, 0)).toISOString(),
+  );
+
+  const fallback = await store.getTopic("created-fallback");
+  assert.equal(
+    fallback.topic.updatedAt,
+    new Date(2026, 11, 1, 10, 0, 0).toISOString(),
+  );
+});
+
+test("compressed .log.gz turn logs keep turns, failureReason, round detail and orchestration stats", async (t) => {
+  const { peerHome } = await fixture(t);
+  const okDir = path.join(peerHome, "topics", "gz-ok");
+  await write(path.join(okDir, "meta"), "agent=claude\nsession=s1\ncwd=/work/r\n");
+  await write(
+    path.join(okDir, "state.json"),
+    JSON.stringify({ topic: "gz-ok", status: "waiting", last_rc: 0 }),
+  );
+  await write(path.join(okDir, "raw", "001-claude.log.gz"), "compressed-bytes\n");
+  await write(path.join(okDir, "raw", "001-claude.log.answer"), "answer text\n");
+
+  const errDir = path.join(peerHome, "topics", "gz-err");
+  await write(path.join(errDir, "meta"), "agent=codex\nsession=s2\ncwd=/work/r\n");
+  await write(
+    path.join(errDir, "state.json"),
+    JSON.stringify({ topic: "gz-err", status: "needs_you", last_rc: 2 }),
+  );
+  await write(path.join(errDir, "raw", "001-codex.log.gz"), "compressed\n");
+  await write(path.join(errDir, "raw", "001-codex.log.err"), "fatal compressed boom\n");
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const okDetail = await store.getTopic("gz-ok");
+  assert.equal(okDetail.topic.turns, 1);
+  assert.equal(okDetail.topic.status, "idle");
+  assert.equal(okDetail.topic.failureReason, null);
+  assert.equal(okDetail.rounds.length, 1);
+  assert.equal(okDetail.rounds[0].logFile, "001-claude.log.gz");
+  assert.equal(okDetail.rounds[0].hasAnswer, true);
+  assert.equal(okDetail.rounds[0].hasError, false);
+
+  const errDetail = await store.getTopic("gz-err");
+  assert.equal(errDetail.topic.turns, 1);
+  assert.equal(errDetail.topic.status, "failed");
+  assert.equal(errDetail.topic.failureReason, "error");
+  assert.equal(errDetail.rounds.length, 1);
+  assert.equal(errDetail.rounds[0].logFile, "001-codex.log.gz");
+  assert.equal(errDetail.rounds[0].hasError, true);
+  assert.match(errDetail.rounds[0].errPreview, /fatal compressed boom/);
+
+  const orch = await store.getOrchestration("gz-ok");
+  const node = orch.nodes.find((item) => item.name === "gz-ok");
+  assert.equal(node.turns, 1);
+  assert.equal(node.hasError, false);
+  const span = orch.timeline.find((item) => item.topic === "gz-ok");
+  assert.equal(span.logFile, "001-claude.log.gz");
+  assert.equal(span.status, "done");
+});
+
+test("getOrchestration exposes convergeState tri-state and family effectiveStatus on nodes", async (t) => {
+  const { peerHome } = await fixture(t);
+  const archiveDir = path.join(peerHome, "topics", "archive-root");
+  await write(path.join(archiveDir, "meta"), "agent=claude\n");
+  await write(
+    path.join(archiveDir, "board.jsonl"),
+    `${JSON.stringify({
+      seq: 1,
+      time: "t1",
+      from: "claude",
+      topic: "archive-root",
+      kind: "post",
+      text: "old note",
+    })}\n`,
+  );
+
+  const anchorDir = path.join(peerHome, "topics", "anchor-root");
+  await write(path.join(anchorDir, "meta"), "agent=claude\nsession=anchor\n");
+  await write(path.join(anchorDir, "branches"), "anchor-root.b1-live\n");
+  await write(
+    path.join(anchorDir, "board.jsonl"),
+    `${JSON.stringify({
+      seq: 1,
+      time: "t1",
+      from: "anchor-root",
+      topic: "anchor-root",
+      kind: "post",
+      text: "dispatch",
+    })}\n`,
+  );
+  const childDir = path.join(peerHome, "topics", "anchor-root.b1-live");
+  const now = Date.now();
+  await write(path.join(childDir, "meta"), "agent=codex\n");
+  await write(path.join(childDir, "parent"), "anchor-root\n");
+  await write(path.join(childDir, "lock", "pid"), "9901\n");
+  await write(path.join(childDir, "lock", "info"), "agent=codex\ncwd=/work/r\n");
+  await write(path.join(childDir, "lock", "round"), "sid=9902\ntoken=t\n");
+  await write(path.join(childDir, "raw", "001-codex.log"), "{}\n");
+  await setMtime(path.join(childDir, "raw", "001-codex.log"), now - 2000);
+
+  const store = new PeerStore({
+    peerHome,
+    now: () => new Date(now),
+    procInspector: inspectorFor({
+      processes: {
+        9901: runningProcess(
+          "bash /tmp/peer.sh ask anchor-root.b1-live --agent codex",
+        ),
+      },
+    }),
+  });
+
+  const archived = await store.getOrchestration("archive-root");
+  assert.equal(archived.convergeState, "none");
+  assert.equal(archived.metrics.convergeState, "none");
+  assert.equal(archived.metrics.converged, false);
+
+  const anchored = await store.getOrchestration("anchor-root");
+  assert.equal(anchored.convergeState, "pending");
+  assert.equal(anchored.metrics.convergeState, "pending");
+  const rootNode = anchored.nodes.find((node) => node.role === "root");
+  assert.equal(rootNode.status, "idle");
+  assert.equal(rootNode.effectiveStatus, "running");
+  assert.equal(anchored.metrics.rootStatus, "running");
+});
+
+test("overview boardSummary exposes task summaries and aggregated peer reply links", async (t) => {
+  const { peerHome } = await fixture(t);
+  const rootDir = path.join(peerHome, "topics", "round-root");
+  await write(path.join(rootDir, "meta"), "agent=claude\n");
+  const longTitle = "长标题".repeat(40);
+  await write(
+    path.join(rootDir, "tasks.json"),
+    JSON.stringify({
+      tasks: [
+        {
+          id: 2,
+          parent_id: 1,
+          depends_on: "3,1",
+          title: longTitle,
+          status: "claimed",
+          owner: "peer-b",
+        },
+        { id: 1, status: "proved", owner: "peer-a" },
+        { id: 3, depends_on: [2], title: "第三项", status: "open" },
+      ],
+    }),
+  );
+  const boardLines = [
+    { seq: 1, topic: "peer-a", kind: "post", text: "a" },
+    { seq: 2, topic: "peer-b", kind: "post", text: "b" },
+    { seq: 3, topic: "peer-b", kind: "question", reply_to: 1, text: "q1" },
+    { seq: 4, topic: "peer-b", kind: "question", reply_to: 1, text: "q2" },
+    { seq: 5, topic: "peer-a", kind: "answer", reply_to: 2, text: "ans" },
+    { seq: 6, topic: "peer-a", kind: "post", reply_to: 1, text: "self loop" },
+    { seq: 7, topic: "peer-b", kind: "post", reply_to: 99, text: "missing target" },
+  ];
+  await write(
+    path.join(rootDir, "board.jsonl"),
+    boardLines.map((line) => JSON.stringify(line)).join("\n"),
+  );
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const overview = await store.getOverview();
+  const summary = overview.topics.find((topic) => topic.name === "round-root").boardSummary;
+
+  assert.equal(summary.posts, 7);
+  assert.equal(summary.tasksTotal, 3);
+  assert.equal(summary.tasks.length, 3);
+  assert.deepEqual(summary.tasks[0], {
+    id: 1,
+    parentId: null,
+    dependsOn: [],
+    title: "",
+    status: "proved",
+    owner: "peer-a",
+  });
+  assert.deepEqual(summary.tasks[1], {
+    id: 2,
+    parentId: 1,
+    dependsOn: [1, 3],
+    title: [...longTitle].slice(0, 80).join(""),
+    status: "claimed",
+    owner: "peer-b",
+  });
+  assert.equal([...summary.tasks[1].title].length, 80);
+  assert.deepEqual(summary.tasks[2], {
+    id: 3,
+    parentId: null,
+    dependsOn: [2],
+    title: "第三项",
+    status: "open",
+    owner: null,
+  });
+  assert.deepEqual(summary.peerLinks, [
+    { fromTopic: "peer-b", toTopic: "peer-a", kind: "question", count: 2 },
+    { fromTopic: "peer-a", toTopic: "peer-b", kind: "answer", count: 1 },
+  ]);
+});
+
+test("readBoardSummaryFast caps tasks and peerLinks at 48 with sorted dependsOn", async (t) => {
+  const { peerHome } = await fixture(t);
+  const dir = path.join(peerHome, "topics", "cap-root");
+  await write(path.join(dir, "meta"), "agent=claude\n");
+  const manyTasks = Array.from({ length: 60 }, (_, index) => ({
+    id: index + 1,
+    depends_on: "2,1",
+    title: `任务 ${index + 1}`,
+    status: "open",
+    owner: `owner-${index + 1}`,
+  }));
+  await write(path.join(dir, "tasks.json"), JSON.stringify({ tasks: manyTasks }));
+  const lines = [];
+  let seq = 0;
+  for (let i = 1; i <= 60; i += 1) {
+    lines.push({ seq: ++seq, from: "seed", topic: `target-${i}`, kind: "post", text: "root" });
+  }
+  for (let i = 1; i <= 60; i += 1) {
+    lines.push({
+      seq: ++seq,
+      from: `src-${i}`,
+      topic: `src-${i}`,
+      kind: "reply",
+      reply_to: i,
+      text: "reply",
+    });
+  }
+  await write(
+    path.join(dir, "board.jsonl"),
+    lines.map((line) => JSON.stringify(line)).join("\n"),
+  );
+
+  const summary = await readBoardSummaryFast(dir, new Set(["board.jsonl", "tasks.json"]));
+  assert.equal(summary.tasksTotal, 60);
+  assert.equal(summary.tasks.length, 48);
+  assert.equal(summary.tasks[0].id, 1);
+  assert.equal(summary.tasks[47].id, 48);
+  assert.deepEqual(summary.tasks[0].dependsOn, [1, 2]);
+  assert.equal(summary.peerLinks.length, 48);
+  assert.equal(summary.peerLinks[0].count, 1);
+});
+
+test("topic collector parses fork_meta into inheritFrom, readonly and sandboxMode", async (t) => {
+  const { peerHome } = await fixture(t);
+  const rootDir = path.join(peerHome, "topics", "fork-root");
+  await write(path.join(rootDir, "meta"), "agent=claude\n");
+
+  const readonlyDir = path.join(peerHome, "topics", "fork-root.b1-ro");
+  await write(path.join(readonlyDir, "meta"), "agent=claude\n");
+  await write(path.join(readonlyDir, "parent"), "fork-root\n");
+  await write(
+    path.join(readonlyDir, "fork_meta"),
+    "mode=readonly\nreadonly=1\ninherit=fork-root.b9-src\n",
+  );
+
+  const sharedDir = path.join(peerHome, "topics", "fork-root.b2-sh");
+  await write(path.join(sharedDir, "meta"), "agent=claude\n");
+  await write(path.join(sharedDir, "parent"), "fork-root\n");
+  await write(path.join(sharedDir, "fork_meta"), "mode=shared\n");
+
+  const worktreeDir = path.join(peerHome, "topics", "fork-root.b3-wt");
+  await write(path.join(worktreeDir, "meta"), "agent=claude\n");
+  await write(path.join(worktreeDir, "parent"), "fork-root\n");
+  await write(
+    path.join(worktreeDir, "fork_meta"),
+    "mode=worktree\nreadonly=1\ninherit=fork-root.b9-src\n",
+  );
+
+  const legacyDir = path.join(peerHome, "topics", "fork-root.b4-legacy");
+  await write(path.join(legacyDir, "meta"), "agent=claude\n");
+  await write(path.join(legacyDir, "parent"), "fork-root\n");
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const overview = await store.getOverview();
+  const byName = Object.fromEntries(overview.topics.map((topic) => [topic.name, topic]));
+
+  assert.equal(byName["fork-root"].sandboxMode, null);
+  assert.equal(byName["fork-root"].inheritFrom, null);
+  assert.equal(byName["fork-root"].readonly, false);
+
+  assert.equal(byName["fork-root.b1-ro"].sandboxMode, "readonly");
+  assert.equal(byName["fork-root.b1-ro"].readonly, true);
+  assert.equal(byName["fork-root.b1-ro"].inheritFrom, "fork-root.b9-src");
+
+  assert.equal(byName["fork-root.b2-sh"].sandboxMode, "shared");
+  assert.equal(byName["fork-root.b2-sh"].readonly, false);
+  assert.equal(byName["fork-root.b2-sh"].inheritFrom, null);
+
+  assert.equal(byName["fork-root.b3-wt"].sandboxMode, "worktree");
+  assert.equal(byName["fork-root.b3-wt"].readonly, true);
+  assert.equal(byName["fork-root.b3-wt"].inheritFrom, "fork-root.b9-src");
+
+  assert.equal(byName["fork-root.b4-legacy"].sandboxMode, "shared");
+  assert.equal(byName["fork-root.b4-legacy"].readonly, false);
+  assert.equal(byName["fork-root.b4-legacy"].inheritFrom, null);
 });

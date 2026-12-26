@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ../hooks/use-orchestration、../lib/flow-topology、./FlowSubcomponents 与 ./FlowTimelineBoard
-// [OUTPUT]: 导出 FlowView 编排全链路主视图（汇总指标头、四阶段步进条、SVG 拓扑图、并发泳道与黑板面板）
+// [OUTPUT]: 导出 FlowView 编排全链路主视图（汇总指标头、四阶段步进条、SVG 拓扑图、并发泳道与黑板面板，消费 convergeState 三态与根节点家族聚合状态）
 // [POS]: dashboard/web/src/components 的编排可视化核心面板，按需懒加载嵌入 Inspector 的「编排」标签页
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -48,11 +48,36 @@ import { cn } from "../lib/utils";
 import type {
   OrchestrationNode,
   TimelineSpan,
+  TopicStatus,
   TopicSummary,
 } from "../types";
 import { FlowNodeCard, StageStepper } from "./FlowSubcomponents";
 import { FlowTimelineBoard } from "./FlowTimelineBoard";
 import { Badge, EmptyState, IconButton } from "./ui/primitives";
+
+const FAMILY_STATUS_PRIORITY: Record<TopicStatus, number> = {
+  deadlock: 0,
+  stalled: 1,
+  running: 2,
+  unmerged: 3,
+  failed: 4,
+  merged: 5,
+  idle: 6,
+};
+
+function aggregateFamilyStatus(nodes: OrchestrationNode[]): TopicStatus | null {
+  let best: TopicStatus | null = null;
+  let bestPriority = Number.POSITIVE_INFINITY;
+  for (const node of nodes) {
+    const status = node.effectiveStatus ?? node.status;
+    const priority = FAMILY_STATUS_PRIORITY[status] ?? 6;
+    if (priority < bestPriority) {
+      best = status;
+      bestPriority = priority;
+    }
+  }
+  return best;
+}
 
 export interface FlowViewProps {
   topics: TopicSummary[];
@@ -79,6 +104,13 @@ export function FlowView({
     () => new Set(),
   );
   const prefetchedFamilyRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setBoardKindFilter("all");
+    setExpandedPosts(new Set());
+    setExpandedTasks(new Set());
+    setHoveredTopic(null);
+  }, [selectedTopic]);
 
   const topicByName = useMemo(
     () => new Map(topics.map((topic) => [topic.name, topic])),
@@ -171,6 +203,22 @@ export function FlowView({
     ) ||
     displayData?.nodes?.[0] ||
     null;
+  const convergeState: "converged" | "pending" | "none" = useMemo(() => {
+    if (!displayData) return "none";
+    return (
+      displayData.metrics.convergeState ??
+      displayData.convergeState ??
+      (displayData.metrics.converged ? "converged" : "pending")
+    );
+  }, [displayData]);
+  const rootStatus: TopicStatus | null = useMemo(() => {
+    if (!rootNode) return null;
+    return (
+      rootNode.effectiveStatus ??
+      aggregateFamilyStatus(displayData?.nodes || []) ??
+      rootNode.status
+    );
+  }, [displayData?.nodes, rootNode]);
 
   function togglePost(seq: number) {
     setExpandedPosts((current) => {
@@ -314,12 +362,12 @@ export function FlowView({
                       {displayData.rootTopic}
                     </span>
                   ) : null}
-                  {rootNode ? (
-                    <Badge tone={statusTone(rootNode.status)} mono>
-                      {statusLabel(rootNode.status)}
+                  {rootNode && rootStatus ? (
+                    <Badge tone={statusTone(rootStatus)} mono>
+                      {statusLabel(rootStatus)}
                     </Badge>
                   ) : null}
-                  {displayData.metrics.converged ? (
+                  {convergeState === "converged" ? (
                     <Badge tone="green" mono>
                       已收敛
                     </Badge>
@@ -545,7 +593,15 @@ export function FlowView({
 
                       {topology.rootNode ? (
                         <FlowNodeCard
-                          node={topology.rootNode}
+                          node={
+                            rootStatus &&
+                            topology.rootNode.effectiveStatus !== rootStatus
+                              ? {
+                                  ...topology.rootNode,
+                                  effectiveStatus: rootStatus,
+                                }
+                              : topology.rootNode
+                          }
                           displayTitle={
                             topicByName.get(topology.rootNode.name)
                               ?.displayTitle
@@ -624,9 +680,11 @@ export function FlowView({
                           </span>
                           <span className="flow-special-foot">
                             {displayData.board.source} ·{" "}
-                            {displayData.metrics.converged
+                            {convergeState === "converged"
                               ? "已收敛"
-                              : "进行中"}
+                              : convergeState === "none"
+                                ? "已归档"
+                                : "进行中"}
                           </span>
                         </button>
                       ) : null}
@@ -651,11 +709,13 @@ export function FlowView({
                           {displayData.metrics.nodeCount} nodes
                         </span>
                         <span className="flow-special-foot">
-                          {displayData.metrics.converged
+                          {convergeState === "converged"
                             ? "已收敛"
                             : displayData.metrics.runningCount > 0
                               ? "运行中"
-                              : "待收口"}
+                              : convergeState === "none"
+                                ? "已归档"
+                                : "待收口"}
                         </span>
                       </div>
                     </div>

@@ -246,7 +246,7 @@ test("overview-snapshot & raw-tail: cold-start disk index reload/invalidation, d
   await fs.mkdir(path.join(peerHome, "cache"), { recursive: true });
   await fs.writeFile(
     store1._diskIndexPath(),
-    JSON.stringify({ version: 5, summariesDirMtimeMs: 0, entries: entriesObj }),
+    JSON.stringify({ version: 8, summariesDirMtimeMs: 0, entries: entriesObj }),
   );
 
   const store2 = new PeerStore({ peerHome, watch: true });
@@ -448,4 +448,83 @@ test("sse-static: enforces security headers, HEAD static semantics, symlink esca
 
   assert.match(receivedFrames, /event: overview\n/);
   assert.match(receivedFrames, /event: patch\n/);
+});
+
+test("sse-static skips the full overview when Last-Event-ID matches the current revision", async (t) => {
+  const peerHome = await makeTempDir(t, "peer-sse-same-rev-");
+  const tDir = path.join(peerHome, "topics", "t1");
+  await fs.mkdir(tDir, { recursive: true });
+  await fs.writeFile(path.join(tDir, "meta"), "agent=claude\n");
+  const store = new PeerStore({ peerHome, watch: false });
+  const server = createServer({
+    store,
+    peerHome,
+    overviewIntervalMs: 60_000,
+    heartbeatMs: 60_000,
+    peerSh: "/missing/peer.sh",
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections?.();
+    });
+    store.close();
+  });
+  const { port } = server.address();
+  const initial = await store.getOverviewSnapshot();
+  assert.equal(initial.revision, 1);
+
+  const controller = new AbortController();
+  const response = await fetch(
+    `http://127.0.0.1:${port}/api/events?mode=patch`,
+    {
+      headers: { "Last-Event-ID": `${store.bootId}:${initial.revision}` },
+      signal: controller.signal,
+    },
+  );
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const nextEvent = async () => {
+    while (true) {
+      const boundary = buffer.indexOf("\n\n");
+      if (boundary >= 0) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        if (!block.trim() || block.startsWith(":")) continue;
+        const parsed = { event: "message", id: null, data: null };
+        const dataLines = [];
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith("event:")) parsed.event = line.slice(6).trim();
+          else if (line.startsWith("id:")) parsed.id = line.slice(3).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+        }
+        if (!dataLines.length) continue;
+        parsed.data = JSON.parse(dataLines.join("\n"));
+        return parsed;
+      }
+      const { value, done } = await reader.read();
+      if (done) throw new Error("SSE stream ended");
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+
+  // Wait until the stream registered its store change listener, then mutate.
+  const deadline = Date.now() + 2000;
+  while (store._changeListeners.size === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(store._changeListeners.size > 0);
+  await fs.writeFile(
+    path.join(tDir, "state.json"),
+    JSON.stringify({ topic: "t1", status: "waiting", summary: "changed" }),
+  );
+  store.invalidate("t1");
+
+  const first = await nextEvent();
+  controller.abort();
+  assert.equal(first.event, "patch");
+  assert.equal(first.data.baseRevision, initial.revision);
+  assert.equal(first.data.revision, initial.revision + 1);
 });

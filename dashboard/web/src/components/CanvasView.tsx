@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 ../lib/canvas-layout 布局引擎、../store/use-dashboard-store 全局筛选状态与 ./CanvasWorld 渲染子组件
-// [OUTPUT]: 导出 CanvasView 无限编排画布容器（驱动平移缩放、视口裁剪、惰性指针捕获拖拽、小地图投影与运行/待合入状态文案）
+// [INPUT]: 依赖 ../lib/canvas-layout 布局引擎、../store/use-dashboard-store 全局筛选与视觉模式状态、./CanvasToolbar 顶部工具栏、./CanvasWorld 空间 DAG 渲染层与 ./CanvasSwimlaneLayer 时序泳道渲染层
+// [OUTPUT]: 导出 CanvasView 无限编排画布容器（驱动平移缩放、视口裁剪、惰性指针捕获拖拽、小地图投影、空间 DAG 与时序泳道双视图切换及运行/待合入状态文案）
 // [POS]: dashboard/web/src/components 的第三视图主入口，与 BoardView、TreeView 并列挂载于 Dashboard 主舞台
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -11,7 +11,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Activity, History, Sparkles } from "lucide-react";
+import { History, Sparkles } from "lucide-react";
 
 import type { LatestEventMap } from "../hooks/use-latest-events";
 import {
@@ -21,6 +21,13 @@ import {
   type CanvasNode,
   type PointOffset,
 } from "../lib/canvas-layout";
+import {
+  DRAG_THRESHOLD_PX,
+  clampScale,
+  computeMinimapProjection,
+  type DragSession,
+  type ViewportTransform,
+} from "../lib/canvas-viewport";
 import { cn } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import type { ScopeState, TopicSummary } from "../types";
@@ -30,50 +37,10 @@ import {
   MINIMAP_H,
   MINIMAP_W,
 } from "./CanvasWorld";
+import { CanvasSwimlaneLayer } from "./CanvasSwimlaneLayer";
+import { CanvasToolbar } from "./CanvasToolbar";
 import { Button } from "./ui/primitives";
 
-const MIN_SCALE = 0.2;
-const MAX_SCALE = 1.8;
-const DRAG_THRESHOLD_PX = 6;
-
-interface ViewportTransform {
-  x: number;
-  y: number;
-  scale: number;
-}
-
-type DragSession =
-  | {
-      kind: "pan";
-      pointerId: number;
-      startClientX: number;
-      startClientY: number;
-      originX: number;
-      originY: number;
-      moved: boolean;
-    }
-  | {
-      kind: "node";
-      pointerId: number;
-      nodeId: string;
-      startClientX: number;
-      startClientY: number;
-      originOffset: PointOffset;
-      moved: boolean;
-    }
-  | {
-      kind: "cluster";
-      pointerId: number;
-      clusterId: string;
-      startClientX: number;
-      startClientY: number;
-      originOffset: PointOffset;
-      moved: boolean;
-    };
-
-function clampScale(next: number) {
-  return Math.max(MIN_SCALE, Math.min(MAX_SCALE, Number(next.toFixed(3))));
-}
 
 export function CanvasView({
   topics,
@@ -97,6 +64,12 @@ export function CanvasView({
   const selectedTopic = useDashboardStore((state) => state.selectedTopic);
   const canvasMode = useDashboardStore((state) => state.canvasMode);
   const setCanvasMode = useDashboardStore((state) => state.setCanvasMode);
+  const canvasVisualMode = useDashboardStore(
+    (state) => state.canvasVisualMode,
+  );
+  const setCanvasVisualMode = useDashboardStore(
+    (state) => state.setCanvasVisualMode,
+  );
 
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 960, height: 640 });
@@ -126,6 +99,7 @@ export function CanvasView({
     () =>
       buildCanvasGraph(topics, filters, {
         mode: canvasMode,
+        visualMode: canvasVisualMode,
         boardScope,
         scopes,
         recentLimit: 12,
@@ -136,6 +110,7 @@ export function CanvasView({
     [
       boardScope,
       canvasMode,
+      canvasVisualMode,
       clusterOffsets,
       filters,
       nodeOffsets,
@@ -174,7 +149,14 @@ export function CanvasView({
   // O(visible) Viewport Culling for dense canvases (>64 nodes): unmounts off-screen
   // cards/clusters/edges outside a generous 450px screen overscan margin while
   // keeping small graphs, selected nodes, and the full minimap 100% intact.
-  const { visibleClusters, visibleNodes, visibleEdges } = useMemo(() => {
+  const {
+    visibleClusters,
+    visibleNodes,
+    visibleEdges,
+    visibleStageHeaders,
+    visibleSandboxZones,
+    visibleLanes,
+  } = useMemo(() => {
     const shouldCull =
       graph.nodes.length > 64 &&
       stageSize.width > 0 &&
@@ -185,6 +167,9 @@ export function CanvasView({
         visibleClusters: graph.clusters,
         visibleNodes: graph.nodes,
         visibleEdges: graph.edges,
+        visibleStageHeaders: graph.stageHeaders,
+        visibleSandboxZones: graph.sandboxZones,
+        visibleLanes: graph.swimlanes,
       };
     }
     const marginPx = 450;
@@ -204,6 +189,16 @@ export function CanvasView({
       box.y <= maxY;
 
     const clusters = graph.clusters.filter(intersects);
+    const clusterIds = new Set(clusters.map((cluster) => cluster.id));
+    const stageHeaders = graph.stageHeaders.filter((header) =>
+      clusterIds.has(header.clusterId),
+    );
+    const sandboxZones = graph.sandboxZones.filter((zone) =>
+      clusterIds.has(zone.clusterId),
+    );
+    const swimlanes = graph.swimlanes.filter((lane) =>
+      clusterIds.has(lane.clusterId),
+    );
     const visibleNodeIds = new Set<string>();
     const nodes = graph.nodes.filter((node) => {
       const keep =
@@ -212,19 +207,24 @@ export function CanvasView({
       if (keep) visibleNodeIds.add(node.id);
       return keep;
     });
+    const visibleHeaderIds = new Set(stageHeaders.map((header) => header.id));
     const edges = graph.edges.filter(
       (edge) =>
-        visibleNodeIds.has(edge.fromId) || visibleNodeIds.has(edge.toId),
+        visibleNodeIds.has(edge.fromId) ||
+        visibleNodeIds.has(edge.toId) ||
+        visibleHeaderIds.has(edge.fromId) ||
+        visibleHeaderIds.has(edge.toId),
     );
     return {
       visibleClusters: clusters,
       visibleNodes: nodes,
       visibleEdges: edges,
+      visibleStageHeaders: stageHeaders,
+      visibleSandboxZones: sandboxZones,
+      visibleLanes: swimlanes,
     };
   }, [
-    graph.clusters,
-    graph.edges,
-    graph.nodes,
+    graph,
     selectedTopic,
     stageSize.height,
     stageSize.width,
@@ -246,6 +246,7 @@ export function CanvasView({
     setPinnedClusterOrder([]);
     const fresh = buildCanvasGraph(topics, filters, {
       mode: canvasMode,
+      visualMode: canvasVisualMode,
       boardScope,
       scopes,
       recentLimit: 12,
@@ -257,6 +258,7 @@ export function CanvasView({
   }, [
     boardScope,
     canvasMode,
+    canvasVisualMode,
     filters,
     scopes,
     stageSize.height,
@@ -307,7 +309,7 @@ export function CanvasView({
   // Auto-fit once per mode/scope transition when clusters become available
   useEffect(() => {
     if (graph.clusters.length === 0) return;
-    const key = `${canvasMode}:${boardScope}`;
+    const key = `${canvasMode}:${boardScope}:${canvasVisualMode}`;
     if (autoFittedModeRef.current === key) return;
     autoFittedModeRef.current = key;
     const el = stageRef.current;
@@ -317,6 +319,7 @@ export function CanvasView({
   }, [
     boardScope,
     canvasMode,
+    canvasVisualMode,
     graph.bounds,
     graph.clusters.length,
     stageSize.height,
@@ -512,6 +515,13 @@ export function CanvasView({
     setCanvasMode(next);
   }
 
+  function switchVisualMode(next: typeof canvasVisualMode) {
+    if (next === canvasVisualMode) return;
+    autoFittedModeRef.current = null;
+    setNodeOffsets({});
+    setCanvasVisualMode(next);
+  }
+
   const hasManualOffsets =
     Object.keys(nodeOffsets).length > 0 ||
     Object.keys(clusterOffsets).length > 0;
@@ -535,49 +545,26 @@ export function CanvasView({
         : "idle";
 
   // Minimap coordinate mapping
-  const minimap = useMemo(() => {
-    if (graph.clusters.length === 0) return null;
-    const pad = 80;
-    const minX = graph.bounds.minX - pad;
-    const minY = graph.bounds.minY - pad;
-    const spanW = Math.max(1, graph.bounds.width + pad * 2);
-    const spanH = Math.max(1, graph.bounds.height + pad * 2);
-    const ratio = Math.min((MINIMAP_W - 12) / spanW, (MINIMAP_H - 12) / spanH);
-    const offsetX = (MINIMAP_W - spanW * ratio) / 2;
-    const offsetY = (MINIMAP_H - spanH * ratio) / 2;
-    const toMiniX = (wx: number) => offsetX + (wx - minX) * ratio;
-    const toMiniY = (wy: number) => offsetY + (wy - minY) * ratio;
-
-    // Viewport rectangle in world space
-    const viewWorldX = -viewport.x / viewport.scale;
-    const viewWorldY = -viewport.y / viewport.scale;
-    const viewWorldW = stageSize.width / viewport.scale;
-    const viewWorldH = stageSize.height / viewport.scale;
-
-    return {
-      minX,
-      minY,
-      ratio,
-      offsetX,
-      offsetY,
-      toMiniX,
-      toMiniY,
-      viewRect: {
-        x: toMiniX(viewWorldX),
-        y: toMiniY(viewWorldY),
-        w: Math.max(12, viewWorldW * ratio),
-        h: Math.max(8, viewWorldH * ratio),
-      },
-    };
-  }, [
-    graph.bounds,
-    graph.clusters.length,
-    stageSize.height,
-    stageSize.width,
-    viewport.scale,
-    viewport.x,
-    viewport.y,
-  ]);
+  const minimap = useMemo(
+    () =>
+      computeMinimapProjection(
+        graph.bounds,
+        graph.clusters,
+        viewport,
+        stageSize,
+        MINIMAP_W,
+        MINIMAP_H,
+      ),
+    [
+      graph.bounds,
+      graph.clusters,
+      stageSize.height,
+      stageSize.width,
+      viewport.scale,
+      viewport.x,
+      viewport.y,
+    ],
+  );
 
   function handleMinimapClick(event: ReactPointerEvent<SVGSVGElement>) {
     if (!minimap) return;
@@ -601,6 +588,7 @@ export function CanvasView({
       data-peer-board
       data-peer-canvas
       data-canvas-mode={canvasMode}
+      data-canvas-visual-mode={canvasVisualMode}
       data-canvas-clusters={graph.clusters.length}
       data-canvas-running-clusters={runningClusters}
       data-canvas-pending-clusters={pendingClusters}
@@ -621,77 +609,20 @@ export function CanvasView({
         }
       }}
     >
-      {/* Top-Left Floating Mode Switcher & Live Summary */}
-      <div
-        className="canvas-floating-top"
-        data-canvas-interactive
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        <div
-          className="canvas-mode-pill"
-          role="group"
-          aria-label="画布展示模式"
-        >
-          <button
-            type="button"
-            className={cn(
-              "canvas-mode-btn",
-              canvasMode === "active" && "is-active",
-            )}
-            data-canvas-mode-btn="active"
-            data-canvas-active-tone={activeRunTone}
-            aria-pressed={canvasMode === "active"}
-            onClick={() => switchMode("active")}
-          >
-            <Activity
-              className={cn(
-                "h-3 w-3",
-                activeRunTone === "running"
-                  ? "text-[var(--green)]"
-                  : activeRunTone === "pending"
-                    ? "text-[var(--amber)]"
-                    : "",
-              )}
-            />
-            <span>{activeRunLabel}</span>
-            <span className="canvas-pill-count font-mono tabular">
-              {graph.counts.activeClusters}
-            </span>
-          </button>
-          <button
-            type="button"
-            className={cn(
-              "canvas-mode-btn",
-              canvasMode === "recent" && "is-active",
-            )}
-            data-canvas-mode-btn="recent"
-            aria-pressed={canvasMode === "recent"}
-            onClick={() => switchMode("recent")}
-          >
-            <History className="h-3 w-3" />
-            <span>最近编排</span>
-            <span className="canvas-pill-count font-mono tabular">
-              {graph.counts.recentClusters}
-            </span>
-          </button>
-        </div>
-
-        <span className="canvas-telemetry-badge font-mono tabular">
-          {runningClusters > 0 ? (
-            <>
-              <span className="running-pulse" />
-              {graph.counts.runningNodes > 0
-                ? `${graph.counts.runningNodes} 节点运行中`
-                : `${runningClusters} 组运行中`}
-              {pendingClusters > 0 ? ` · ${pendingClusters} 组待合入` : ""}
-            </>
-          ) : pendingClusters > 0 ? (
-            <>{pendingClusters} 组待合入 · 0 节点运行中</>
-          ) : (
-            <>{graph.clusters.length} 组编排 · 拖拽平移 / ⌘滚轮缩放</>
-          )}
-        </span>
-      </div>
+      <CanvasToolbar
+        canvasMode={canvasMode}
+        onSwitchMode={switchMode}
+        visualMode={canvasVisualMode}
+        onSwitchVisualMode={switchVisualMode}
+        activeRunLabel={activeRunLabel}
+        activeRunTone={activeRunTone}
+        activeClusters={graph.counts.activeClusters}
+        recentClusters={graph.counts.recentClusters}
+        runningClusters={runningClusters}
+        pendingClusters={pendingClusters}
+        runningNodes={graph.counts.runningNodes}
+        totalClusters={graph.clusters.length}
+      />
 
       {/* Empty State when Active Mode has 0 live orchestrations */}
       {graph.clusters.length === 0 ? (
@@ -727,12 +658,29 @@ export function CanvasView({
             ) : null}
           </div>
         </div>
+      ) : canvasVisualMode === "swimlane" ? (
+        <CanvasSwimlaneLayer
+          viewport={viewport}
+          visibleClusters={visibleClusters}
+          visibleEdges={visibleEdges}
+          visibleNodes={visibleNodes}
+          visibleLanes={visibleLanes}
+          visibleStageHeaders={visibleStageHeaders}
+          nodeMap={nodeMap}
+          selectedTopic={selectedTopic}
+          latestEvents={latestEvents}
+          startClusterDrag={startClusterDrag}
+          startNodeDrag={startNodeDrag}
+          handleNodeClick={handleNodeClick}
+        />
       ) : (
         /* GPU-composited Infinite World Layer */        <CanvasWorld
           viewport={viewport}
           visibleClusters={visibleClusters}
           visibleEdges={visibleEdges}
           visibleNodes={visibleNodes}
+          visibleStageHeaders={visibleStageHeaders}
+          visibleSandboxZones={visibleSandboxZones}
           nodeMap={nodeMap}
           selectedTopic={selectedTopic}
           latestEvents={latestEvents}

@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 ../../../src/formatters.mjs 共享时间字节格式化器与 ../types 状态枚举
-// [OUTPUT]: 重导出基础格式化函数，并导出 STATUS_META、topicStatusLabel、topicStatusTone、eventCategory 与 truncateMiddle
+// [INPUT]: 依赖 ../../../src/formatters.mjs 共享字节与时长格式化器及 ../types 状态枚举
+// [OUTPUT]: 重导出基础格式化函数，并导出 CST 感知的 parsePeerTimestampMs/parseTimestamp/formatRelativeTime/formatDateTime、STATUS_META、topicStatusLabel、topicStatusTone、eventCategory 与 truncateMiddle
 // [POS]: dashboard/web/src/lib 的前端文案与语义色调映射中心，精确区分超时（琥珀）、中断、限流与错误（红）
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -8,11 +8,99 @@ import type { FailureReason, RunningRound, TopicStatus } from "../types";
 export {
   displayValue,
   formatBytes,
-  formatDateTime,
   formatDuration,
-  formatRelativeTime,
-  parseTimestamp,
 } from "../../../src/formatters.mjs";
+
+const PEER_TS_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*([A-Za-z]{2,5})?$/;
+
+export function parsePeerTimestampMs(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const text = String(value).trim();
+  if (!text) return null;
+  const match = PEER_TS_RE.exec(text);
+  if (match) {
+    const [
+      ,
+      year,
+      month,
+      day,
+      hour,
+      minute,
+      second = "0",
+      zoneRaw = "",
+    ] = match;
+    const zone = zoneRaw.toUpperCase();
+    if (zone === "CST" || zone === "UTC" || zone === "GMT") {
+      const base = Date.UTC(
+        Number(year),
+        Number(month) - 1,
+        Number(day),
+        Number(hour),
+        Number(minute),
+        Number(second),
+      );
+      return zone === "CST" ? base - 8 * 3600 * 1000 : base;
+    }
+    if (!zone) {
+      return new Date(
+        Number(year),
+        Number(month) - 1,
+        Number(day),
+        Number(hour),
+        Number(minute),
+        Number(second),
+      ).getTime();
+    }
+  }
+  const parsed = Date.parse(text);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function parseTimestamp(value: unknown): Date | null {
+  const ms = parsePeerTimestampMs(value);
+  return ms === null ? null : new Date(ms);
+}
+
+export function formatRelativeTime(
+  value: unknown,
+  now: number | string | Date = Date.now(),
+): string {
+  const date = parseTimestamp(value);
+  if (!date) {
+    if (value === null || value === undefined || value === "") return "—";
+    return String(value);
+  }
+  const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  if (!Number.isFinite(nowMs)) return "—";
+  const seconds = Math.max(0, Math.floor((nowMs - date.getTime()) / 1000));
+  if (seconds < 10) return "刚刚";
+  if (seconds < 60) return `${seconds}s 前`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m 前`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h 前`;
+  return `${Math.floor(seconds / 86400)}d 前`;
+}
+
+export function formatDateTime(value: unknown): string {
+  const date = parseTimestamp(value);
+  if (!date) {
+    if (value === null || value === undefined || value === "") return "—";
+    return String(value);
+  }
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(date);
+}
 
 export const STATUS_META: Record<
   TopicStatus,

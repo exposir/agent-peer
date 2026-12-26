@@ -1,5 +1,5 @@
-// [INPUT]: 依赖同包 openBoard、withTx、queryTasks、getTask、insertPost、mirrorTasksJSON、nextUpdatedAt 与 pyMarshal
-// [OUTPUT]: 提供 ParseSplitInput、TaskSplit（写入单调 RFC3339Nano updated_at）、TaskList、TaskShow 及其文本/JSON 格式化输出器
+// [INPUT]: 依赖同包 openBoard/openBoardReadOnly、withTx、queryTasks、getTask、insertPost、mirrorTasksJSON、nextUpdatedAt 与 pyMarshal
+// [OUTPUT]: 提供 ParseSplitInput、TaskSplit（写入单调 RFC3339Nano updated_at）、只读 TaskList/TaskShow（无 board.db 不建库）及其文本/JSON 格式化输出器
 // [POS]: internal/board 的任务拆解与只读视图投影层，支撑 peer task split/list/show
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -9,8 +9,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 )
 
@@ -152,11 +152,10 @@ func TaskSplit(rootDir string, parentID int, items []SplitItem, author, topic st
 
 // TaskList mirrors board.py task-list. A nil tasks slice signals a missing board.db.
 func TaskList(rootDir, statusFilter string, parentID *int, owner string) (map[string]int, []Task, error) {
-	dbPath := filepath.Join(rootDir, "board.db")
-	if !fileExists(dbPath) {
+	h, err := openBoardReadOnly(rootDir)
+	if errors.Is(err, errNoBoardDB) {
 		return zeroStatusCounts(), nil, nil
 	}
-	h, err := openBoard(rootDir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -314,7 +313,10 @@ func indentBlock(s string, spaces int) string {
 
 // TaskShow mirrors board.py task-show.
 func TaskShow(rootDir string, taskID int) (Task, []Task, []Post, error) {
-	h, err := openBoard(rootDir)
+	h, err := openBoardReadOnly(rootDir)
+	if errors.Is(err, errNoBoardDB) {
+		return Task{}, nil, nil, errf("任务 #%d 不存在", taskID)
+	}
 	if err != nil {
 		return Task{}, nil, nil, err
 	}

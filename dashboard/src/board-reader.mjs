@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 Node 内置 node:sqlite（DatabaseSync 只读连接，自动降级 JSONL/JSON）
-// [OUTPUT]: 导出 readBoard、readBoardSummaryFast（含 converged 布尔与 convergeState 三态）、parseUsageEntries 与 isConvergePost 黑板/任务池/DAG 依赖读取器
+// [OUTPUT]: 导出 readBoard、readBoardSummaryFast（含 converged 布尔、convergeState 三态、tasks 摘要与 peerLinks 互评边）、parseUsageEntries 与 isConvergePost 黑板/任务池/DAG 依赖读取器
 // [POS]: dashboard/src 的黑板存储只读访问层，优先直读 board.db SQLite 并在缺失或损坏时回退镜像文件
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -7,6 +7,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 const TASK_COUNT_KEYS = ["open", "claimed", "proved", "refuted", "split", "done"];
+const SUMMARY_TASK_LIMIT = 48;
+const SUMMARY_PEER_LINK_LIMIT = 48;
+const SUMMARY_TASK_TITLE_LIMIT = 80;
 const SQLITE_TASK_COLUMNS = [
   "id",
   "parent_id",
@@ -166,30 +169,48 @@ function parseMirrorPosts(text) {
   return entries;
 }
 
+function mapMirrorTask(item) {
+  const dependsOn = parseDependsOnField(item.depends_on ?? item.dependsOn);
+  const task = {
+    id: integerOrNull(item.id) ?? 0,
+    parentId: integerOrNull(item.parent_id),
+    title: typeof item.title === "string" ? item.title : "",
+    body: typeof item.body === "string" ? item.body : "",
+    status: trimOrNull(item.status) ?? "open",
+    owner: trimOrNull(item.owner),
+    result: typeof item.result === "string" ? item.result : "",
+    verifyCmd: typeof item.verify_cmd === "string" ? item.verify_cmd : "",
+    verifyCwd: typeof item.verify_cwd === "string" ? item.verify_cwd : "",
+    createdAt: trimOrNull(item.created_at),
+    updatedAt: trimOrNull(item.updated_at),
+  };
+  if (dependsOn.length > 0) task.dependsOn = dependsOn;
+  return task;
+}
+
 function parseMirrorTasks(text) {
   const parsed = parseJsonObject(text);
   if (!parsed || !Array.isArray(parsed.tasks)) return [];
   return parsed.tasks
     .filter((item) => item && typeof item === "object")
-    .map((item) => {
-      const dependsOn = parseDependsOnField(item.depends_on ?? item.dependsOn);
-      const task = {
-        id: integerOrNull(item.id) ?? 0,
-        parentId: integerOrNull(item.parent_id),
-        title: typeof item.title === "string" ? item.title : "",
-        body: typeof item.body === "string" ? item.body : "",
-        status: trimOrNull(item.status) ?? "open",
-        owner: trimOrNull(item.owner),
-        result: typeof item.result === "string" ? item.result : "",
-        verifyCmd: typeof item.verify_cmd === "string" ? item.verify_cmd : "",
-        verifyCwd: typeof item.verify_cwd === "string" ? item.verify_cwd : "",
-        createdAt: trimOrNull(item.created_at),
-        updatedAt: trimOrNull(item.updated_at),
-      };
-      if (dependsOn.length > 0) task.dependsOn = dependsOn;
-      return task;
-    })
+    .map(mapMirrorTask)
     .filter((item) => item.id > 0);
+}
+
+function summarizeTask(task) {
+  const titleChars = [...task.title];
+  const title =
+    titleChars.length > SUMMARY_TASK_TITLE_LIMIT
+      ? titleChars.slice(0, SUMMARY_TASK_TITLE_LIMIT).join("")
+      : task.title;
+  return {
+    id: task.id,
+    parentId: task.parentId ?? null,
+    dependsOn: task.dependsOn ?? [],
+    title,
+    status: task.status,
+    owner: task.owner ?? null,
+  };
 }
 
 function mapSqlitePost(row) {
@@ -412,6 +433,8 @@ export async function readBoardSummaryFast(dir, rootNames) {
 
   let posts = 0;
   let convergePost = false;
+  const seqTopics = new Map();
+  const replies = [];
   if (jsonlStat?.isFile()) {
     const text = await readText(jsonlPath);
     for (const line of text.split(/\r?\n/)) {
@@ -425,6 +448,17 @@ export async function readBoardSummaryFast(dir, rootNames) {
       }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
       posts += 1;
+      const seq = integerOrNull(parsed.seq);
+      const topic = trimOrNull(parsed.topic);
+      if (seq !== null && topic) seqTopics.set(seq, topic);
+      const replyTo = integerOrNull(parsed.reply_to);
+      if (replyTo !== null) {
+        replies.push({
+          fromTopic: topic,
+          toSeq: replyTo,
+          kind: trimOrNull(parsed.kind) ?? "post",
+        });
+      }
       if (
         parsed.kind === "converge" ||
         (parsed.kind === "announce" &&
@@ -435,6 +469,33 @@ export async function readBoardSummaryFast(dir, rootNames) {
       }
     }
   }
+
+  const peerLinkCounts = new Map();
+  for (const reply of replies) {
+    const toTopic = seqTopics.get(reply.toSeq);
+    if (!reply.fromTopic || !toTopic || reply.fromTopic === toTopic) continue;
+    const key = `${reply.fromTopic}\u0000${toTopic}\u0000${reply.kind}`;
+    const existing = peerLinkCounts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      peerLinkCounts.set(key, {
+        fromTopic: reply.fromTopic,
+        toTopic,
+        kind: reply.kind,
+        count: 1,
+      });
+    }
+  }
+  const peerLinks = [...peerLinkCounts.values()]
+    .sort(
+      (left, right) =>
+        right.count - left.count ||
+        left.fromTopic.localeCompare(right.fromTopic) ||
+        left.toTopic.localeCompare(right.toTopic) ||
+        left.kind.localeCompare(right.kind),
+    )
+    .slice(0, SUMMARY_PEER_LINK_LIMIT);
 
   let tasks = [];
   if (tasksStat?.isFile()) {
@@ -448,6 +509,12 @@ export async function readBoardSummaryFast(dir, rootNames) {
     const status = trimOrNull(task.status);
     return status === "done" || status === "proved";
   }).length;
+  const taskSummaries = tasks
+    .map(mapMirrorTask)
+    .filter((task) => task.id > 0)
+    .sort((left, right) => left.id - right.id)
+    .slice(0, SUMMARY_TASK_LIMIT)
+    .map(summarizeTask);
   const converged = convergePost || (tasksTotal > 0 && tasksDone === tasksTotal);
   const convergeState = converged
     ? "converged"
@@ -460,6 +527,8 @@ export async function readBoardSummaryFast(dir, rootNames) {
     tasksDone,
     converged,
     convergeState,
+    tasks: taskSummaries,
+    peerLinks,
   };
   SUMMARY_CACHE.set(dir, { signature, value });
   return { ...value };

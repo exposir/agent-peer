@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 zustand（含 persist JSON 存储中间件）及 ../lib/board、../lib/filters、../lib/inspector 类型与排序规范化函数
-// [OUTPUT]: 导出 useDashboardStore，集中持有主题、视图模式、筛选条件、置顶与列序、无极路由栈（drill/jump/back/forward）及抽屉折叠态
+// [INPUT]: 依赖 zustand（含 persist JSON 存储中间件）及 ../lib/board、../lib/filters、../lib/inspector、../types 的 CanvasVisualMode 类型与排序规范化函数
+// [OUTPUT]: 导出 useDashboardStore，集中持有主题、视图模式、画布模式与空间 DAG/时序泳道视觉模式、筛选条件、置顶与列序、无极路由栈（drill/jump/back/forward）、缺失话题路由历史同步剪枝及抽屉折叠态
 // [POS]: dashboard/web/src/store 的全局客户端 UI 状态唯一真源，持久化用户偏好并在 JSDOM 无 localStorage 时无缝回退内存存储
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -18,6 +18,7 @@ import {
 } from "../lib/board";
 import { EMPTY_FILTERS, type DashboardFilters } from "../lib/filters";
 import type { CanvasMode } from "../lib/canvas-layout";
+import type { CanvasVisualMode } from "../types";
 import {
   DEFAULT_INSPECTOR_TAB_ORDER,
   orderInspectorTabs,
@@ -143,6 +144,7 @@ export interface DashboardPreferences {
   theme: ThemeMode;
   view: DashboardView;
   canvasMode: CanvasMode;
+  canvasVisualMode: CanvasVisualMode;
   boardScope: BoardScope;
   filters: DashboardFilters;
   columnOrder: ColumnOrder;
@@ -173,6 +175,7 @@ interface DashboardActions {
   toggleTheme: () => void;
   setView: (view: DashboardView) => void;
   setCanvasMode: (canvasMode: CanvasMode) => void;
+  setCanvasVisualMode: (canvasVisualMode: CanvasVisualMode) => void;
   setBoardScope: (boardScope: BoardScope) => void;
   setFilter: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
@@ -215,6 +218,7 @@ const initialPreferences: DashboardPreferences = {
   theme: "dark",
   view: "board",
   canvasMode: "active",
+  canvasVisualMode: "dag",
   boardScope: "roots",
   filters: { ...EMPTY_FILTERS },
   columnOrder: [...DEFAULT_COLUMN_ORDER],
@@ -245,6 +249,8 @@ export const useDashboardStore = create<DashboardStore>()(
         set({ theme: get().theme === "dark" ? "light" : "dark" }),
       setView: (view) => set({ view }),
       setCanvasMode: (canvasMode) => set({ canvasMode }),
+      setCanvasVisualMode: (canvasVisualMode) =>
+        set({ canvasVisualMode }),
       setBoardScope: (boardScope) => set({ boardScope }),
       setFilter: (patch) =>
         set({ filters: { ...get().filters, ...patch } }),
@@ -355,14 +361,49 @@ export const useDashboardStore = create<DashboardStore>()(
         }),
       pruneMissingTopics: (validNames) =>
         set((state) => {
-          if (state.topicStack.length === 0) return state;
-          const filtered = state.topicStack.filter((name) =>
-            validNames.has(name),
-          );
-          if (stacksEqual(filtered, state.topicStack)) return state;
+          const pruneStack = (stack: string[]) =>
+            stack.filter((name) => validNames.has(name));
+          const filteredStack = pruneStack(state.topicStack);
+          const stackChanged = !stacksEqual(filteredStack, state.topicStack);
+          const nextHistory: string[][] = [];
+          let nextIndex = -1;
+          let historyChanged = false;
+          for (let index = 0; index < state.navHistory.length; index += 1) {
+            const entry = state.navHistory[index];
+            const pruned = pruneStack(entry);
+            if (!stacksEqual(pruned, entry)) historyChanged = true;
+            if (pruned.length === 0) {
+              historyChanged = true;
+              continue;
+            }
+            const isCurrent = index === state.navIndex;
+            const duplicate =
+              nextHistory.length > 0 &&
+              stacksEqual(nextHistory[nextHistory.length - 1], pruned);
+            if (duplicate) {
+              historyChanged = true;
+              if (isCurrent) nextIndex = nextHistory.length - 1;
+              continue;
+            }
+            if (isCurrent) nextIndex = nextHistory.length;
+            nextHistory.push(pruned);
+          }
+          if (!stackChanged && !historyChanged) return state;
+          if (nextHistory.length === 0) {
+            nextIndex = -1;
+          } else if (nextIndex < 0) {
+            nextIndex = Math.min(
+              Math.max(state.navIndex, 0),
+              nextHistory.length - 1,
+            );
+          }
           return {
-            topicStack: filtered,
-            selectedTopic: filtered.length ? filtered[filtered.length - 1] : null,
+            topicStack: filteredStack,
+            selectedTopic: filteredStack.length
+              ? filteredStack[filteredStack.length - 1]
+              : null,
+            navHistory: nextHistory,
+            navIndex: nextIndex,
           };
         }),
       setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
@@ -462,6 +503,7 @@ export const useDashboardStore = create<DashboardStore>()(
         theme: state.theme,
         view: state.view,
         canvasMode: state.canvasMode,
+        canvasVisualMode: state.canvasVisualMode,
         boardScope: state.boardScope,
         filters: { ...EMPTY_FILTERS },
         columnOrder: state.columnOrder,
@@ -480,6 +522,8 @@ export const useDashboardStore = create<DashboardStore>()(
             : "board";
         const canvasMode: CanvasMode =
           value.canvasMode === "recent" ? "recent" : "active";
+        const canvasVisualMode: CanvasVisualMode =
+          value.canvasVisualMode === "swimlane" ? "swimlane" : "dag";
         const boardScope: BoardScope =
           value.boardScope === "all" || value.boardScope === "orchestrated"
             ? value.boardScope
@@ -489,6 +533,7 @@ export const useDashboardStore = create<DashboardStore>()(
           ...value,
           view,
           canvasMode,
+          canvasVisualMode,
           boardScope,
           filters: { ...EMPTY_FILTERS },
           selectedTopic: null,

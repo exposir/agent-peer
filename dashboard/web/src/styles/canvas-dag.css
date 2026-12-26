@@ -1,0 +1,344 @@
+/*
+ * [INPUT]: 依赖 ./tokens-topbar.css 设计令牌与 ./canvas.css 画布基础类
+ * [OUTPUT]: 提供阶段头、沙盒域框、任务池 DAG 节点卡、模式/轮次芯片、阶段/归属/互评弧线边与 Root/WORKTREE/READONLY 时序泳道样式
+ * [POS]: dashboard/web/src/styles 的空间 DAG 与时序泳道扩展样式层，由 main.tsx 在 canvas.css 之后引入
+ * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ */
+
+/* Stage column headers */
+.canvas-stage-header {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px dashed color-mix(in srgb, var(--blue) 45%, var(--border-strong));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--blue-bg) 32%, var(--surface));
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.canvas-stage-header::before {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--blue);
+  content: "";
+}
+
+/* Sandbox domain frames inside stage columns */
+.canvas-sandbox-zone {
+  position: absolute;
+  z-index: 1;
+  border: 1.5px dashed;
+  border-radius: 12px;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.canvas-sandbox-zone.mode-worktree {
+  border-color: color-mix(in srgb, var(--blue) 68%, transparent);
+  background: color-mix(in srgb, var(--blue-bg) 38%, transparent);
+}
+
+.canvas-sandbox-zone.mode-readonly {
+  border-color: color-mix(in srgb, var(--amber) 72%, transparent);
+  background: color-mix(in srgb, var(--amber-bg) 36%, transparent);
+}
+
+.canvas-sandbox-zone-label {
+  position: absolute;
+  top: -9px;
+  left: 10px;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.canvas-sandbox-zone.mode-worktree .canvas-sandbox-zone-label {
+  color: var(--blue);
+}
+
+.canvas-sandbox-zone.mode-readonly .canvas-sandbox-zone-label {
+  color: var(--amber);
+}
+
+/* Extended edge kinds */
+.canvas-edge.kind-inherit {
+  stroke: color-mix(in srgb, var(--blue) 62%, var(--border-strong));
+  stroke-dasharray: 5 4;
+}
+
+.canvas-edge.kind-stage-flow {
+  stroke: color-mix(in srgb, var(--border-strong) 82%, transparent);
+  stroke-width: 1.4;
+  stroke-dasharray: 3 4;
+  opacity: 0.75;
+}
+
+.canvas-edge.kind-task-dep {
+  stroke: color-mix(in srgb, var(--amber) 68%, var(--border-strong));
+  stroke-width: 1.7;
+}
+
+.canvas-edge.kind-task-owner {
+  stroke: color-mix(in srgb, var(--blue) 58%, var(--border-strong));
+  stroke-width: 1.5;
+}
+
+.canvas-edge.kind-peer-arc {
+  stroke: color-mix(in srgb, var(--blue) 68%, transparent);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.canvas-edge.is-dashed {
+  stroke-dasharray: 5 4;
+}
+
+.canvas-edge-label {
+  fill: var(--muted-foreground);
+  font-size: 9px;
+  font-weight: 500;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+/* Mode and round chips on agent cards */
+.canvas-role-chip,
+.canvas-round-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.canvas-round-chip {
+  background: color-mix(in srgb, var(--border-strong) 42%, transparent);
+  color: var(--muted-foreground);
+}
+
+.canvas-role-chip {
+  border: 1px solid transparent;
+}
+
+.canvas-role-chip.mode-worktree {
+  border-color: color-mix(in srgb, var(--blue) 55%, transparent);
+  background: var(--blue-bg);
+  color: var(--blue);
+}
+
+.canvas-role-chip.mode-readonly {
+  border-color: color-mix(in srgb, var(--amber) 55%, transparent);
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.canvas-role-chip.mode-inherit {
+  border-color: color-mix(in srgb, var(--border-strong) 70%, transparent);
+  border-style: dashed;
+  background: color-mix(in srgb, var(--surface-hover) 80%, transparent);
+  color: var(--muted-foreground);
+}
+
+/* Shared board task pool DAG cards */
+.canvas-node.is-task-node {
+  gap: 4px;
+  padding: 7px 10px;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--border-strong) 88%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-elevated) 94%, var(--surface));
+  box-shadow:
+    0 1px 0 rgb(255 255 255 / 3%),
+    0 6px 14px rgb(0 0 0 / 18%);
+}
+
+:root[data-theme="light"] .canvas-node.is-task-node {
+  background: #ffffff;
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 5%),
+    0 4px 12px rgb(15 23 42 / 6%);
+}
+
+.canvas-task-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--foreground);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.canvas-task-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+  background: var(--subtle-foreground);
+}
+
+.canvas-task-dot.tone-green {
+  background: var(--green);
+}
+
+.canvas-task-dot.tone-blue {
+  background: var(--blue);
+}
+
+.canvas-task-dot.tone-amber {
+  background: var(--amber);
+}
+
+.canvas-task-dot.tone-red {
+  background: var(--red);
+}
+
+.canvas-task-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted-foreground);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.canvas-task-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--subtle-foreground);
+  font-size: 9px;
+  line-height: 1.2;
+}
+
+.canvas-task-owner {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-task-deps {
+  flex: 0 0 auto;
+  color: var(--subtle-foreground);
+  white-space: nowrap;
+}
+
+/* Swimlane layout rows */
+.canvas-swimlane-cluster .canvas-cluster-head {
+  cursor: grab;
+}
+
+.canvas-swimlane-lane {
+  position: absolute;
+  z-index: 1;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 46%, transparent);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.canvas-swimlane-lane.role-root {
+  background: color-mix(in srgb, var(--blue-bg) 26%, var(--surface));
+}
+
+.canvas-swimlane-lane.role-readonly {
+  background: color-mix(in srgb, var(--amber-bg) 22%, var(--surface));
+}
+
+.canvas-swimlane-head {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  width: 192px;
+  height: 100%;
+  padding: 0 12px;
+  border-right: 1px dashed color-mix(in srgb, var(--border-strong) 76%, transparent);
+  box-sizing: border-box;
+}
+
+.canvas-swimlane-role {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  height: 16px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--blue) 52%, transparent);
+  border-radius: 4px;
+  background: var(--blue-bg);
+  color: var(--blue);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.canvas-swimlane-role.role-readonly {
+  border-color: color-mix(in srgb, var(--amber) 55%, transparent);
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.canvas-swimlane-role.role-worktree {
+  border-color: color-mix(in srgb, var(--blue) 45%, transparent);
+  background: color-mix(in srgb, var(--blue-bg) 72%, transparent);
+  color: var(--blue);
+}
+
+.canvas-swimlane-role.role-shared {
+  border-color: color-mix(in srgb, var(--border-strong) 70%, transparent);
+  background: var(--surface-hover);
+  color: var(--muted-foreground);
+}
+
+.canvas-swimlane-title {
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-swimlane-meta {
+  color: var(--subtle-foreground);
+  font-size: 9px;
+}
+
+.canvas-node.is-swimlane-node {
+  padding: 8px 10px;
+  gap: 4px;
+}
+
+.canvas-swimlane-world .canvas-edge.kind-dispatch {
+  stroke: color-mix(in srgb, var(--blue) 64%, var(--border-strong));
+}

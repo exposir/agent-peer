@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:path、./board-reader.mjs、./store-parsers.mjs 与 ./orchestration-node.mjs 的并发/构件辅助
-// [OUTPUT]: 导出 orchestrationFlowMethods（getOrchestration 多轮次波次/边/死锁/阶段合成器与 getOrchestrationSnapshot 缓存）
+// [OUTPUT]: 导出 orchestrationFlowMethods（getOrchestration 多轮次波次/边/死锁/阶段合成器与 getOrchestrationSnapshot 缓存，透传 convergeState 三态与节点家族 effectiveStatus）
 // [POS]: dashboard/src 的编排全链路 DAG/波次/黑板证据合成引擎，驱动前端 Flow 编排视图与主任务实时进展推导
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -23,6 +23,53 @@ import {
   readText,
   trimOrNull,
 } from "./store-parsers.mjs";
+
+const NODE_STATUS_PRIORITY = {
+  deadlock: 0,
+  stalled: 1,
+  running: 2,
+  unmerged: 3,
+  failed: 4,
+  merged: 5,
+  idle: 6,
+};
+
+function assignEffectiveStatuses(nodes) {
+  const byName = new Map(nodes.map((node) => [node.name, node]));
+  const childrenByParent = new Map();
+  for (const node of nodes) {
+    if (!node.parent || node.parent === node.name || !byName.has(node.parent)) {
+      continue;
+    }
+    const list = childrenByParent.get(node.parent);
+    if (list) list.push(node);
+    else childrenByParent.set(node.parent, [node]);
+  }
+  const resolved = new Map();
+  const visiting = new Set();
+  const resolve = (node) => {
+    const cached = resolved.get(node.name);
+    if (cached) return cached;
+    if (visiting.has(node.name)) return node.status;
+    visiting.add(node.name);
+    let best = node.status;
+    let bestPriority = NODE_STATUS_PRIORITY[best] ?? 6;
+    for (const child of childrenByParent.get(node.name) || []) {
+      const childStatus = resolve(child);
+      const priority = NODE_STATUS_PRIORITY[childStatus] ?? 6;
+      if (priority < bestPriority) {
+        best = childStatus;
+        bestPriority = priority;
+      }
+    }
+    visiting.delete(node.name);
+    resolved.set(node.name, best);
+    return best;
+  };
+  for (const node of nodes) {
+    node.effectiveStatus = resolve(node);
+  }
+}
 
 export const orchestrationFlowMethods = {
   async getOrchestration(topic) {
@@ -63,6 +110,7 @@ export const orchestrationFlowMethods = {
       ),
     );
     const nodes = details.map((item) => item.node);
+    assignEffectiveStatuses(nodes);
     const nodeNames = new Set(nodes.map((node) => node.name));
 
     for (const node of nodes) {
@@ -122,7 +170,22 @@ export const orchestrationFlowMethods = {
           BRANCH_DONE_PEER_STATES.has(node.peerState),
       );
     const converged =
-      hasConvergePost || (branchCount > 0 && branchNodes.every(branchDone));
+      hasConvergePost ||
+      (runningCount === 0 &&
+        ((tasksTotal > 0 && tasksDone === tasksTotal) ||
+          (branchCount > 0 && branchNodes.every(branchDone))));
+    let convergeState = "none";
+    if (converged) {
+      convergeState = "converged";
+    } else if (
+      tasksTotal > 0 ||
+      branchCount > 0 ||
+      runningCount > 0 ||
+      deadlockCount > 0 ||
+      failedStatusCount > 0
+    ) {
+      convergeState = "pending";
+    }
     const peakConcurrency = computePeakConcurrency(timeline);
     const medianBranchDurationMs = median(
       branchNodes.map((node) => node.durationMs),
@@ -274,6 +337,13 @@ export const orchestrationFlowMethods = {
         status: "done",
         detail: `${postsCount} 帖 · 任务 ${tasksDone}/${tasksTotal} · 已收敛`,
       });
+    } else if (convergeState === "none") {
+      stages.push({
+        key: "board",
+        label: STAGE_LABELS.board,
+        status: "idle",
+        detail: `${postsCount} 帖 · 任务 ${tasksDone}/${tasksTotal} · 已归档`,
+      });
     } else if (runningCount > 0 || openTaskCount > 0) {
       stages.push({
         key: "board",
@@ -330,7 +400,7 @@ export const orchestrationFlowMethods = {
         key: "converge",
         label: STAGE_LABELS.converge,
         status: "idle",
-        detail: "等待收敛",
+        detail: convergeState === "none" ? "已归档" : "等待收敛",
       });
     }
 
@@ -502,6 +572,7 @@ export const orchestrationFlowMethods = {
       goal,
       summaryText,
       stages,
+      convergeState,
       metrics: {
         nodeCount: nodes.length,
         branchCount,
@@ -515,6 +586,8 @@ export const orchestrationFlowMethods = {
         tasksTotal,
         tasksDone,
         converged,
+        convergeState,
+        rootStatus: nodes.find((node) => node.role === "root")?.effectiveStatus ?? null,
         usage,
       },
       timeWindow,

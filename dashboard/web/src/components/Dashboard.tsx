@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 react-resizable-panels、motion/react、../hooks/use-overview-stream 及 TopBar/BoardView/TreeView/CanvasView/InspectorDock
-// [OUTPUT]: 导出 Dashboard 顶层工作台壳层（连接增量 SSE、同步 URL 深链、自动预取 AI 摘要、键盘快捷键与双栏伸缩布局）
+// [OUTPUT]: 导出 Dashboard 顶层工作台壳层（连接增量 SSE、同步 URL 深链、自动预取 AI 摘要、随概览同步剪枝缺失话题路由历史、键盘快捷键与双栏伸缩布局）
 // [POS]: dashboard/web/src/components 的应用根视图协调器，编排三主视图切换与右侧飞书式详情抽屉联动
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -362,9 +362,9 @@ export function Dashboard() {
   }, [boardColumns, boardScope, overview, topicStack, topics, visibleTopicNames]);
 
   useEffect(() => {
-    if (!overview || topicStack.length === 0) return;
+    if (!overview) return;
     pruneMissingTopics(new Set(topics.map((topic) => topic.name)));
-  }, [overview, pruneMissingTopics, topicStack.length, topics]);
+  }, [overview, pruneMissingTopics, topics]);
 
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {

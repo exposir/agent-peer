@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { PeerStore } from "../src/peer-store.mjs";
 import { createServer } from "../src/server.mjs";
+import { createWorktreeProber } from "../src/worktree-prober.mjs";
 
 function gitSync(cwd, args) {
   return execFileSync("git", ["-C", cwd, ...args], {
@@ -511,4 +512,134 @@ test("forceReconcile invalidates a warm worktree probe cache before the TTL expi
   const refreshed = await store.getOverviewSnapshot();
   assert.equal(findTopic(refreshed).status, "idle");
   assert.equal(findTopic(refreshed).worktreeState, "orphaned");
+});
+
+test("orphaned worktree topics are not re-probed on every reconcile tick", async (t) => {
+  const peerHome = await makeHome(t);
+  const repo = await makeWorktreeRepo(t);
+  const topic = "main-topic.b1-orphan";
+  const branch = "peer/main-topic.b1-orphan";
+  const worktreePath = path.join(peerHome, "worktrees", topic);
+  await seedWorktreeTopic(peerHome, repo, { topic, branch, worktreePath });
+
+  const baseProber = createWorktreeProber({ ttlMs: 5000 });
+  let probeCalls = 0;
+  const countingProber = {
+    probe(input) {
+      probeCalls += 1;
+      return baseProber.probe(input);
+    },
+    invalidate() {
+      baseProber.invalidate();
+    },
+  };
+  const store = new PeerStore({
+    peerHome,
+    procInspector: inspectorFor(),
+    worktreeProber: countingProber,
+    watch: true,
+    reconcileIntervalMs: 40,
+    now: () => new Date(),
+  });
+  t.after(() => store.close());
+
+  const initial = await store.getOverviewSnapshot();
+  const findTopic = (snapshot) =>
+    snapshot.payload.topics.find((item) => item.name === topic);
+  assert.equal(findTopic(initial).status, "unmerged");
+  assert.equal(probeCalls, 1);
+
+  gitSync(repo, ["worktree", "remove", worktreePath]);
+  gitSync(repo, ["branch", "-D", branch]);
+  await delay(70);
+  const orphaned = await store.getOverviewSnapshot();
+  assert.equal(findTopic(orphaned).status, "idle");
+  assert.equal(findTopic(orphaned).worktreeState, "orphaned");
+  assert.equal(probeCalls, 2);
+
+  const revision = orphaned.revision;
+  await delay(220);
+  const settled = await store.getOverviewSnapshot();
+  assert.equal(probeCalls, 2);
+  assert.equal(settled.revision, revision);
+});
+
+test("ops POST invalidates the worktree probe cache and forces reconcile", async (t) => {
+  const peerHome = await makeHome(t);
+  const name = "ops-probe-topic";
+  const dir = await seedTopic(peerHome, name, { status: "idle" });
+  const now = Date.now();
+  await startRun({ dir, name, pid: 4242, now });
+
+  const procInspector = {
+    async inspectProcess(pid) {
+      if (pid !== 4242) return null;
+      return {
+        alive: true,
+        pid,
+        stat: "S",
+        command: "bash /tmp/peer.sh ask ops-probe-topic",
+        elapsedSec: 10,
+        etime: "00:10",
+      };
+    },
+    async listChildren() {
+      return [];
+    },
+  };
+  const store = new PeerStore({
+    peerHome,
+    procInspector,
+    now: () => new Date(now),
+  });
+  t.after(() => store.close());
+  let invalidated = 0;
+  const originalInvalidate = store.worktreeProber.invalidate.bind(
+    store.worktreeProber,
+  );
+  store.worktreeProber.invalidate = () => {
+    invalidated += 1;
+    originalInvalidate();
+  };
+  let forced = 0;
+  const originalForce = store.forceReconcile.bind(store);
+  store.forceReconcile = () => {
+    forced += 1;
+    originalForce();
+  };
+
+  const server = createServer({
+    store,
+    peerHome,
+    overviewIntervalMs: 60_000,
+    heartbeatMs: 60_000,
+    peerSh: "/missing/peer.sh",
+    procInspector,
+    signalProcess: () => true,
+  });
+  const address = await listen(server);
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections?.();
+      }),
+  );
+
+  const response = await fetch(
+    `http://127.0.0.1:${address.port}/api/ops/stop-round`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "peer-dashboard",
+        "X-Peer-Dashboard-Op": "1",
+      },
+      body: JSON.stringify({ topic: name }),
+    },
+  );
+  assert.equal(response.status, 200);
+  assert.equal(forced, 1);
+  assert.ok(invalidated >= 1);
+  assert.equal(store._worktreeReconcileDirty, true);
 });

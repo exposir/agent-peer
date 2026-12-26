@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:os、node:path 标准库
-// [OUTPUT]: 导出话题/日志名校验、PeerStoreError、KV/State/Usage/Transcript/Plan/Timestamp 解析器与磁盘容错读取辅助
+// [OUTPUT]: 导出话题/日志名校验、PeerStoreError、KV/State/Usage/Transcript/Plan/Timestamp 解析器、压缩日志基名助手与磁盘容错读取辅助
 // [POS]: dashboard/src 的纯函数解析与基础常量层，无有状态依赖，供全部存储与编排子模块复用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -13,9 +13,14 @@ export const DEADLOCK_GRACE_SEC = 60;
 export const RAW_TAIL_CHARS = 64 * 1024;
 
 export const TOPIC_RE = /^[A-Za-z0-9._-]+$/;
-export const LOG_RE = /^\d+-[A-Za-z0-9._-]+\.log$/;
+export const LOG_RE = /^\d+-[A-Za-z0-9._-]+\.log(?:\.gz)?$/;
 export const ANSI_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
 export const PEER_STATES = new Set(["waiting", "needs_you", "verified", "merged", "closed"]);
+
+export function stripGzipSuffix(name) {
+  const text = String(name ?? "");
+  return text.endsWith(".gz") ? text.slice(0, -3) : text;
+}
 
 export class PeerStoreError extends Error {
   constructor(message, statusCode = 500, code = "PEER_STORE_ERROR") {

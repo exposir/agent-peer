@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 ./store-parsers.mjs 的聚合及磁盘辅助函数
-// [OUTPUT]: 导出 overviewSnapshotMethods（含 bootId 纪元、冷启动磁盘索引缓存、话题文件指纹比对、worktree 物理探针失效重采、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
+// [OUTPUT]: 导出 overviewSnapshotMethods（含 bootId 纪元、磁盘索引 v7 缓存、话题文件指纹比对、仅针对未合入/worktree 话题的探针失效重采、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
 // [POS]: dashboard/src 的全局概览快照与增量 SSE Patch 计算引擎，实现惰性 Buffer 序列化、O(变化量) 推送与存量话题指纹巡检
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -14,7 +14,7 @@ import {
   validTopicName,
 } from "./store-parsers.mjs";
 
-const DISK_INDEX_VERSION = 5;
+const DISK_INDEX_VERSION = 8;
 const APPEND_WATCH_FILES = Object.freeze([
   "state.json",
   "meta",
@@ -22,6 +22,7 @@ const APPEND_WATCH_FILES = Object.freeze([
   "merged",
   "closed",
   "parent",
+  "fork_meta",
   "lock",
   "lock/pid",
   "lock/owner",
@@ -505,8 +506,7 @@ export const overviewSnapshotMethods = {
             summary &&
             (summary.status === "unmerged" ||
               summary.worktreePath ||
-              summary.worktreeBranch ||
-              summary.worktreeState)
+              summary.worktreeBranch)
           ) {
             toRefresh.add(name);
           }

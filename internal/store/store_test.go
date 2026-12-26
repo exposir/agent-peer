@@ -398,3 +398,57 @@ func TestLockTakeoverPIDReuseGraceAndAdmit(t *testing.T) {
 		t.Fatalf("ScopeActiveMainTopic = %q, want codex-topic-1", got)
 	}
 }
+
+func TestAtomicWriteFileCleansTempOnFailure(t *testing.T) {
+	// Rename failure: target path is an existing directory.
+	dir := t.TempDir()
+	targetDir := filepath.Join(dir, "target")
+	if err := os.Mkdir(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFile(targetDir, []byte("x"), 0o644); err == nil {
+		t.Fatal("expected rename over directory to fail")
+	}
+	if ents, err := os.ReadDir(dir); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, e := range ents {
+			if strings.Contains(e.Name(), ".tmp.") {
+				t.Fatalf("temp file leaked after rename failure: %s", e.Name())
+			}
+		}
+	}
+
+	// Write failure: directory is read-only.
+	if os.Geteuid() != 0 {
+		roDir := filepath.Join(t.TempDir(), "ro")
+		if err := os.Mkdir(roDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+		if err := AtomicWriteFile(filepath.Join(roDir, "out"), []byte("x"), 0o644); err == nil {
+			t.Fatal("expected write in read-only dir to fail")
+		}
+		if ents, err := os.ReadDir(roDir); err != nil {
+			t.Fatal(err)
+		} else if len(ents) != 0 {
+			t.Fatalf("temp file leaked after write failure: %v", ents)
+		}
+	}
+
+	// Success path still replaces the target atomically.
+	okDir := t.TempDir()
+	out := filepath.Join(okDir, "out.txt")
+	if err := AtomicWriteFile(out, []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFile(out, []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(out); err != nil || string(got) != "v2" {
+		t.Fatalf("AtomicWriteFile content=%q err=%v", got, err)
+	}
+}

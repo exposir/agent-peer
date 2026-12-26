@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:http、./peer-store.mjs、./topic-summarizer.mjs、./ops.mjs、./ops-control.mjs 与 ./sse-static.mjs 传输层
-// [OUTPUT]: 导出 createServer 本地回环绑定 HTTP 服务工厂，校验 Host/Origin 与全量 POST CSRF，路由 /api/* 查询、交互控制面动作、ops-error 广播与前端静态资产
+// [OUTPUT]: 导出 createServer 本地回环绑定 HTTP 服务工厂，校验 Host/Origin 与全量 POST CSRF，路由 /api/* 查询、交互控制面动作、运维 POST 后探针失效与强制对账、ops-error 广播与前端静态资产
 // [POS]: dashboard/src 的 HTTP API 网关与生命周期入口，被 CLI（bin/peer-dashboard.mjs）与 Electron 主进程嵌入调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -357,8 +357,13 @@ async function handleApi(req, res, requestUrl, context) {
 
   if (segments[1] === "ops") {
     await handleOps(req, res, segments, context, requestUrl);
-    if (req.method === "POST" && typeof context.store.invalidate === "function") {
-      context.store.invalidate();
+    if (req.method === "POST") {
+      context.store.worktreeProber?.invalidate?.();
+      if (typeof context.store.forceReconcile === "function") {
+        context.store.forceReconcile();
+      } else if (typeof context.store.invalidate === "function") {
+        context.store.invalidate();
+      }
     }
     return;
   }

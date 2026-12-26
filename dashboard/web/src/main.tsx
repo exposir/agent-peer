@@ -1,4 +1,4 @@
-// [INPUT]: 依赖 react-dom/client、motion/react、./components/Dashboard、./store/use-dashboard-store 与 ./index.css
+// [INPUT]: 依赖 react-dom/client、motion/react、./components/Dashboard、./store/use-dashboard-store、./index.css 与 ./styles/canvas-dag.css
 // [OUTPUT]: 挂载 React 19 根应用、顶层错误边界 AppErrorBoundary、全局异常采集器与 Electron IPC 话题跳转订阅
 // [POS]: dashboard/web/src 的浏览器渲染进程启动入口，被 web/index.html 直接加载
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
@@ -10,6 +10,7 @@ import { MotionConfig } from "motion/react";
 import { Dashboard } from "./components/Dashboard";
 import { useDashboardStore } from "./store/use-dashboard-store";
 import "./index.css";
+import "./styles/canvas-dag.css";
 
 const diagnostics = { errors: [] as string[] };
 window.__peerDashboardDiagnostics = diagnostics;

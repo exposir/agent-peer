@@ -1,5 +1,5 @@
-// [INPUT]: 依赖同包 openBoard、withTx、mirrorJSONL、pyMarshal 与 Post/ReadOpts/Stats 类型
-// [OUTPUT]: 提供 AppendPost、Read、FormatRead、FormatReadJSON 与 GetStats 黑板发帖与检索能力
+// [INPUT]: 依赖同包 openBoard/openBoardReadOnly、parseLegacyRow、withTx、mirrorJSONL、pyMarshal 与 Post/ReadOpts/Stats 类型
+// [OUTPUT]: 提供 AppendPost、只读 Read（无 board.db 时内存解析 board.jsonl）、FormatRead、FormatReadJSON 与 GetStats 黑板发帖与检索能力
 // [POS]: internal/board 的消息流读写与统计聚合层，支撑 peer post/read 与编排轮次共识检查
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -8,8 +8,12 @@ package board
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -57,15 +61,110 @@ func AppendPost(rootDir, author, topic, kind, body string, replyTo, taskID *int)
 	return insertPost(h, author, topic, kind, body, replyTo, taskID)
 }
 
-// Read mirrors board.py read.
+// readLegacyJSONLPosts parses board.jsonl in memory without touching board.db.
+func readLegacyJSONLPosts(rootDir string) ([]Post, int) {
+	raw, err := os.ReadFile(filepath.Join(rootDir, "board.jsonl"))
+	if err != nil {
+		return nil, 0
+	}
+	entries := make([]Post, 0)
+	seen := map[int]bool{}
+	maxSeq := 0
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		dec := json.NewDecoder(strings.NewReader(line))
+		dec.UseNumber()
+		var o map[string]any
+		if err := dec.Decode(&o); err != nil || o == nil {
+			continue
+		}
+		p, seqInt, ok := parseLegacyRow(o, rootDir, nowISO())
+		if !ok {
+			continue
+		}
+		if seqInt > 0 {
+			if seen[seqInt] {
+				continue
+			}
+			seen[seqInt] = true
+			p.Seq = seqInt
+			if seqInt > maxSeq {
+				maxSeq = seqInt
+			}
+		} else {
+			maxSeq++
+			p.Seq = maxSeq
+			seen[maxSeq] = true
+		}
+		entries = append(entries, p)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Seq < entries[j].Seq })
+	return entries, maxSeq
+}
+
+func filterReadPosts(entries []Post, opts ReadOpts) []Post {
+	out := make([]Post, 0, len(entries))
+	var kinds map[string]bool
+	if opts.Seq == 0 && opts.Kind != "" {
+		kinds = map[string]bool{}
+		for _, k := range strings.Split(opts.Kind, ",") {
+			k = strings.TrimSpace(k)
+			if k != "" {
+				kinds[k] = true
+			}
+		}
+	}
+	for _, p := range entries {
+		if opts.Seq != 0 {
+			if p.Seq != opts.Seq {
+				continue
+			}
+		} else {
+			if opts.Since > 0 && p.Seq <= opts.Since {
+				continue
+			}
+			if len(kinds) > 0 && !kinds[p.Kind] {
+				continue
+			}
+			if opts.TaskID != 0 && (p.TaskID == nil || *p.TaskID != opts.TaskID) {
+				continue
+			}
+			if opts.ReplyTo != 0 && (p.ReplyTo == nil || *p.ReplyTo != opts.ReplyTo) {
+				continue
+			}
+			if opts.Author != "" && p.Author != opts.Author {
+				continue
+			}
+		}
+		if opts.Compact {
+			p.Text = compactText(p.Body, 1200)
+		} else {
+			p.Text = p.Body
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// Read mirrors board.py read. Existing board.db is opened read-only without
+// sidecar or migration writes; without board.db, board.jsonl is parsed in memory.
 func Read(rootDir string, opts ReadOpts) (ReadResult, error) {
 	topic := topicName(rootDir)
-	dbPath := filepath.Join(rootDir, "board.db")
-	jsonlPath := filepath.Join(rootDir, "board.jsonl")
-	if !fileExists(dbPath) && !fileExists(jsonlPath) {
-		return ReadResult{Topic: topic, Head: 0, Entries: nil}, nil
+	h, err := openBoardReadOnly(rootDir)
+	if errors.Is(err, errNoBoardDB) {
+		if !fileExists(filepath.Join(rootDir, "board.jsonl")) {
+			return ReadResult{Topic: topic, Head: 0, Entries: nil}, nil
+		}
+		entries, head := readLegacyJSONLPosts(rootDir)
+		entries = filterReadPosts(entries, opts)
+		if opts.Tail > 0 && len(entries) > opts.Tail {
+			entries = entries[len(entries)-opts.Tail:]
+		}
+		return ReadResult{Topic: topic, Head: head, Entries: entries}, nil
 	}
-	h, err := openBoard(rootDir)
 	if err != nil {
 		return ReadResult{}, err
 	}

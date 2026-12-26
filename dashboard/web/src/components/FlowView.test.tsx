@@ -359,4 +359,173 @@ describe("FlowView", () => {
     await user.click(spanBtn);
     expect(onSelect).toHaveBeenCalledWith("discuss-root.b1-fast");
   });
+
+  it("shows 已归档 for a static family with no tasks instead of hardcoding 进行中", () => {
+    const payload = makePayload();
+    payload.metrics.converged = false;
+    payload.metrics.convergeState = "none";
+    payload.convergeState = "none";
+    payload.metrics.runningCount = 0;
+    payload.metrics.postsCount = 2;
+    payload.metrics.tasksTotal = 0;
+    payload.metrics.tasksDone = 0;
+    payload.board.tasks = [];
+    payload.nodes = payload.nodes.map((node) => ({
+      ...node,
+      status: "idle",
+      effectiveStatus: "idle",
+      isRunning: false,
+      mergedAt: null,
+      peerState: null,
+    }));
+    mockHook.data = payload;
+
+    const { container } = render(
+      <FlowView
+        topics={[makeTopic("discuss-root", "idle")]}
+        selectedTopic="discuss-root"
+        onSelect={vi.fn()}
+      />,
+    );
+
+    const boardCard = container.querySelector(
+      '[data-flow-special="board"]',
+    ) as HTMLElement;
+    expect(boardCard).toBeTruthy();
+    expect(boardCard.textContent).toContain("已归档");
+    expect(boardCard.textContent).not.toContain("进行中");
+    expect(boardCard.textContent).not.toContain("已收敛");
+    const convergeCard = container.querySelector(
+      '[data-flow-special="converge"]',
+    ) as HTMLElement;
+    expect(convergeCard.textContent).toContain("已归档");
+  });
+
+  it("promotes an anchor root to 运行中 from backend effectiveStatus or a running child", () => {
+    const topics = [
+      makeTopic("discuss-root", "idle", {
+        branches: ["discuss-root.b1-fast", "discuss-root.b2-slow"],
+      }),
+      makeTopic("discuss-root.b1-fast", "running", { parent: "discuss-root" }),
+      makeTopic("discuss-root.b2-slow", "idle", { parent: "discuss-root" }),
+    ];
+
+    const backendPayload = makePayload();
+    backendPayload.nodes = backendPayload.nodes.map((node) =>
+      node.role === "root"
+        ? { ...node, status: "idle", effectiveStatus: "running", isRunning: false }
+        : {
+            ...node,
+            status: "idle",
+            effectiveStatus: "idle",
+            isRunning: false,
+            mergedAt: null,
+            peerState: null,
+          },
+    );
+    mockHook.data = backendPayload;
+    const first = render(
+      <FlowView
+        topics={topics}
+        selectedTopic="discuss-root"
+        onSelect={vi.fn()}
+      />,
+    );
+    const firstRootCard = first.container.querySelector(
+      '[data-flow-node="discuss-root"]',
+    ) as HTMLElement;
+    expect(firstRootCard.textContent).toContain("运行中");
+    expect(firstRootCard.textContent).not.toContain("已完成");
+    first.unmount();
+
+    const fallbackPayload = makePayload();
+    fallbackPayload.metrics.converged = false;
+    fallbackPayload.metrics.convergeState = "pending";
+    fallbackPayload.metrics.runningCount = 1;
+    fallbackPayload.nodes = fallbackPayload.nodes.map((node) => {
+      const next = { ...node };
+      delete next.effectiveStatus;
+      if (node.role === "root") {
+        return { ...next, status: "idle", isRunning: false };
+      }
+      if (node.name === "discuss-root.b1-fast") {
+        return {
+          ...next,
+          status: "running",
+          isRunning: true,
+          mergedAt: null,
+          peerState: null,
+        };
+      }
+      return { ...next, status: "idle", mergedAt: null, peerState: null };
+    });
+    mockHook.data = fallbackPayload;
+    const second = render(
+      <FlowView
+        topics={topics}
+        selectedTopic="discuss-root"
+        onSelect={vi.fn()}
+      />,
+    );
+    const secondRootCard = second.container.querySelector(
+      '[data-flow-node="discuss-root"]',
+    ) as HTMLElement;
+    expect(secondRootCard.textContent).toContain("运行中");
+    expect(secondRootCard.textContent).not.toContain("已完成");
+  });
+
+  it("resets board kind filter and expanded posts when switching topics", async () => {
+    const user = userEvent.setup();
+    mockHook.data = makePayload();
+    const topics = [
+      makeTopic("discuss-root", "idle", {
+        branches: ["discuss-root.b1-fast", "discuss-root.b2-slow"],
+      }),
+      makeTopic("other-root", "idle"),
+    ];
+    const { container, rerender } = render(
+      <FlowView
+        topics={topics}
+        selectedTopic="discuss-root"
+        overviewGeneratedAt="sig-a"
+        onSelect={vi.fn()}
+      />,
+    );
+    const findingFilter = container.querySelector(
+      '[data-flow-kind-filter="finding"]',
+    ) as HTMLButtonElement;
+    await user.click(findingFilter);
+    expect(findingFilter.getAttribute("aria-pressed")).toBe("true");
+    const postToggle = container.querySelector(
+      '[data-flow-post-toggle="1"]',
+    ) as HTMLButtonElement;
+    await user.click(postToggle);
+    expect(postToggle.getAttribute("aria-expanded")).toBe("true");
+
+    mockHook.data = {
+      ...makePayload(),
+      requestedTopic: "other-root",
+      rootTopic: "other-root",
+    };
+    rerender(
+      <FlowView
+        topics={topics}
+        selectedTopic="other-root"
+        overviewGeneratedAt="sig-b"
+        onSelect={vi.fn()}
+      />,
+    );
+    const allFilter = container.querySelector(
+      '[data-flow-kind-filter="all"]',
+    ) as HTMLButtonElement;
+    const findingAfter = container.querySelector(
+      '[data-flow-kind-filter="finding"]',
+    ) as HTMLButtonElement;
+    expect(allFilter.getAttribute("aria-pressed")).toBe("true");
+    expect(findingAfter.getAttribute("aria-pressed")).toBe("false");
+    const postToggleAfter = container.querySelector(
+      '[data-flow-post-toggle="1"]',
+    ) as HTMLButtonElement;
+    expect(postToggleAfter.getAttribute("aria-expanded")).toBe("false");
+  });
 });

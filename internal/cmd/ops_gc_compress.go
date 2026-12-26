@@ -1,6 +1,6 @@
-// [INPUT]: 依赖 compress/gzip、internal/board 的 CheckpointWAL、internal/store 锁存活与状态读取、同包 ops_common.go
-// [OUTPUT]: 提供 gcCompressAndCheckpoint 空闲话题日志原子 gzip 压缩、校验与 board.db WAL 回收报告器
-// [POS]: internal/cmd 的 gc --compress-days 存储自治执行层，由 ops_running_gc.go 的 cmdGC 调用
+// [INPUT]: 依赖 compress/gzip、internal/board 的 CheckpointWAL、internal/store 话题互斥锁与状态读取、同包 ops_common.go
+// [OUTPUT]: 提供 gcCompressAndCheckpoint 空闲话题日志原子 gzip 压缩（保留原 mtime、自愈残留 .log+.log.gz 双份）与 board.db WAL 回收报告器
+// [POS]: internal/cmd 的 gc --compress-days 存储自治执行层，由 ops_running_gc.go 的 cmdGC 调用；--yes 时持话题互斥锁串行压缩与回收
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package cmd
@@ -45,14 +45,51 @@ func (a *App) gcCompressAndCheckpoint(topicsDir string, days int, yes bool, only
 		if st := store.StateRead(d); st != nil && st.Status == "running" {
 			continue
 		}
-		sum.logs += a.gcCompressTopicLogs(d, days, cutoff, yes, logMark)
-		sum.walCount += a.gcCheckpointTopicWAL(d, yes, walMark)
+		process := func() {
+			sum.logs += a.gcCompressTopicLogs(d, days, cutoff, yes, logMark)
+			sum.walCount += a.gcCheckpointTopicWAL(d, yes, walMark)
+		}
+		if !yes {
+			process()
+			continue
+		}
+		if !gcTopicNeedsCompressOrWAL(d, cutoff) {
+			continue
+		}
+		lockDir := filepath.Join(d, "lock")
+		if !store.TryMutex(lockDir, a.Stderr) {
+			continue
+		}
+		process()
+		_ = os.RemoveAll(lockDir)
 	}
 	return sum
 }
 
+func gcTopicNeedsCompressOrWAL(topicDir string, cutoff time.Duration) bool {
+	if walInfo, err := os.Stat(filepath.Join(topicDir, "board.db-wal")); err == nil && walInfo.Mode().IsRegular() && walInfo.Size() > 0 {
+		return true
+	}
+	rawDir := filepath.Join(topicDir, "raw")
+	for _, name := range opsGlobNames(rawDir) {
+		if !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(rawDir, name)); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > cutoff {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) gcCompressTopicLogs(topicDir string, days int, cutoff time.Duration, yes bool, mark string) int {
 	rawDir := filepath.Join(topicDir, "raw")
+	rawMod := time.Time{}
+	rawModOK := false
+	if fi, err := os.Stat(rawDir); err == nil && fi.IsDir() {
+		rawMod = fi.ModTime()
+		rawModOK = true
+	}
 	count := 0
 	for _, name := range opsGlobNames(rawDir) {
 		if !strings.HasSuffix(name, ".log") {
@@ -65,7 +102,24 @@ func (a *App) gcCompressTopicLogs(topicDir string, days int, cutoff time.Duratio
 		}
 		dst := src + ".gz"
 		if opsIsFile(dst) {
-			continue
+			if !yes {
+				a.outf("日志压缩（%s）：%s（残留 .log 与 %s 并存，超过 %d 天未修改）", mark, src, dst, days)
+				count++
+				continue
+			}
+			if verr := verifyGzipFile(dst, fi.Size()); verr == nil {
+				if rerr := os.Remove(src); rerr != nil {
+					a.errf("peer: 清理残留日志失败：%s：%v", src, rerr)
+					continue
+				}
+				a.outf("日志压缩（%s）：%s（已有完整 %s，清理残留 .log）", mark, dst, dst)
+				count++
+				continue
+			}
+			if rerr := os.Remove(dst); rerr != nil {
+				a.errf("peer: 移除损坏压缩日志失败：%s：%v", dst, rerr)
+				continue
+			}
 		}
 		if !yes {
 			a.outf("日志压缩（%s）：%s（%d 字节，超过 %d 天未修改）", mark, src, fi.Size(), days)
@@ -79,6 +133,9 @@ func (a *App) gcCompressTopicLogs(topicDir string, days int, cutoff time.Duratio
 		}
 		a.outf("日志压缩（%s）：%s（%d → %d 字节，超过 %d 天未修改）", mark, dst, fi.Size(), gzSize, days)
 		count++
+	}
+	if yes && count > 0 && rawModOK {
+		_ = os.Chtimes(rawDir, rawMod, rawMod)
 	}
 	return count
 }
@@ -150,6 +207,10 @@ func compressLogAtomic(src, dst string, fi os.FileInfo) (int64, error) {
 		return 0, err
 	}
 	if err := verifyGzipFile(tmpName, fi.Size()); err != nil {
+		_ = os.Remove(tmpName)
+		return 0, err
+	}
+	if err := os.Chtimes(tmpName, fi.ModTime(), fi.ModTime()); err != nil {
 		_ = os.Remove(tmpName)
 		return 0, err
 	}

@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 lucide-react、../lib/api 控制面请求、../store/use-toast-store 通知与 ./ui/dialogs 的 ConfirmDialog
-// [OUTPUT]: 导出 InspectorComposer 交互控制面底栏（支持 ⌘Enter 续聊派发、超时一键续跑、未合入分支一键合入与分支安全丢弃）
+// [OUTPUT]: 导出 InspectorComposer 交互控制面底栏（支持 ⌘Enter 续聊派发、超时一键续跑、未合入分支一键合入、branch-only 禁用误合入与分支安全丢弃）
 // [POS]: dashboard/web/src/components 的双向控制闭环组件，固定挂载于 Inspector 底部，将只读详情升级为可交互编排控制台
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -57,6 +57,7 @@ export function InspectorComposer({
   const isSynthetic = topic.name.startsWith("host:");
   const isRunning = topic.status === "running" || topic.status === "stalled";
   const canChat = !isAnchor && !isSynthetic && (!topic.metaMissing || isRunning);
+  const isBranchOnly = topic.worktreeState === "branch-only";
 
   const isUnmergedBranch = Boolean(
     topic.parent &&
@@ -123,6 +124,7 @@ export function InspectorComposer({
 
   async function handleMerge(unmergedAll: boolean) {
     if (sending || actionBusy) return;
+    if (!unmergedAll && isBranchOnly) return;
     setActionBusy(unmergedAll ? "merge-unmerged" : "merge");
     try {
       const res = await mergeTopicBranch(topic.name, {
@@ -189,12 +191,14 @@ export function InspectorComposer({
               <Button
                 size="xs"
                 variant="secondary"
-                disabled={Boolean(actionBusy) || sending}
+                disabled={Boolean(actionBusy) || sending || isBranchOnly}
                 data-inspector-action="merge-branch"
                 title={
-                  topic.worktreePath
-                    ? "合入隔离 worktree 代码并归档回主话题"
-                    : "将分支结论归档合入主话题"
+                  isBranchOnly
+                    ? "仅余分支，请用 CLI 恢复或清理"
+                    : topic.worktreePath
+                      ? "合入隔离 worktree 代码并归档回主话题"
+                      : "将分支结论归档合入主话题"
                 }
                 onClick={() => void handleMerge(false)}
               >
@@ -205,6 +209,14 @@ export function InspectorComposer({
                 )}
                 {topic.worktreePath ? "合入代码与结论" : "合入主话题"}
               </Button>
+              {isBranchOnly ? (
+                <span
+                  className="composer-branch-only-hint"
+                  data-branch-only-hint
+                >
+                  仅余分支，请用 CLI 恢复或清理
+                </span>
+              ) : null}
               <Button
                 size="xs"
                 variant="ghost"

@@ -1,10 +1,14 @@
-// [INPUT]: 依赖 node:fs/promises、node:path、./store-parsers.mjs 与 ./log-parser.mjs 的 IncrementalLogParser
-// [OUTPUT]: 导出 rawTailMethods（_readLatestEventFast 增量尾事件解析、openRawView、latestLogFile 与 readRawRange）
+// [INPUT]: 依赖 node:fs/promises、node:path、node:zlib、./store-parsers.mjs 与 ./log-parser.mjs 的 IncrementalLogParser
+// [OUTPUT]: 导出 rawTailMethods（_readLatestEventFast 增量尾事件解析、openRawView 含 .log.gz 解压、latestLogFile 与 readRawRange）
 // [POS]: dashboard/src 的原始 Agent 日志流增量读取与随机区间切片层，支撑零 HTTP 卡片尾事件与实时日志 SSE
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
+import zlib from "node:zlib";
+
+const gunzipAsync = promisify(zlib.gunzip);
 
 import { IncrementalLogParser, detectAgent } from "./log-parser.mjs";
 import {
@@ -162,10 +166,22 @@ export const rawTailMethods = {
     const limit = Math.max(0, Math.min(5000, Number(options.limit ?? 400) || 0));
     const agent = detectAgent(file);
 
+    const isGzip = file.toLowerCase().endsWith(".gz");
+    let decompressedFull = null;
+    if (isGzip) {
+      const rawGz = await fs.readFile(filePath);
+      try {
+        decompressedFull = await gunzipAsync(rawGz);
+      } catch {
+        decompressedFull = Buffer.alloc(0);
+      }
+    }
+    const effectiveSize = decompressedFull ? decompressedFull.length : stat.size;
+
     // Small-tail fast path: for small `limit` queries (e.g. limit=1..10), read only
     // the trailing 64KB first instead of parsing 2MB of historical NDJSON!
     const windows =
-      mode === "parsed" && limit > 0 && limit <= 10 && stat.size > 64 * 1024
+      mode === "parsed" && limit > 0 && limit <= 10 && effectiveSize > 64 * 1024
         ? [64 * 1024, 2 * 1024 * 1024]
         : [2 * 1024 * 1024];
 
@@ -178,7 +194,16 @@ export const rawTailMethods = {
     for (let wIdx = 0; wIdx < windows.length; wIdx += 1) {
       const maxWindow = windows[wIdx];
       slicedHead = false;
-      if (stat.size > maxWindow) {
+      if (decompressedFull) {
+        if (decompressedFull.length > maxWindow) {
+          const rawSlice = decompressedFull.subarray(decompressedFull.length - maxWindow);
+          const firstNl = rawSlice.indexOf(0x0a);
+          buffer = firstNl >= 0 ? rawSlice.subarray(firstNl + 1) : rawSlice;
+          slicedHead = true;
+        } else {
+          buffer = decompressedFull;
+        }
+      } else if (stat.size > maxWindow) {
         const fh = await fs.open(filePath, "r");
         try {
           const tmp = Buffer.allocUnsafe(maxWindow);
@@ -197,7 +222,7 @@ export const rawTailMethods = {
       parser = new IncrementalLogParser({
         agent,
         file,
-        offset: stat.size - buffer.length,
+        offset: effectiveSize - buffer.length,
       });
       parsed = parser.push(buffer);
       flushedEvents = parsed.events;

@@ -1,6 +1,6 @@
 // [INPUT]: 依赖 database/sql、modernc.org/sqlite 纯 Go SQLite 驱动与同包错误/类型定义
-// [OUTPUT]: 提供 openBoard（user_version 只读快路径）、withTx 事务重试、ensureSchema 按需迁移、CheckpointWAL 与单调 RFC3339Nano updated_at 生成器
-// [POS]: internal/board 的存储连接与 Schema 生命周期底座，供 posts/tasks/mirror 调用
+// [OUTPUT]: 提供 openBoard（user_version 只读快路径）、openBoardReadOnly（immutable/mode=ro 只读连接与缺失哨兵 errNoBoardDB）、parseLegacyRow、withTx 事务重试、ensureSchema 按需迁移、CheckpointWAL 与单调 RFC3339Nano updated_at 生成器
+// [POS]: internal/board 的存储连接与 Schema 生命周期底座，供 posts/tasks/mirror 调用；只读路径不建库、不建 WAL/SHM、不跑迁移
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package board
@@ -9,10 +9,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
 	_ "modernc.org/sqlite"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -119,6 +121,61 @@ func (h *handle) Close() {
 	if h.db != nil {
 		_ = h.db.Close()
 	}
+}
+
+var errNoBoardDB = errors.New("board.db missing")
+
+func hasActiveWAL(dbPath string) bool {
+	if fi, err := os.Stat(dbPath + "-wal"); err == nil && !fi.IsDir() && fi.Size() > 0 {
+		return true
+	}
+	if fi, err := os.Stat(dbPath + "-shm"); err == nil && !fi.IsDir() {
+		return true
+	}
+	return false
+}
+
+func readOnlyBoardDSN(rootDir, dbPath string) string {
+	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(dbPath)}
+	q := u.Query()
+	q.Set("mode", "ro")
+	_, lockErr := os.Stat(filepath.Join(rootDir, "lock"))
+	lockActive := lockErr == nil
+	if hasActiveWAL(dbPath) || lockActive {
+		q.Set("_busy_timeout", "5000")
+	} else {
+		q.Set("immutable", "1")
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// openBoardReadOnly opens an existing board.db without creating files, WAL/SHM
+// sidecars, or running schema/legacy migrations. It returns errNoBoardDB when
+// board.db is absent or empty.
+func openBoardReadOnly(rootDir string) (*handle, error) {
+	dbPath := filepath.Join(rootDir, "board.db")
+	fi, err := os.Stat(dbPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errNoBoardDB
+		}
+		return nil, err
+	}
+	if fi.IsDir() || fi.Size() == 0 {
+		return nil, errNoBoardDB
+	}
+	db, err := sql.Open("sqlite", readOnlyBoardDSN(rootDir, dbPath))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &handle{root: rootDir, db: db, conn: conn}, nil
 }
 
 func openHandle(rootDir string) (*handle, error) {
@@ -391,6 +448,49 @@ func migrateSchema(h *handle) error {
 	return err
 }
 
+// parseLegacyRow maps one board.jsonl object to a Post plus its explicit seq
+// (0 when absent). It returns ok=false for non-object input.
+func parseLegacyRow(o map[string]any, rootDir, defaultTS string) (Post, int, bool) {
+	if o == nil {
+		return Post{}, 0, false
+	}
+	seqInt := 0
+	if seqVal, hasSeq := o["seq"]; hasSeq {
+		if num, ok := seqVal.(json.Number); ok {
+			if i, err := num.Int64(); err == nil && i > 0 {
+				seqInt = int(i)
+			}
+		}
+	}
+	ts := defaultTS
+	if pyTruthy(o["time"]) {
+		ts = pyStr(o["time"])
+	}
+	author := "?"
+	if pyTruthy(o["from"]) {
+		author = pyStr(o["from"])
+	} else if pyTruthy(o["author"]) {
+		author = pyStr(o["author"])
+	}
+	topic := topicName(rootDir)
+	if pyTruthy(o["topic"]) {
+		topic = pyStr(o["topic"])
+	}
+	kind := "post"
+	if pyTruthy(o["kind"]) {
+		kind = pyStr(o["kind"])
+	}
+	replyTo := anyIntPtr(o["reply_to"])
+	taskID := anyIntPtr(o["task_id"])
+	body := ""
+	if bv, ok := o["body"]; ok && bv != nil {
+		body = pyStr(bv)
+	} else if pyTruthy(o["text"]) {
+		body = pyStr(o["text"])
+	}
+	return Post{Seq: seqInt, Time: ts, Author: author, Topic: topic, Kind: kind, ReplyTo: replyTo, TaskID: taskID, Body: body, Text: body}, seqInt, true
+}
+
 // importLegacyJSONL migrates board.jsonl rows into an empty posts table. It
 // returns immediately without querying posts when no legacy file exists; the
 // count probe is read-only so populated boards never take a write lock.
@@ -433,50 +533,19 @@ func importLegacyJSONL(h *handle) error {
 			if err := dec.Decode(&o); err != nil || o == nil {
 				continue
 			}
-			seqVal, hasSeq := o["seq"]
-			ts := nowISO()
-			if pyTruthy(o["time"]) {
-				ts = pyStr(o["time"])
-			}
-			author := "?"
-			if pyTruthy(o["from"]) {
-				author = pyStr(o["from"])
-			} else if pyTruthy(o["author"]) {
-				author = pyStr(o["author"])
-			}
-			topic := topicName(rootDir)
-			if pyTruthy(o["topic"]) {
-				topic = pyStr(o["topic"])
-			}
-			kind := "post"
-			if pyTruthy(o["kind"]) {
-				kind = pyStr(o["kind"])
-			}
-			replyTo := anyIntPtr(o["reply_to"])
-			taskID := anyIntPtr(o["task_id"])
-			body := ""
-			if bv, ok := o["body"]; ok && bv != nil {
-				body = pyStr(bv)
-			} else if pyTruthy(o["text"]) {
-				body = pyStr(o["text"])
-			}
-			seqInt := 0
-			if hasSeq {
-				if num, ok := seqVal.(json.Number); ok {
-					if i, err := num.Int64(); err == nil && i > 0 {
-						seqInt = int(i)
-					}
-				}
+			p, seqInt, ok := parseLegacyRow(o, rootDir, nowISO())
+			if !ok {
+				continue
 			}
 			if seqInt > 0 {
-				if _, err := c.ExecContext(ctx, "INSERT OR IGNORE INTO posts(seq, time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?,?)", seqInt, ts, author, topic, kind, nullInt(replyTo), nullInt(taskID), body); err != nil {
+				if _, err := c.ExecContext(ctx, "INSERT OR IGNORE INTO posts(seq, time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?,?)", seqInt, p.Time, p.Author, p.Topic, p.Kind, nullInt(p.ReplyTo), nullInt(p.TaskID), p.Body); err != nil {
 					return struct{}{}, err
 				}
 				if seqInt > maxSeq {
 					maxSeq = seqInt
 				}
 			} else {
-				if _, err := c.ExecContext(ctx, "INSERT INTO posts(time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?)", ts, author, topic, kind, nullInt(replyTo), nullInt(taskID), body); err != nil {
+				if _, err := c.ExecContext(ctx, "INSERT INTO posts(time, author, topic, kind, reply_to, task_id, body) VALUES(?,?,?,?,?,?,?)", p.Time, p.Author, p.Topic, p.Kind, nullInt(p.ReplyTo), nullInt(p.TaskID), p.Body); err != nil {
 					return struct{}{}, err
 				}
 			}

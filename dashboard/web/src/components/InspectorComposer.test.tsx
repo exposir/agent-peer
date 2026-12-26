@@ -79,6 +79,42 @@ describe("InspectorComposer interactive control plane", () => {
     ).toBe("保留草稿测试");
   });
 
+  it("disables silent archive-only merge when only the git branch remains", () => {
+    const mergeSpy = vi.spyOn(api, "mergeTopicBranch").mockResolvedValue({
+      ok: true,
+      topic: "root.b1",
+      message: "已合入",
+    });
+    const branchOnlyTopic = makeTopic("root.b1", "unmerged", {
+      parent: "root",
+      session: "sess-b1",
+      worktreeBranch: "peer/root.b1",
+      worktreePath: null,
+      worktreeState: "branch-only",
+    });
+    render(
+      <InspectorComposer
+        topic={branchOnlyTopic}
+        branches={[]}
+        onSwitchToLive={vi.fn()}
+        onCompleted={vi.fn()}
+      />,
+    );
+
+    const mergeButton = screen.getByRole("button", { name: /合入主话题/ });
+    expect(mergeButton).toBeDisabled();
+    expect(mergeButton).toHaveAttribute(
+      "title",
+      "仅余分支，请用 CLI 恢复或清理",
+    );
+    expect(
+      screen.getByText("仅余分支，请用 CLI 恢复或清理"),
+    ).toBeVisible();
+    fireEvent.click(mergeButton);
+    expect(mergeSpy).not.toHaveBeenCalled();
+    expect(screen.getByText("丢弃分支")).toBeEnabled();
+  });
+
   it("triggers 1-click timeout resume, branch merge/drop confirmation, root unmerged rollup, and anchor readonly guard", async () => {
     const sendSpy = vi.spyOn(api, "sendTopicMessage").mockResolvedValue({
       ok: true,

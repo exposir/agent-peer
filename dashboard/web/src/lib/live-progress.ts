@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ./format、./hierarchy 与 ../types 的话题/黑板/事件模型
-// [OUTPUT]: 导出 buildFamilyLiveProgress（主 Agent 全局实时进展汇总）与 buildSingleTopicLiveProgress（单节点最新进展提炼）
+// [OUTPUT]: 导出 buildFamilyLiveProgress（主 Agent 全局实时进展汇总，按 CST 感知时间解析排序）与 buildSingleTopicLiveProgress（单节点最新进展提炼）
 // [POS]: dashboard/web/src/lib 的 Live 标签态势感知计算核心，将分散的轮次、分支、任务池与黑板信号浓缩为可读进展
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -12,7 +12,7 @@ import type {
   TopicSummary,
   Turn,
 } from "../types";
-import { eventCategory, formatDuration } from "./format";
+import { eventCategory, formatDuration, parsePeerTimestampMs } from "./format";
 import { buildTopicHierarchy } from "./hierarchy";
 
 export type ProgressTone = "green" | "blue" | "amber" | "red" | "neutral";
@@ -344,8 +344,8 @@ export function buildSingleTopicLiveProgress(
 }
 
 function timestampMs(value: string | null | undefined): number {
-  const parsed = Date.parse(value || "");
-  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+  const parsed = parsePeerTimestampMs(value);
+  return parsed === null ? Number.NEGATIVE_INFINITY : parsed;
 }
 
 function buildTasksSummary(

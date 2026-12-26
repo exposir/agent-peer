@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 encoding/json、os/exec Git 仓库探测与同包 UsageSummary/ParseKV
-// [OUTPUT]: 提供 TopicState（state.json 原子落盘）、ParseKV、meta 读写、transcript 追加、.log/.log.gz 轮次计数（Turns）与分支列表维护接口
+// [OUTPUT]: 提供 AtomicWriteFile（临时文件 + rename，失败清残）、TopicState（state.json 原子落盘）、ParseKV、meta 读写、transcript 追加、.log/.log.gz 轮次计数（Turns）与分支列表维护接口
 // [POS]: internal/store 的单话题磁盘持久化核心，定义 Go CLI 与 Dashboard 共享的磁盘状态契约
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -47,16 +47,22 @@ type TopicState struct {
 // rawLogRe matches plain and gzip-compressed turn logs (NNN-agent.log[.gz]).
 var rawLogRe = regexp.MustCompile(`^\d+-[A-Za-z0-9._-]+\.log(\.gz)?$`)
 
-// AtomicWriteFile writes data via temp file + rename in same directory.
+// AtomicWriteFile writes data via temp file + rename in same directory and
+// removes the temp file when either step fails.
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), time.Now().UnixNano())
 	if err := os.WriteFile(tmp, data, perm); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func ReadTrim(path string) string {

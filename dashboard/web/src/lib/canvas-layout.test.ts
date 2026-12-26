@@ -5,6 +5,8 @@ import {
   buildCanvasGraph,
   computeFitViewport,
 } from "./canvas-layout";
+import { stableCreatedMs, timestampMs } from "./canvas-geometry";
+import { buildTopicHierarchy } from "./hierarchy";
 import { EMPTY_FILTERS } from "./filters";
 import { makeTopic } from "../test/fixtures";
 
@@ -411,5 +413,61 @@ describe("@partition canvas-layout DAG engine", () => {
     expect(pending.counts.runningClusters).toBe(0);
     expect(pending.counts.pendingClusters).toBe(1);
     expect(pending.counts.runningNodes).toBe(0);
+  });
+
+  it("selects recent clusters by latestUpdatedAt before multi-branch bonus so just-finished work stays visible", () => {
+    const topics = [
+      makeTopic("old-multi", "idle", {
+        created: "2026-12-24T09:00:00Z",
+        updatedAt: "2026-12-24T10:00:00Z",
+        branches: ["old-multi.b1"],
+      }),
+      makeTopic("old-multi.b1", "idle", {
+        parent: "old-multi",
+        updatedAt: "2026-12-24T10:00:00Z",
+      }),
+      makeTopic("fresh-solo", "idle", {
+        created: "2026-12-24T09:30:00Z",
+        updatedAt: "2026-12-24T12:00:00Z",
+      }),
+    ];
+    const recent = buildCanvasGraph(topics, EMPTY_FILTERS, {
+      mode: "recent",
+      boardScope: "roots",
+      recentLimit: 1,
+    });
+    expect(recent.clusters.map((cluster) => cluster.id)).toEqual(["fresh-solo"]);
+  });
+
+  it("parses Go CST timestamps as +08:00 across canvas geometry and family rollups", () => {
+    const cstMs = Date.UTC(2026, 11, 25, 2, 0, 0);
+    expect(timestampMs("2026-12-25 10:00:00 CST")).toBe(cstMs);
+    expect(timestampMs("2026-12-25T10:00:00+08:00")).toBe(cstMs);
+    expect(
+      stableCreatedMs(
+        makeTopic("cst-created", "idle", {
+          created: "2026-12-25 10:00:00 CST",
+        }),
+      ),
+    ).toBe(cstMs);
+
+    const root = makeTopic("root", "idle", {
+      branches: ["root.a", "root.b"],
+    });
+    const olderCst = makeTopic("root.a", "idle", {
+      parent: "root",
+      updatedAt: "2026-12-25 10:00:00 CST",
+    });
+    const newerIso = makeTopic("root.b", "idle", {
+      parent: "root",
+      updatedAt: "2026-12-25T11:00:00+08:00",
+    });
+    const hierarchy = buildTopicHierarchy([root, olderCst, newerIso]);
+    const rollup = hierarchy.rollups.get("root")!;
+    expect(rollup.descendants.map((child) => child.name)).toEqual([
+      "root.b",
+      "root.a",
+    ]);
+    expect(rollup.latestUpdatedAt).toBe("2026-12-25T11:00:00+08:00");
   });
 });

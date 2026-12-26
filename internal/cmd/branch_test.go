@@ -407,6 +407,71 @@ func TestForkWorktreeAndInherit(t *testing.T) {
 	}
 }
 
+func TestForkMetaPersistence(t *testing.T) {
+	home := btSetupHome(t)
+	btFakeClaude(t)
+	repo := btSetupRepo(t)
+	btMkTopic(t, home, "main1", "claude", "s-main", repo)
+	srcDir := btMkTopic(t, home, "main1.b1-old", "claude", "s-old", repo)
+	btWrite(t, filepath.Join(srcDir, "parent"), "main1\n")
+	btWrite(t, filepath.Join(srcDir, "task"), "旧任务\n")
+	btSetCurrent(t, home, "S", "claude", "main1")
+
+	a, _, errb := btNewApp(t, "只读继承分支\n")
+	if rc := a.cmdFork([]string{"--inherit", "main1.b1-old", "--scope", "S", "--name", "ro", "--readonly"}); rc != 0 {
+		t.Fatalf("readonly fork rc=%d stderr=%s", rc, errb.String())
+	}
+	bdir := filepath.Join(home, "topics", "main1.b2-ro")
+	raw, err := os.ReadFile(filepath.Join(bdir, "fork_meta"))
+	if err != nil {
+		t.Fatalf("fork_meta missing: %v", err)
+	}
+	want := "mode=readonly\nreadonly=1\ninherit=main1.b1-old\n"
+	if string(raw) != want {
+		t.Fatalf("fork_meta=%q want %q", string(raw), want)
+	}
+	meta := store.ParseKV(filepath.Join(bdir, "meta"))
+	if meta["agent"] != "claude" || meta["cwd"] != repo {
+		t.Fatalf("meta=%v", meta)
+	}
+	for _, key := range []string{"mode", "readonly", "inherit"} {
+		if _, ok := meta[key]; ok {
+			t.Fatalf("fork_meta key %q leaked into meta: %v", key, meta)
+		}
+	}
+	a.LM.ReleaseAll()
+	_ = os.Remove(filepath.Join(bdir, "lock"))
+
+	a2, _, errb2 := btNewApp(t, "工作树分支\n")
+	if rc := a2.cmdFork([]string{"--inherit", "main1.b1-old", "--scope", "S", "--name", "wt", "--worktree"}); rc != 0 {
+		t.Fatalf("worktree fork rc=%d stderr=%s", rc, errb2.String())
+	}
+	wtDir := filepath.Join(home, "topics", "main1.b3-wt")
+	rawWt, err := os.ReadFile(filepath.Join(wtDir, "fork_meta"))
+	if err != nil {
+		t.Fatalf("worktree fork_meta missing: %v", err)
+	}
+	wantWt := "mode=worktree\ninherit=main1.b1-old\n"
+	if string(rawWt) != wantWt {
+		t.Fatalf("worktree fork_meta=%q want %q", string(rawWt), wantWt)
+	}
+	a2.LM.ReleaseAll()
+	_ = os.Remove(filepath.Join(wtDir, "lock"))
+
+	a3, _, errb3 := btNewApp(t, "共享分支\n")
+	if rc := a3.cmdFork([]string{"--scope", "S", "--name", "sh"}); rc != 0 {
+		t.Fatalf("shared fork rc=%d stderr=%s", rc, errb3.String())
+	}
+	shDir := filepath.Join(home, "topics", "main1.b4-sh")
+	rawSh, err := os.ReadFile(filepath.Join(shDir, "fork_meta"))
+	if err != nil {
+		t.Fatalf("shared fork_meta missing: %v", err)
+	}
+	if string(rawSh) != "mode=shared\n" {
+		t.Fatalf("shared fork_meta=%q", string(rawSh))
+	}
+}
+
 func TestBrForkHelpersExact(t *testing.T) {
 	src := t.TempDir()
 	content := "## t · user\n\n> 第一行\n> 中文测试记录\n"

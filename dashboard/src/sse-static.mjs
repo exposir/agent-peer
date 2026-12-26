@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 ./peer-store.mjs 的 PeerStoreError 及 validRawFileName
-// [OUTPUT]: 导出 HTTP 安全响应头构造器（含严格 CSP）、sendJson/sendJsonBuffer/sendText、支持 bootId Last-Event-ID 续传与 ops-error 广播的 SSE 推流器及静态资源服务
+// [OUTPUT]: 导出 HTTP 安全响应头构造器（含严格 CSP）、sendJson/sendJsonBuffer/sendText、支持 bootId Last-Event-ID 续传并在同 revision 跳过全量重发的 SSE 推流器及静态资源服务
 // [POS]: dashboard/src 的流式传输与静态资产托管层，支持 /api/events?mode=patch 增量帧推送、异常连接清理与路径穿越防护
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -189,22 +189,23 @@ export async function serveOverviewStream(req, res, store, options, requestUrl) 
       const snapshot = await store.getOverviewSnapshot();
       if (!resumeAttempted) {
         resumeAttempted = true;
-        if (
-          resume &&
-          resume.bootId &&
-          resume.bootId === snapshot.bootId &&
-          typeof store.getPatchFramesSince === "function"
-        ) {
-          const catchUpFrames = store.getPatchFramesSince(
-            resume.revision,
-            snapshot.revision,
-          );
-          if (catchUpFrames && catchUpFrames.length > 0) {
-            for (const frame of catchUpFrames) {
-              sse.sendFrame(frame);
-            }
+        if (resume && resume.bootId && resume.bootId === snapshot.bootId) {
+          if (resume.revision === snapshot.revision) {
             lastRevision = snapshot.revision;
             return;
+          }
+          if (typeof store.getPatchFramesSince === "function") {
+            const catchUpFrames = store.getPatchFramesSince(
+              resume.revision,
+              snapshot.revision,
+            );
+            if (catchUpFrames && catchUpFrames.length > 0) {
+              for (const frame of catchUpFrames) {
+                sse.sendFrame(frame);
+              }
+              lastRevision = snapshot.revision;
+              return;
+            }
           }
         }
       }

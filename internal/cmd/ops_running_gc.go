@@ -1,6 +1,6 @@
-// [INPUT]: 依赖 internal/gitwt 工作树回收与 Inspect 探针、internal/store、internal/proc 有界尾读与同包 ops_common.go、ops_gc_compress.go
-// [OUTPUT]: 提供 cmdRunning（活跃会话快照 + 64KB 有界尾读）、cmdGCTopicLock（僵死锁摘除）与 cmdGC（垃圾回收、孤立 worktree 标记核销与 --compress-days 存储压缩入口）
-// [POS]: internal/cmd 的运行时巡检与过期资产回收层，守护孤儿锁清理、陈旧话题归档、孤立 worktree 对账与 worktree 释放
+// [INPUT]: 依赖 internal/gitwt 工作树回收与 Inspect 探针、internal/store 锁存活与原子写、internal/proc 有界尾读与同包 ops_common.go、ops_gc_compress.go
+// [OUTPUT]: 提供 cmdRunning（活跃会话快照 + 64KB 有界尾读）、cmdGCTopicLock（干跑只读检查与 --yes 持 guard 锁摘除僵死锁）与 cmdGC（零副作用 --yes 垃圾回收、孤立 worktree 标记核销与 --compress-days 存储压缩入口）
+// [POS]: internal/cmd 的运行时巡检与过期资产回收层，守护孤儿锁清理、陈旧话题归档、孤立 worktree 对账与 worktree 释放，仅改写实际变化的登记文件
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package cmd
@@ -215,66 +215,71 @@ func (a *App) cmdGCTopicLock(topic string, yes bool) int {
 		a.outf("残留锁（无）：%s", lockDir)
 		return 0
 	}
+	if !yes {
+		return a.gcTopicLockCheck(topic, lockDir, false)
+	}
 	rc := 0
 	store.WithLockGuard(lockDir, func() bool {
-		if !opsIsDir(lockDir) {
-			a.outf("残留锁（无）：%s", lockDir)
-			return true
-		}
-		if pid, alive := store.LockOwnerAlive(lockDir); alive {
-			if pid > 0 {
-				a.errf("peer: 话题 %s 的锁仍被活跃进程 %d 持有，拒绝清理", topic, pid)
-			} else {
-				a.errf("peer: 话题 %s 的锁刚创建（60 秒宽限期内），拒绝清理", topic)
-			}
-			rc = 1
-			return false
-		}
-		pidPath := filepath.Join(lockDir, "pid")
-		roundPath := filepath.Join(lockDir, "round")
-		pid := ""
-		if opsIsFile(pidPath) {
-			if b, err := os.ReadFile(pidPath); err == nil {
-				pid = opsFirstLineReadR(string(b))
-			}
-		}
-		roundSnap, _ := os.ReadFile(roundPath)
-		pidShow := pid
-		if pidShow == "" {
-			pidShow = "?"
-		}
-		mark := "可删"
-		if yes {
-			mark = "已删"
-		}
-		a.outf("残留锁（%s）：%s（进程 %s 已退出或非原持锁进程）", mark, lockDir, pidShow)
-		if !yes {
-			return true
-		}
-		// Verify pid and round snapshot are unchanged inside exclusive flock BEFORE ReapStale.
-		curPid := ""
-		if opsIsFile(pidPath) {
-			if b, err := os.ReadFile(pidPath); err == nil {
-				curPid = opsFirstLineReadR(string(b))
-			}
-		}
-		curRound, _ := os.ReadFile(roundPath)
-		if curPid != pid || string(curRound) != string(roundSnap) {
-			a.errf("peer: 清理期间锁已被新进程 %s 接管，已放弃删除", curPid)
-			rc = 1
-			return false
-		}
-		if len(roundSnap) > 0 {
-			proc.ReapStale(lockDir, a.Cfg.RoundsDir(), a.Stderr)
-		}
-		if err := os.RemoveAll(lockDir); err != nil {
-			a.errf("peer: 删除残留锁失败：%v", err)
-			rc = 1
-			return false
-		}
-		return true
+		rc = a.gcTopicLockCheck(topic, lockDir, true)
+		return rc == 0
 	})
 	return rc
+}
+
+func (a *App) gcTopicLockCheck(topic, lockDir string, yes bool) int {
+	if !opsIsDir(lockDir) {
+		a.outf("残留锁（无）：%s", lockDir)
+		return 0
+	}
+	if pid, alive := store.LockOwnerAlive(lockDir); alive {
+		if pid > 0 {
+			a.errf("peer: 话题 %s 的锁仍被活跃进程 %d 持有，拒绝清理", topic, pid)
+		} else {
+			a.errf("peer: 话题 %s 的锁刚创建（60 秒宽限期内），拒绝清理", topic)
+		}
+		return 1
+	}
+	pidPath := filepath.Join(lockDir, "pid")
+	roundPath := filepath.Join(lockDir, "round")
+	pid := ""
+	if opsIsFile(pidPath) {
+		if b, err := os.ReadFile(pidPath); err == nil {
+			pid = opsFirstLineReadR(string(b))
+		}
+	}
+	roundSnap, _ := os.ReadFile(roundPath)
+	pidShow := pid
+	if pidShow == "" {
+		pidShow = "?"
+	}
+	mark := "可删"
+	if yes {
+		mark = "已删"
+	}
+	a.outf("残留锁（%s）：%s（进程 %s 已退出或非原持锁进程）", mark, lockDir, pidShow)
+	if !yes {
+		return 0
+	}
+	// Re-verify pid and round snapshot under the exclusive flock before reaping.
+	curPid := ""
+	if opsIsFile(pidPath) {
+		if b, err := os.ReadFile(pidPath); err == nil {
+			curPid = opsFirstLineReadR(string(b))
+		}
+	}
+	curRound, _ := os.ReadFile(roundPath)
+	if curPid != pid || string(curRound) != string(roundSnap) {
+		a.errf("peer: 清理期间锁已被新进程 %s 接管，已放弃删除", curPid)
+		return 1
+	}
+	if len(roundSnap) > 0 {
+		proc.ReapStale(lockDir, a.Cfg.RoundsDir(), a.Stderr)
+	}
+	if err := os.RemoveAll(lockDir); err != nil {
+		a.errf("peer: 删除残留锁失败：%v", err)
+		return 1
+	}
+	return 0
 }
 
 func (a *App) cmdGC(args []string) int {
@@ -492,6 +497,7 @@ func (a *App) cmdGC(args []string) int {
 			}
 		}
 		files = append(files, filepath.Join(sd, ".last"))
+		cleanedScope := false
 		for _, f := range files {
 			if !opsIsFile(f) {
 				continue
@@ -520,7 +526,9 @@ func (a *App) cmdGC(args []string) int {
 			a.outf("悬空指针（%s）：%s（%s）", mark, f, why)
 			np++
 			if yes {
-				_ = os.Remove(f)
+				if err := os.Remove(f); err == nil {
+					cleanedScope = true
+				}
 			}
 		}
 		tf := filepath.Join(sd, ".topics")
@@ -545,15 +553,15 @@ func (a *App) cmdGC(args []string) int {
 					a.outf("作用域登记（%s）：%s 里 %d 条指向不存在的话题", mark, tf, removed)
 					if yes {
 						if keep.Len() > 0 {
-							_ = os.WriteFile(tf, []byte(keep.String()), 0o644)
-						} else {
-							_ = os.Remove(tf)
+							_ = store.AtomicWriteFile(tf, []byte(keep.String()), 0o644)
+						} else if err := os.Remove(tf); err == nil {
+							cleanedScope = true
 						}
 					}
 				}
 			}
 		}
-		if yes {
+		if yes && cleanedScope {
 			_ = os.Remove(sd)
 		}
 	}
@@ -569,20 +577,29 @@ func (a *App) cmdGC(args []string) int {
 			if err != nil {
 				continue
 			}
+			orig := string(b)
 			var keep strings.Builder
-			for _, raw := range strings.Split(string(b), "\n") {
+			removed := 0
+			for _, raw := range strings.Split(orig, "\n") {
 				line := strings.Trim(raw, " \t")
 				if line == "" {
 					continue
 				}
 				if !opsTopicGone(a, gone, line) {
 					keep.WriteString(line + "\n")
+				} else {
+					removed++
 				}
 			}
+			if removed == 0 || keep.String() == orig {
+				continue
+			}
 			if keep.Len() == 0 {
-				_ = os.Remove(f)
+				if orig != "" {
+					_ = os.Remove(f)
+				}
 			} else {
-				_ = os.WriteFile(f, []byte(keep.String()), 0o644)
+				_ = store.AtomicWriteFile(f, []byte(keep.String()), 0o644)
 			}
 		}
 	}
@@ -617,8 +634,10 @@ func (a *App) cmdGC(args []string) int {
 		d := filepath.Join(topicsDir, t)
 		if !opsIsFile(filepath.Join(d, "worktree")) ||
 			opsIsFile(filepath.Join(d, "merged")) ||
-			opsIsFile(filepath.Join(d, "closed")) ||
-			opsLockAliveTopic(d) {
+			opsIsFile(filepath.Join(d, "closed")) {
+			continue
+		}
+		if _, alive := store.LockOwnerAlive(filepath.Join(d, "lock")); alive {
 			continue
 		}
 		if insp := gitwt.Inspect(d); insp.State != "orphaned" {

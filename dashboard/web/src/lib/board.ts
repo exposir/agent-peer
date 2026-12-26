@@ -1,4 +1,4 @@
-// [INPUT]: 依赖 ./filters、./hierarchy 与 ../types 的 TopicSummary/TopicStatus/PeerState
+// [INPUT]: 依赖 ./filters、./format 的 CST 感知时间解析、./hierarchy 与 ../types 的 TopicSummary/TopicStatus/PeerState
 // [OUTPUT]: 导出 BOARD_COLUMNS 五列定义、naturalColumnForStatus（含 peerState needs_you 注意力归列）、orderColumns、moveItem 与 buildBoardColumns 看板分列投影器
 // [POS]: dashboard/web/src/lib 的五列看板领域模型层，支持全部/主任务/含子Peer 三档范围与家族状态上浮
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
@@ -10,6 +10,7 @@ import {
   matchesTopicFilters,
   type DashboardFilters,
 } from "./filters";
+import { parsePeerTimestampMs } from "./format";
 import {
   buildTopicHierarchy,
   hasActiveTopicFilters,
@@ -114,8 +115,8 @@ function timestamp(
   rollups?: Map<string, TopicFamilyRollup>,
 ) {
   const iso = rollups?.get(topic.name)?.latestUpdatedAt || topic.updatedAt || "";
-  const value = Date.parse(iso);
-  return Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
+  const value = parsePeerTimestampMs(iso);
+  return value === null ? Number.NEGATIVE_INFINITY : value;
 }
 
 function effectiveStatusFor(

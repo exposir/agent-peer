@@ -1,11 +1,17 @@
 package cmd
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/exposir/agent-peer/internal/board"
 	"github.com/exposir/agent-peer/internal/gitwt"
 	"github.com/exposir/agent-peer/internal/store"
 )
@@ -123,5 +129,285 @@ func TestMergeUnmergedLandSkipsCleanedWorktree(t *testing.T) {
 	}
 	if brFileExists(filepath.Join(bdir, "merged")) {
 		t.Fatal("skipped cleaned worktree must not receive merged marker")
+	}
+}
+
+func btWriteGzip(t *testing.T, path, content string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	btWrite(t, path, buf.String())
+}
+
+func btReadGzip(t *testing.T, path string) string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	b, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestGCYesDoesNotTouchUnchangedBranchesMtime(t *testing.T) {
+	e := newCoreTestEnv(t)
+	home := e.home
+	mainDir := btMkTopic(t, home, "main1", "claude", "s-main", e.work)
+	b := "main1.b1-keep"
+	bDir := btMkTopic(t, home, b, "claude", "s-b", e.work)
+	btWrite(t, filepath.Join(bDir, "parent"), "main1\n")
+	branchesPath := filepath.Join(mainDir, "branches")
+	btWrite(t, branchesPath, b+"\n")
+	scopeDir := filepath.Join(home, "current", "S")
+	btWrite(t, filepath.Join(scopeDir, "claude"), "main1\n")
+	btWrite(t, filepath.Join(scopeDir, ".last"), "claude\n")
+	btWrite(t, filepath.Join(scopeDir, ".topics"), "main1\n"+b+"\n")
+
+	past := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	for _, p := range []string{branchesPath, mainDir, scopeDir, bDir} {
+		if err := os.Chtimes(p, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rc, out, errS := e.run([]string{"gc", "--yes"}, "")
+	if rc != 0 {
+		t.Fatalf("gc --yes rc=%d out=%q err=%q", rc, out, errS)
+	}
+	if got, err := os.ReadFile(branchesPath); err != nil || string(got) != b+"\n" {
+		t.Fatalf("branches content changed: %q err=%v", string(got), err)
+	}
+	for _, p := range []string{branchesPath, mainDir, scopeDir} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat %s: %v", p, err)
+		}
+		if !fi.ModTime().Equal(past) {
+			t.Fatalf("%s mtime changed: got %v want %v", p, fi.ModTime(), past)
+		}
+	}
+	if _, err := os.Stat(scopeDir); err != nil {
+		t.Fatalf("unchanged scope dir removed: %v", err)
+	}
+}
+
+func TestGCTopicDryRunDoesNotCreateGuardFile(t *testing.T) {
+	e := newCoreTestEnv(t)
+	d := btMkTopic(t, e.home, "t1", "claude", "s1", e.work)
+	lockDir := filepath.Join(d, "lock")
+	if err := os.MkdirAll(lockDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	btWrite(t, filepath.Join(lockDir, "pid"), "2147483646\n")
+	guardPath := filepath.Join(e.home, ".guards", "topic-t1-lock.guard")
+
+	rc, out, errS := e.run([]string{"gc", "--topic", "t1"}, "")
+	if rc != 0 || !strings.Contains(out, "残留锁（可删）："+lockDir) {
+		t.Fatalf("dry-run rc=%d out=%q err=%q", rc, out, errS)
+	}
+	if _, err := os.Stat(guardPath); !os.IsNotExist(err) {
+		t.Fatalf("dry-run created guard file %s: %v", guardPath, err)
+	}
+	if _, err := os.Stat(filepath.Join(e.home, ".guards")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run created .guards dir: %v", err)
+	}
+	if _, err := os.Stat(lockDir); err != nil {
+		t.Fatalf("dry-run removed lock dir: %v", err)
+	}
+
+	rc, out, errS = e.run([]string{"gc", "--topic", "t1", "--yes"}, "")
+	if rc != 0 || !strings.Contains(out, "残留锁（已删）："+lockDir) {
+		t.Fatalf("gc --yes rc=%d out=%q err=%q", rc, out, errS)
+	}
+	if _, err := os.Stat(lockDir); !os.IsNotExist(err) {
+		t.Fatalf("gc --yes did not remove stale lock: %v", err)
+	}
+}
+
+func TestBoardReadOnlyCLIZeroWriteSideEffects(t *testing.T) {
+	e := newCoreTestEnv(t)
+	d := btMkTopic(t, e.home, "board-topic", "claude", "s-board", e.work)
+	if _, err := board.AppendPost(d, "alice", "", "decision", "seed", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	tid, err := board.TaskAdd(d, "task one", "", nil, "", "", "coord", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(d, "board.db")
+	past := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(dbPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(d, past, past); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadDir(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, out, errS := e.run([]string{"read", "board-topic", "--scope", "S"}, "")
+	if rc != 0 || !strings.Contains(out, "seed") {
+		t.Fatalf("peer read rc=%d out=%q err=%q", rc, out, errS)
+	}
+	rc, out, errS = e.run([]string{"task", "list", "board-topic", "--scope", "S"}, "")
+	if rc != 0 || !strings.Contains(out, "T#") {
+		t.Fatalf("peer task list rc=%d out=%q err=%q", rc, out, errS)
+	}
+	rc, out, errS = e.run([]string{"task", "show", strconv.Itoa(tid), "--topic", "board-topic", "--scope", "S"}, "")
+	if rc != 0 || !strings.Contains(out, "task one") {
+		t.Fatalf("peer task show rc=%d out=%q err=%q", rc, out, errS)
+	}
+	if fi, err := os.Stat(dbPath); err != nil || !fi.ModTime().Equal(past) {
+		t.Fatalf("board.db mtime changed: fi=%v err=%v want=%v", fi, err, past)
+	}
+	if fi, err := os.Stat(d); err != nil || !fi.ModTime().Equal(past) {
+		t.Fatalf("topic dir mtime changed: fi=%v err=%v want=%v", fi, err, past)
+	}
+	after, err := os.ReadDir(d)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("readonly CLI commands changed topic dir entries: before=%d after=%d err=%v", len(before), len(after), err)
+	}
+}
+
+func TestGCCompressPreservesLogMtimeAndRecoversDuplicate(t *testing.T) {
+	e := newCoreTestEnv(t)
+	oldTime := time.Now().Add(-72 * time.Hour).Truncate(time.Second)
+
+	d := btMkTopic(t, e.home, "old-mtime", "claude", "s-a", e.work)
+	if err := store.StateWrite(d, "waiting", 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	logA := filepath.Join(d, "raw", "001-claude.log")
+	btWrite(t, logA, "history log content A\n")
+	if err := os.Chtimes(logA, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	rawDir := filepath.Join(d, "raw")
+	rawTime := time.Now().Add(-96 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(rawDir, rawTime, rawTime); err != nil {
+		t.Fatal(err)
+	}
+
+	d2 := btMkTopic(t, e.home, "dup-valid", "claude", "s-b", e.work)
+	if err := store.StateWrite(d2, "waiting", 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	logB := filepath.Join(d2, "raw", "001-claude.log")
+	btWrite(t, logB, "already compressed content\n")
+	if err := os.Chtimes(logB, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	btWriteGzip(t, logB+".gz", "already compressed content\n")
+
+	d3 := btMkTopic(t, e.home, "dup-corrupt", "claude", "s-c", e.work)
+	if err := store.StateWrite(d3, "waiting", 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	logC := filepath.Join(d3, "raw", "001-claude.log")
+	btWrite(t, logC, "recompress content\n")
+	if err := os.Chtimes(logC, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	btWrite(t, logC+".gz", "not a gzip stream")
+
+	rc, out, errS := e.run([]string{"gc", "--yes", "--compress-days", "1"}, "")
+	if rc != 0 {
+		t.Fatalf("gc compress rc=%d out=%q err=%q", rc, out, errS)
+	}
+	if !strings.Contains(out, "日志压缩（已压缩）：") {
+		t.Fatalf("compress output missing marker:\n%s", out)
+	}
+
+	gzA := logA + ".gz"
+	if _, err := os.Stat(logA); !os.IsNotExist(err) {
+		t.Fatalf("logA not removed: %v", err)
+	}
+	gfi, err := os.Stat(gzA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gfi.ModTime().Equal(oldTime) {
+		t.Fatalf("gz mtime=%v want %v", gfi.ModTime(), oldTime)
+	}
+	if got := btReadGzip(t, gzA); got != "history log content A\n" {
+		t.Fatalf("gz content=%q", got)
+	}
+	rfi, err := os.Stat(rawDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rfi.ModTime().Equal(rawTime) {
+		t.Fatalf("raw dir mtime=%v want %v", rfi.ModTime(), rawTime)
+	}
+
+	if _, err := os.Stat(logB); !os.IsNotExist(err) {
+		t.Fatalf("residual logB not removed: %v", err)
+	}
+	if got := btReadGzip(t, logB+".gz"); got != "already compressed content\n" {
+		t.Fatalf("dup-valid gz content=%q", got)
+	}
+	if _, err := os.Stat(logC); !os.IsNotExist(err) {
+		t.Fatalf("logC not removed: %v", err)
+	}
+	if got := btReadGzip(t, logC+".gz"); got != "recompress content\n" {
+		t.Fatalf("dup-corrupt gz content=%q", got)
+	}
+}
+
+func TestStampLandedIdempotentSkipsExistingMerged(t *testing.T) {
+	home := btSetupHome(t)
+	repo := btSetupRepo(t)
+	btMkTopic(t, home, "main1", "claude", "s-main", repo)
+	already := btMkTopic(t, home, "main1.b1-already", "claude", "s-a", repo)
+	fresh := btMkTopic(t, home, "main1.b2-fresh", "claude", "s-b", repo)
+	btWrite(t, filepath.Join(already, "parent"), "main1\n")
+	btWrite(t, filepath.Join(fresh, "parent"), "main1\n")
+	btWrite(t, filepath.Join(already, "merged"), "2026-01-01 00:00:00 CST\n")
+	if err := store.StateWrite(already, "waiting", 0, "", "保留原状态"); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(already, "state.json")
+	past := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(statePath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a, _, _ := btNewApp(t, "")
+	stampLandedBranches(a, []string{"main1.b1-already", "main1.b2-fresh"})
+
+	after, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("existing merged branch state rewritten: %s", after)
+	}
+	if fi, err := os.Stat(statePath); err != nil || !fi.ModTime().Equal(past) {
+		t.Fatalf("existing merged branch state mtime changed: fi=%v err=%v", fi, err)
+	}
+	if !brFileExists(filepath.Join(fresh, "merged")) {
+		t.Fatal("fresh landed branch missing merged marker")
+	}
+	if st := store.StateRead(fresh); st == nil || st.Status != "merged" {
+		t.Fatalf("fresh landed branch state=%+v", st)
 	}
 }

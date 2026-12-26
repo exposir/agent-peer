@@ -1,5 +1,5 @@
 // [INPUT]: 无运行时依赖，纯 TypeScript 类型声明模块
-// [OUTPUT]: 定义 TopicSummary（含 worktreeState 物理探针状态与 boardSummary.convergeState 三态）、含 bootId 重启纪元的 Overview/OverviewPatch、TopicDetail、RawEvent、BoardTask、OrchestrationPayload 等全量契约
+// [OUTPUT]: 定义 TopicSummary（含 worktreeState 物理探针状态、inheritFrom/readonly/sandboxMode 与 boardSummary.convergeState/tasks/peerLinks）、BoardTaskBrief、BoardPeerLink、CanvasVisualMode、含 bootId 重启纪元的 Overview/OverviewPatch、TopicDetail、RawEvent、BoardTask、OrchestrationPayload（含 convergeState 三态与节点家族 effectiveStatus）等全量契约
 // [POS]: dashboard/web/src 的前后端 JSON 数据协议类型真源，被全部组件、Hooks、Store 与纯函数库引用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -83,6 +83,24 @@ export interface BoardTask {
   verifyCwd?: string | null;
 }
 
+export interface BoardTaskBrief {
+  id: number;
+  parentId?: number | null;
+  dependsOn?: number[];
+  title: string;
+  status: string;
+  owner?: string | null;
+}
+
+export interface BoardPeerLink {
+  fromTopic: string;
+  toTopic: string;
+  kind: string;
+  count: number;
+}
+
+export type CanvasVisualMode = "dag" | "swimlane";
+
 export interface TopicSummary {
   name: string;
   metaMissing: boolean;
@@ -113,6 +131,9 @@ export interface TopicSummary {
   worktreeBranch?: string | null;
   worktreePath?: string | null;
   worktreeState?: "pending" | "branch-only" | "orphaned" | "unknown" | null;
+  inheritFrom?: string | null;
+  readonly?: boolean;
+  sandboxMode?: "worktree" | "readonly" | "shared" | null;
   peerState?: PeerState | null;
   goal?: string | null;
   summary?: string | null;
@@ -132,6 +153,8 @@ export interface TopicSummary {
     tasksDone: number;
     converged: boolean;
     convergeState?: "converged" | "pending" | "none";
+    tasks?: BoardTaskBrief[];
+    peerLinks?: BoardPeerLink[];
   } | null;
 }
 
@@ -295,6 +318,7 @@ export interface OrchestrationNode {
   agent: string | null;
   model: string | null;
   status: TopicStatus;
+  effectiveStatus?: TopicStatus;
   peerState: PeerState | null;
   goal: string | null;
   task: string | null;
@@ -362,6 +386,7 @@ export interface OrchestrationPayload {
   goal: string | null;
   summaryText: string | null;
   stages: OrchestrationStage[];
+  convergeState?: "converged" | "pending" | "none";
   metrics: {
     nodeCount: number;
     branchCount: number;
@@ -375,6 +400,8 @@ export interface OrchestrationPayload {
     tasksTotal: number;
     tasksDone: number;
     converged: boolean;
+    convergeState?: "converged" | "pending" | "none";
+    rootStatus?: TopicStatus | null;
     usage: UsageStats | null;
   };
   timeWindow: { startMs: number | null; endMs: number | null; durationMs: number };

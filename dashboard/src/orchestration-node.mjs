@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:path、./board-reader.mjs 的 parseUsageEntries 与 ./store-parsers.mjs 解析辅助
-// [OUTPUT]: 导出编排常量/并发峰值统计器及 orchestrationNodeMethods（collectFamilyNames 与 _collectOrchestrationNode）
+// [OUTPUT]: 导出编排常量/并发峰值统计器及 orchestrationNodeMethods（collectFamilyNames 与 _collectOrchestrationNode，.log.gz 轮次沿用去压缩后缀的 .answer/.err/.quota 旁路文件）
 // [POS]: dashboard/src 的编排家族拓扑发现与单节点轮次时间跨度采集层，供 orchestration-flow.mjs 组装全局编排图
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -13,6 +13,7 @@ import {
   readText,
   readdirOrEmpty,
   statOrNull,
+  stripGzipSuffix,
   trimOrNull,
   validTopicName,
 } from "./store-parsers.mjs";
@@ -180,11 +181,12 @@ export const orchestrationNodeMethods = {
     const rawRounds = await Promise.all(
       logNames.map(async (logFile, index) => {
         const base = path.join(dir, "raw", logFile);
+        const companionBase = path.join(dir, "raw", stripGzipSuffix(logFile));
         const [logStat, answerStat, errStat, quotaStat] = await Promise.all([
           statOrNull(base),
-          statOrNull(`${base}.answer`),
-          statOrNull(`${base}.err`),
-          statOrNull(`${base}.quota`),
+          statOrNull(`${companionBase}.answer`),
+          statOrNull(`${companionBase}.err`),
+          statOrNull(`${companionBase}.quota`),
         ]);
         const endCandidates = [
           logStat?.mtimeMs,

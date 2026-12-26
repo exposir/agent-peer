@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ./store-parsers.mjs、./proc-inspector.mjs、./board-reader.mjs、./log-parser.mjs、./topic-summarizer.mjs 与 PeerStore 注入的 worktree 物理探针
-// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，结合物理探针区分 pending/branch-only/orphaned/unknown）
+// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，结合物理探针区分 pending/branch-only/orphaned/unknown，按语义时间源计算 updatedAt，解析 fork_meta 输出 inheritFrom/readonly/sandboxMode 并兼容 .log.gz 压缩轮次）
 // [POS]: dashboard/src 的单话题元数据、死锁/超时/失败分类、AI 摘要指纹与轮次归档采集层
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -29,12 +29,14 @@ import {
   parsePlanMarkdown,
   parseStateJson,
   parseStateUsage,
+  parseTimestampMs,
   parseTranscript,
   parseUsageJsonl,
   readText,
   readdirOrEmpty,
   sortLogNames,
   statOrNull,
+  stripGzipSuffix,
   trimOrNull,
 } from "./store-parsers.mjs";
 import {
@@ -135,6 +137,7 @@ export const topicCollectorMethods = {
       stateText,
       worktreeText,
       usageText,
+      forkMetaText,
     ] = await Promise.all([
       hasRoot("meta") ? readText(path.join(dir, "meta")) : "",
       hasRoot("lock") ? readText(path.join(dir, "lock", "info")) : "",
@@ -149,6 +152,7 @@ export const topicCollectorMethods = {
       hasRoot("state.json") ? readText(path.join(dir, "state.json")) : "",
       hasRoot("worktree") ? readText(path.join(dir, "worktree")) : "",
       hasRoot("usage.jsonl") ? readText(path.join(dir, "usage.jsonl")) : "",
+      hasRoot("fork_meta") ? readText(path.join(dir, "fork_meta")) : "",
     ]);
 
     const meta = parseKeyValue(metaText);
@@ -158,6 +162,14 @@ export const topicCollectorMethods = {
     const round = parseKeyValue(roundText);
     const topicState = parseStateJson(stateText);
     const worktreeKv = parseKeyValue(worktreeText);
+    const forkKv = parseKeyValue(forkMetaText);
+    const forkMode = trimOrNull(forkKv.mode);
+    const inheritFrom = trimOrNull(forkKv.inherit);
+    const forkReadonlyRaw = trimOrNull(forkKv.readonly);
+    const readonly =
+      forkReadonlyRaw !== null
+        ? !["0", "false", "no", "off"].includes(forkReadonlyRaw.toLowerCase())
+        : forkMode === "readonly";
     const worktreeCleaned = Object.hasOwn(worktreeKv, "cleaned");
     const statePeerState = trimOrNull(topicState?.status);
     const peerState = PEER_STATES.has(statePeerState) ? statePeerState : null;
@@ -248,7 +260,9 @@ export const topicCollectorMethods = {
     const latestLogStat = latestLogName
       ? await statOrNull(path.join(dir, "raw", latestLogName))
       : null;
-    const latestBase = latestLogName ? path.join(dir, "raw", latestLogName) : null;
+    const latestBase = latestLogName
+      ? path.join(dir, "raw", stripGzipSuffix(latestLogName))
+      : null;
     const latestAnswerStat = latestBase
       ? await statOrNull(`${latestBase}.answer`)
       : null;
@@ -422,6 +436,20 @@ export const topicCollectorMethods = {
         worktreeState = probed.state;
       }
     }
+    let sandboxMode = null;
+    if (
+      worktreePath ||
+      worktreeBranch ||
+      trimOrNull(worktreeKv.branch) ||
+      trimOrNull(worktreeKv.path) ||
+      forkMode === "worktree"
+    ) {
+      sandboxMode = "worktree";
+    } else if (readonly) {
+      sandboxMode = "readonly";
+    } else if (parent) {
+      sandboxMode = "shared";
+    }
     const hasPendingWorktree =
       worktreeState === "pending" ||
       worktreeState === "branch-only" ||
@@ -435,39 +463,55 @@ export const topicCollectorMethods = {
     else if (rawFailed) status = "failed";
     else if (parent && !closedAt && hasPendingWorktree) status = "unmerged";
 
-    const timestampCandidates = [
-      dirStat.mtimeMs,
-      lockDirStat?.mtimeMs,
-      latestLogStat?.mtimeMs,
-    ];
-    const touchedNames = [
-      "meta",
-      "parent",
-      "branches",
-      "merged",
-      "closed",
-      "task",
-      "plan.md",
+    const stateUpdatedMs = parseTimestampMs(topicState?.updated_at);
+    const semanticFileNames = [
       "transcript.md",
-      "state.json",
       "usage.jsonl",
       "board.jsonl",
       "tasks.json",
+      "task",
+      "plan.md",
+      "merged",
+      "closed",
+      "state.json",
+    ];
+    const statNames = [
+      ...new Set([...semanticFileNames, "meta"]),
     ].filter((name) => rootNames.has(name));
     const touchedStats = await Promise.all(
-      touchedNames.map((name) => statOrNull(path.join(dir, name))),
+      statNames.map((name) => statOrNull(path.join(dir, name))),
     );
     const statByName = new Map();
-    for (let i = 0; i < touchedNames.length; i += 1) {
+    const semanticCandidates = [];
+    const pushSemantic = (value) => {
+      if (Number.isFinite(value)) semanticCandidates.push(value);
+    };
+    pushSemantic(stateUpdatedMs);
+    pushSemantic(latestLogStat?.mtimeMs);
+    if (running !== null) pushSemantic(lockDirStat?.mtimeMs);
+    for (let i = 0; i < statNames.length; i += 1) {
       const stat = touchedStats[i];
-      if (stat?.isFile()) {
-        timestampCandidates.push(stat.mtimeMs);
-        statByName.set(touchedNames[i], stat.mtimeMs);
-      }
+      if (!stat?.isFile()) continue;
+      statByName.set(statNames[i], stat.mtimeMs);
+      if (!semanticFileNames.includes(statNames[i])) continue;
+      if (statNames[i] === "state.json" && stateUpdatedMs !== null) continue;
+      pushSemantic(stat.mtimeMs);
     }
-    const updatedMs = Math.max(
-      ...timestampCandidates.filter((value) => Number.isFinite(value)),
-    );
+    let updatedMs = semanticCandidates.length
+      ? Math.max(...semanticCandidates)
+      : Number.NaN;
+    if (!Number.isFinite(updatedMs)) {
+      const createdMs = parseTimestampMs(created);
+      const fallbackCandidates = [
+        createdMs,
+        statByName.get("meta"),
+        dirStat.mtimeMs,
+      ];
+      const firstFallback = fallbackCandidates.find((value) =>
+        Number.isFinite(value),
+      );
+      updatedMs = Number.isFinite(firstFallback) ? firstFallback : null;
+    }
 
     const summaryFingerprint = buildSummaryFingerprint({
       turns: logNames.length,
@@ -557,6 +601,9 @@ export const topicCollectorMethods = {
       worktreeBranch,
       worktreePath,
       worktreeState,
+      inheritFrom,
+      readonly,
+      sandboxMode,
       peerState,
       goal: overviewGoal,
       summary: overviewSummary,
@@ -591,11 +638,12 @@ export const topicCollectorMethods = {
       record.rounds = [];
       for (const logFile of logNames) {
         const logPath = path.join(dir, "raw", logFile);
+        const companionBase = path.join(dir, "raw", stripGzipSuffix(logFile));
         const stat = await statOrNull(logPath);
         if (!stat?.isFile()) continue;
-        const errPath = `${logPath}.err`;
-        const quotaPath = `${logPath}.quota`;
-        const answerPath = `${logPath}.answer`;
+        const errPath = `${companionBase}.err`;
+        const quotaPath = `${companionBase}.quota`;
+        const answerPath = `${companionBase}.answer`;
         const [errStat, quotaStat, answerStat, errText] = await Promise.all([
           statOrNull(errPath),
           statOrNull(quotaPath),

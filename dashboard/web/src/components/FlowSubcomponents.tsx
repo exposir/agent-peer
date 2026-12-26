@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 lucide-react、../lib/flow-topology 拓扑模型、../lib/format、../lib/orchestration 与 ./ui/primitives
-// [OUTPUT]: 导出 FlowNodeCard 拓扑节点卡、StageStepper 阶段步进条、TaskTreeRows 任务树与 BoardPostCard 消息卡
+// [OUTPUT]: 导出 FlowNodeCard 拓扑节点卡（优先展示节点 effectiveStatus 家族状态）、StageStepper 阶段步进条、TaskTreeRows 任务树与 BoardPostCard 消息卡
 // [POS]: dashboard/web/src/components 的编排流原子展示组件集，由 FlowView 与 FlowTimelineBoard 组合渲染
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -71,7 +71,8 @@ export function FlowNodeCard({
     (node.runningElapsedSec !== null && node.runningElapsedSec !== undefined
       ? node.runningElapsedSec * 1000
       : 0);
-  const merged = Boolean(node.mergedAt) || node.status === "merged";
+  const displayStatus = node.effectiveStatus ?? node.status;
+  const merged = Boolean(node.mergedAt) || displayStatus === "merged";
   const rawSlug = node.label || node.name;
   const primaryLabel = displayTitle || rawSlug;
   const title = [
@@ -91,7 +92,7 @@ export function FlowNodeCard({
         selected && "is-selected",
         hovered && "is-hovered",
         straggler && "is-straggler",
-        `tone-${statusTone(node.status)}`,
+        `tone-${statusTone(displayStatus)}`,
       )}
       style={{
         left: `${box.x / 10}%`,
@@ -102,7 +103,7 @@ export function FlowNodeCard({
       data-flow-node={node.name}
       data-node-role={node.role}
       data-straggler={straggler ? "true" : "false"}
-      data-running={node.isRunning || node.status === "running" ? "true" : "false"}
+      data-running={node.isRunning || displayStatus === "running" ? "true" : "false"}
       aria-pressed={selected}
       aria-label={`编排节点 ${node.name}`}
       title={title}
@@ -133,13 +134,13 @@ export function FlowNodeCard({
       ) : null}
       <span className="flow-node-row flow-node-status">
         <span className="flow-node-status-main">
-          {node.isRunning || node.status === "running" ? (
+          {node.isRunning || displayStatus === "running" ? (
             <span className="running-pulse" />
           ) : (
-            <span className={cn("flow-status-dot", `tone-${statusTone(node.status)}`)} />
+            <span className={cn("flow-status-dot", `tone-${statusTone(displayStatus)}`)} />
           )}
-          <Badge tone={statusTone(node.status)} mono>
-            {statusLabel(node.status)}
+          <Badge tone={statusTone(displayStatus)} mono>
+            {statusLabel(displayStatus)}
           </Badge>
           {node.peerState && box.w > 220 ? (
             <span className="flow-node-peer font-mono">{node.peerState}</span>

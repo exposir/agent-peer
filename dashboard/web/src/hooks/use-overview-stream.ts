@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 react 状态钩子、../lib/api 的 fetchOverview、../store/use-toast-store 与 ../types 的 Overview/OverviewPatch
-// [OUTPUT]: 导出 useOverviewStream 与 applyOverviewPatch，订阅 /api/events?mode=patch 增量 SSE 流，按 bootId 重置 revision，支持 force 刷新、重连与 visibilitychange 重同步并在 ops-error 时弹出可关闭错误提示
+// [OUTPUT]: 导出 useOverviewStream 与 applyOverviewPatch，订阅 /api/events?mode=patch 增量概览 SSE 流，按 bootId 重置 revision，支持 force 刷新、重连与 visibilitychange 重同步、在途 force 请求不被 SSE patch 打断并在 ops-error 时弹出可关闭错误提示
 // [POS]: dashboard/web/src/hooks 的全局概览实时数据泵，以 2KB 级差量补丁驱动整座看板零轮询刷新
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -91,6 +91,11 @@ export function useOverviewStream() {
   const timestampRef = useRef(Number.NEGATIVE_INFINITY);
   const lastEventIdRef = useRef<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef<{
+    controller: AbortController;
+    force: boolean;
+    maxDroppedRevision: number;
+  } | null>(null);
   const reconnectingRef = useRef(false);
   const lastVisibilityResyncRef = useRef(0);
 
@@ -129,19 +134,36 @@ export function useOverviewStream() {
 
   const refresh = useCallback(
     async (options: { force?: boolean } = {}) => {
-      controllerRef.current?.abort();
-      controllerRef.current = new AbortController();
+      const force = Boolean(options.force);
+      const inFlight = inFlightRef.current;
+      if (inFlight && inFlight.force && !force) return;
+      inFlight?.controller.abort();
+      const controller = new AbortController();
+      const tracker = { controller, force, maxDroppedRevision: 0 };
+      inFlightRef.current = tracker;
+      controllerRef.current = controller;
       revisionRef.current = 0;
       try {
         lastEventIdRef.current = null;
-        acceptOverview(
-          await fetchOverview(controllerRef.current.signal, {
-            force: Boolean(options.force),
-          }),
-        );
+        const fetched = await fetchOverview(controller.signal, { force });
+        acceptOverview(fetched);
+        if (
+          tracker.maxDroppedRevision > 0 &&
+          typeof fetched.revision === "number" &&
+          fetched.revision < tracker.maxDroppedRevision
+        ) {
+          if (inFlightRef.current?.controller === controller) {
+            inFlightRef.current = null;
+          }
+          void refresh({ force: false });
+        }
       } catch (fetchError) {
         if ((fetchError as Error).name === "AbortError") return;
         setError(errorMessage(fetchError));
+      } finally {
+        if (inFlightRef.current?.controller === controller) {
+          inFlightRef.current = null;
+        }
       }
     },
     [acceptOverview],
@@ -197,8 +219,17 @@ export function useOverviewStream() {
           setConnection("live");
           return;
         }
-        if (event.lastEventId) lastEventIdRef.current = event.lastEventId;
         const patch = JSON.parse(event.data) as OverviewPatch;
+        if (inFlightRef.current?.force) {
+          if (typeof patch.revision === "number") {
+            inFlightRef.current.maxDroppedRevision = Math.max(
+              inFlightRef.current.maxDroppedRevision,
+              patch.revision,
+            );
+          }
+          return;
+        }
+        if (event.lastEventId) lastEventIdRef.current = event.lastEventId;
         const incomingBootId =
           typeof patch.bootId === "string" && patch.bootId ? patch.bootId : null;
         if (
@@ -253,6 +284,8 @@ export function useOverviewStream() {
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      inFlightRef.current?.controller.abort();
+      inFlightRef.current = null;
       controllerRef.current?.abort();
       source.close();
     };

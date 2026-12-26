@@ -172,6 +172,8 @@ test("readBoardSummaryFast reports convergeState tri-state while preserving conv
     tasksDone: 0,
     converged: false,
     convergeState: "none",
+    tasks: [],
+    peerLinks: [],
   });
 
   const pendingDir = path.join(root, "pending");
