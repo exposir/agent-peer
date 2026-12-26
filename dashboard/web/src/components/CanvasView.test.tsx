@@ -419,6 +419,7 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
     expect(stage.getAttribute("data-canvas-pending-clusters")).toBe("1");
   });
   it("renders staged columns, sandbox zones, board task DAG cards, chips and peer arcs", async () => {
+    useDashboardStore.getState().setCanvasHideCompleted(false);
     const user = userEvent.setup();
     const tasks = [
       {
@@ -552,12 +553,13 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
     expect(onSelect).toHaveBeenCalledWith("dag-root");
   });
 
-  it("switches between 空间 DAG and 时序泳道 views from the top toolbar", async () => {
+  it("switches between 空间拓扑 and 时序泳道 views from the top toolbar", async () => {
     const user = userEvent.setup();
     const topics = [
       makeTopic("swim-root", "running", {
         displayTitle: "双视图主任务",
         branches: ["swim-root.b1", "swim-root.b2"],
+        created: "2026-12-24T10:00:00Z",
       }),
       makeTopic("swim-root.b1", "running", {
         parent: "swim-root",
@@ -579,7 +581,10 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
     expect(container.querySelector("[data-canvas-swimlane]")).toBeNull();
     expect(
       container.querySelectorAll("[data-canvas-stage-header]"),
-    ).toHaveLength(2);
+    ).toHaveLength(0);
+    expect(
+      screen.getByRole("button", { name: /空间拓扑/ }),
+    ).toBeTruthy();
 
     await user.click(
       screen.getByRole("button", { name: /时序泳道/ }),
@@ -597,21 +602,260 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
     expect(
       container.querySelectorAll("[data-canvas-swimlane-node]"),
     ).toHaveLength(3);
+    const laneRoot = container.querySelector(
+      '[data-canvas-node="swim-root"]',
+    ) as HTMLElement;
     const laneB1 = container.querySelector(
       '[data-canvas-node="swim-root.b1"]',
     ) as HTMLElement;
     const laneB2 = container.querySelector(
       '[data-canvas-node="swim-root.b2"]',
     ) as HTMLElement;
+    expect(parseFloat(laneB1.style.left)).toBe(
+      parseFloat(laneRoot.style.left),
+    );
     expect(parseFloat(laneB2.style.left)).toBeGreaterThan(
       parseFloat(laneB1.style.left),
     );
 
-    await user.click(screen.getByRole("button", { name: /空间 DAG/ }));
+    await user.click(screen.getByRole("button", { name: /空间拓扑/ }));
     expect(useDashboardStore.getState().canvasVisualMode).toBe("dag");
     expect(container.querySelector("[data-canvas-swimlane]")).toBeNull();
     expect(
       container.querySelector('[data-canvas-node="swim-root.b2"]'),
     ).toBeTruthy();
+  });
+
+  it("expands multi-round swimlane nodes into R1/R2 blocks with lifeline edges and opens the topic inspector", async () => {
+    useDashboardStore.getState().setCanvasVisualMode("swimlane");
+    const user = userEvent.setup();
+    const t0 = Date.parse("2026-12-24T10:00:00Z");
+    const topics = [
+      makeTopic("multi-root", "running", {
+        displayTitle: "多轮泳道主任务",
+        branches: ["multi-root.b1"],
+        created: "2026-12-24T10:00:00Z",
+        turns: 1,
+        roundTimes: [{ round: 1, mtimeMs: t0 }],
+      }),
+      makeTopic("multi-root.b1", "running", {
+        parent: "multi-root",
+        displayTitle: "多轮子任务",
+        created: "2026-12-24T10:00:00Z",
+        sandboxMode: "worktree",
+        turns: 2,
+        roundTimes: [
+          { round: 1, mtimeMs: t0 },
+          { round: 2, mtimeMs: t0 + 60_000 },
+        ],
+      }),
+    ];
+    const onSelect = vi.fn();
+    const onSelectChild = vi.fn();
+    const { container } = render(
+      <CanvasView
+        topics={topics}
+        latestEvents={{}}
+        onSelect={onSelect}
+        onSelectChild={onSelectChild}
+      />,
+    );
+
+    const r1 = container.querySelector(
+      '[data-canvas-node="multi-root.b1#r1"]',
+    ) as HTMLElement;
+    const r2 = container.querySelector(
+      '[data-canvas-node="multi-root.b1#r2"]',
+    ) as HTMLElement;
+    expect(r1).toBeTruthy();
+    expect(r2).toBeTruthy();
+    expect(within(r1).getByText("R1")).toBeVisible();
+    expect(within(r2).getByText("R2")).toBeVisible();
+    expect(parseFloat(r2.style.left)).toBeGreaterThan(
+      parseFloat(r1.style.left),
+    );
+    expect(
+      container.querySelectorAll('[data-canvas-edge-kind="lifeline"]'),
+    ).toHaveLength(1);
+    expect(
+      container.querySelectorAll('[data-canvas-edge-kind="dispatch"]'),
+    ).toHaveLength(1);
+
+    await user.click(r2);
+    expect(onSelectChild).toHaveBeenCalledWith(
+      "multi-root",
+      "multi-root.b1",
+      ["multi-root", "multi-root.b1"],
+    );
+  });
+
+  it("hides completed branches and terminal tasks by default and refits when toggled from the toolbar", async () => {
+    const user = userEvent.setup();
+    const tasks = [
+      { id: 1, title: "已完成任务", status: "done", owner: "ui-hide.b1" },
+      { id: 2, title: "进行中任务", status: "claimed", owner: "ui-hide.b1" },
+    ];
+    const topics = [
+      makeTopic("ui-hide", "running", {
+        displayTitle: "隐藏已完成测试",
+        branches: ["ui-hide.b1", "ui-hide.b2", "ui-hide.b3"],
+        hasBoard: true,
+        boardSummary: {
+          posts: 4,
+          tasksTotal: 2,
+          tasksDone: 1,
+          converged: false,
+          convergeState: "pending",
+          tasks,
+          peerLinks: [
+            {
+              fromTopic: "ui-hide.b2",
+              toTopic: "ui-hide.b1",
+              kind: "review",
+              count: 1,
+            },
+          ],
+        },
+      }),
+      makeTopic("ui-hide.b1", "running", {
+        parent: "ui-hide",
+        created: "2026-12-24T10:00:00Z",
+      }),
+      makeTopic("ui-hide.b2", "merged", {
+        parent: "ui-hide",
+        merged: "2026-12-24T10:05:00Z",
+        created: "2026-12-24T10:00:00Z",
+      }),
+      makeTopic("ui-hide.b3", "idle", {
+        parent: "ui-hide",
+        created: "2026-12-24T10:00:00Z",
+      }),
+    ];
+    const { container } = render(
+      <CanvasView topics={topics} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+
+    expect(useDashboardStore.getState().canvasHideCompleted).toBe(true);
+    const toggle = container.querySelector(
+      "[data-canvas-hide-completed]",
+    ) as HTMLButtonElement;
+    expect(toggle).toBeTruthy();
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.textContent).toContain("已藏 2 个已完成");
+    const stage = container.querySelector("[data-peer-canvas]") as HTMLElement;
+    expect(stage.getAttribute("data-canvas-hidden-branches")).toBe("2");
+    expect(stage.getAttribute("data-canvas-hideable-branches")).toBe("2");
+
+    expect(
+      container.querySelector('[data-canvas-node="ui-hide.b1"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-canvas-node="ui-hide.b2"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-canvas-node="ui-hide.b3"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-canvas-node="task:ui-hide:1"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-canvas-node="task:ui-hide:2"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-canvas-edge-kind="peer-arc"]'),
+    ).toBeNull();
+
+    const board = container.querySelector(
+      '[data-canvas-node="board:ui-hide"]',
+    ) as HTMLElement;
+    expect(board).toBeTruthy();
+    expect(within(board).getByText("协作中")).toBeVisible();
+    expect(board.textContent).toContain("1/2");
+    const clusterMeta = container.querySelector(
+      '[data-canvas-cluster="ui-hide"] .canvas-cluster-meta',
+    ) as HTMLElement;
+    expect(clusterMeta.textContent).toContain("2 节点");
+    expect(clusterMeta.textContent).toContain("已藏 2");
+
+    const world = container.querySelector(".canvas-world") as HTMLElement;
+    const transformBefore = world.style.transform;
+    await user.click(toggle);
+    expect(useDashboardStore.getState().canvasHideCompleted).toBe(false);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.textContent).toContain("隐藏已完成 · 2");
+    expect(
+      container.querySelector('[data-canvas-node="ui-hide.b2"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-canvas-node="ui-hide.b3"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-canvas-node="task:ui-hide:1"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-canvas-edge-kind="peer-arc"]'),
+    ).toBeTruthy();
+    expect(clusterMeta.textContent).toContain("4 节点");
+    expect(clusterMeta.textContent).not.toContain("已藏");
+    expect(world.style.transform).not.toBe(transformBefore);
+  });
+
+  it("keeps the selected completed branch visible while siblings stay hidden", () => {
+    useDashboardStore.getState().setSelectedTopic("keep-ui.b2");
+    const topics = [
+      makeTopic("keep-ui", "running", {
+        branches: ["keep-ui.b1", "keep-ui.b2", "keep-ui.b3"],
+      }),
+      makeTopic("keep-ui.b1", "running", { parent: "keep-ui" }),
+      makeTopic("keep-ui.b2", "merged", {
+        parent: "keep-ui",
+        merged: "2026-12-24T10:05:00Z",
+      }),
+      makeTopic("keep-ui.b3", "merged", {
+        parent: "keep-ui",
+        merged: "2026-12-24T10:06:00Z",
+      }),
+    ];
+    const { container } = render(
+      <CanvasView topics={topics} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+    expect(
+      container.querySelector('[data-canvas-node="keep-ui.b2"]'),
+    ).toBeTruthy();
+    expect(
+      container.querySelector('[data-canvas-node="keep-ui.b3"]'),
+    ).toBeNull();
+    const toggle = container.querySelector(
+      "[data-canvas-hide-completed]",
+    ) as HTMLButtonElement;
+    expect(toggle.textContent).toContain("已藏 1 个已完成");
+  });
+
+  it("shows visible lane count and hidden branch count in the swimlane cluster header", () => {
+    useDashboardStore.getState().setCanvasVisualMode("swimlane");
+    const topics = [
+      makeTopic("sw-lane-root", "running", {
+        branches: ["sw-lane-root.b1", "sw-lane-root.b2"],
+      }),
+      makeTopic("sw-lane-root.b1", "running", { parent: "sw-lane-root" }),
+      makeTopic("sw-lane-root.b2", "merged", {
+        parent: "sw-lane-root",
+        merged: "2026-12-24T10:05:00Z",
+      }),
+    ];
+    const { container } = render(
+      <CanvasView topics={topics} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+    expect(
+      container.querySelector('[data-canvas-node="sw-lane-root.b2"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-canvas-node="sw-lane-root.b1"]'),
+    ).toBeTruthy();
+    const meta = container.querySelector(
+      '[data-canvas-cluster="sw-lane-root"] .canvas-cluster-meta',
+    ) as HTMLElement;
+    expect(meta.textContent).toContain("2 路泳道");
+    expect(meta.textContent).toContain("已藏 1");
   });
 });

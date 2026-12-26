@@ -1,5 +1,5 @@
 // [INPUT]: 依赖同包 openBoard/openBoardReadOnly、parseLegacyRow、withTx、mirrorJSONL、pyMarshal 与 Post/ReadOpts/Stats 类型
-// [OUTPUT]: 提供 AppendPost、只读 Read（无 board.db 时内存解析 board.jsonl）、FormatRead、FormatReadJSON 与 GetStats 黑板发帖与检索能力
+// [OUTPUT]: 提供 AppendPost、只读 Read（无 board.db 时内存解析 board.jsonl）、ReadUnreadReplies、FormatRead、FormatReadJSON 与 GetStats 黑板发帖与检索能力
 // [POS]: internal/board 的消息流读写与统计聚合层，支撑 peer post/read 与编排轮次共识检查
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -468,4 +468,55 @@ func GetStats(rootDir string, sinceSeq int) (Stats, error) {
 		Converged:   converged,
 		ConvergeSeq: convergeSeq,
 	}, nil
+}
+
+// ReadUnreadReplies returns posts after sinceSeq authored by other peers that either
+// reply_to a post authored by workerTopic or mention @roleTag / @workerTopic in body.
+func ReadUnreadReplies(rootDir, workerTopic, roleTag string, sinceSeq int) ([]Post, int, error) {
+	res, err := Read(rootDir, ReadOpts{})
+	if err != nil || len(res.Entries) == 0 {
+		return nil, sinceSeq, err
+	}
+	ownSeqs := make(map[int]bool)
+	for _, p := range res.Entries {
+		if p.Topic == workerTopic || p.Author == workerTopic {
+			ownSeqs[p.Seq] = true
+		}
+	}
+	tagMention := ""
+	if t := strings.TrimSpace(roleTag); t != "" {
+		tagMention = "@" + strings.ToLower(t)
+	}
+	topicMention := ""
+	if w := strings.TrimSpace(workerTopic); w != "" {
+		topicMention = "@" + strings.ToLower(w)
+	}
+	maxSeq := sinceSeq
+	var matched []Post
+	for _, p := range res.Entries {
+		if p.Seq <= sinceSeq {
+			continue
+		}
+		if p.Seq > maxSeq {
+			maxSeq = p.Seq
+		}
+		if p.Topic == workerTopic || p.Author == workerTopic {
+			continue
+		}
+		targeted := false
+		if p.ReplyTo != nil && ownSeqs[*p.ReplyTo] {
+			targeted = true
+		}
+		if !targeted && (tagMention != "" || topicMention != "") {
+			lowerBody := strings.ToLower(p.Body)
+			if (tagMention != "" && strings.Contains(lowerBody, tagMention)) ||
+				(topicMention != "" && strings.Contains(lowerBody, topicMention)) {
+				targeted = true
+			}
+		}
+		if targeted {
+			matched = append(matched, p)
+		}
+	}
+	return matched, maxSeq, nil
 }

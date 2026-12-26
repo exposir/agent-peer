@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 internal/board、internal/gitwt、internal/store 与同包 multi_common.go 及 discuss_async.go
-// [OUTPUT]: 提供 mvDiscussCtx 编排上下文、角色输入解析器、轮次提示词构造器与 cmdDiscuss 入口控制器
+// [INPUT]: 依赖 internal/board、internal/gitwt、internal/store、pkg/peercore/orchestrator 与同包 multi_common.go 及 discuss_async.go
+// [OUTPUT]: 提供 mvDiscussCtx 编排上下文、角色输入解析器、轮次提示词构造器与 cmdDiscuss 入口控制器（含 --mode swarm|team 与分支 fork_meta RFC3339 created 落盘）
 // [POS]: internal/cmd 的黑板多角色协作编排入口，负责分支初始化、工作树隔离与同步/异步模式分发
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -12,6 +12,7 @@ import (
 	"github.com/exposir/agent-peer/internal/board"
 	"github.com/exposir/agent-peer/internal/gitwt"
 	"github.com/exposir/agent-peer/internal/store"
+	"github.com/exposir/agent-peer/pkg/peercore/orchestrator"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,6 +48,7 @@ type mvDiscussCtx struct {
 	model          string
 	readonly       bool
 	offline        bool
+	mode           orchestrator.Mode
 	branches       []mvDiscBranch
 }
 
@@ -242,6 +244,7 @@ func (a *App) cmdDiscuss(args []string) int {
 	scope := store.DefaultScope()
 	from, cwd, model := "", "", ""
 	readonly, offline, useWorktree, baseRef, verifyCmd, asyncMode := false, false, false, "", "", false
+	optMode := "swarm"
 
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		norm, ok := mvNormAgent(a, args[0])
@@ -321,6 +324,12 @@ func (a *App) cmdDiscuss(args []string) int {
 			model = v
 		case "--async":
 			asyncMode = true
+		case "--mode":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			optMode = v
 		default:
 			if singleAgent == "" {
 				if ag, err := store.NormalizeAgent(args[i]); err == nil {
@@ -362,6 +371,11 @@ func (a *App) cmdDiscuss(args []string) int {
 	}
 	if baseRef != "" && !useWorktree {
 		a.errf("peer: --base 必须配合 --worktree 使用")
+		return 1
+	}
+	orchMode, modeOK := orchestrator.ParseMode(optMode)
+	if !modeOK {
+		a.errf("peer: --mode 仅支持 swarm 或 team：%s", optMode)
 		return 1
 	}
 
@@ -506,6 +520,20 @@ func (a *App) cmdDiscuss(args []string) int {
 		_ = os.MkdirAll(bdir, 0o755)
 		_ = os.WriteFile(filepath.Join(bdir, "parent"), []byte(from+"\n"), 0o644)
 		_ = os.WriteFile(filepath.Join(bdir, "task"), []byte(role.body+"\n"), 0o644)
+		forkMode := "shared"
+		effReadonly := readonly || os.Getenv("PEER_READONLY") != ""
+		if useWorktree {
+			forkMode = "worktree"
+		} else if effReadonly {
+			forkMode = "readonly"
+		}
+		var fm strings.Builder
+		fm.WriteString("mode=" + forkMode + "\n")
+		if effReadonly {
+			fm.WriteString("readonly=1\n")
+		}
+		fm.WriteString("created=" + store.NowISO() + "\n")
+		_ = store.AtomicWriteFile(filepath.Join(bdir, "fork_meta"), []byte(fm.String()), 0o644)
 		mvAppendLine(filepath.Join(pdir, "branches"), b)
 		bcwd := cwd
 		wtNote := ""
@@ -571,6 +599,7 @@ func (a *App) cmdDiscuss(args []string) int {
 		model:       model,
 		readonly:    readonly || os.Getenv("PEER_READONLY") != "",
 		offline:     offline || os.Getenv("PEER_OFFLINE") != "",
+		mode:        orchMode,
 		branches:    branches,
 	}
 	var run mvDiscussRun

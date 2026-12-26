@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 ./hierarchy、./host-scope 的家族与宿主拓扑解析器、./canvas-geometry 的几何常量与排序比较器以及 ./canvas-dag、./canvas-swimlane 的簇级布局器
-// [OUTPUT]: 导出 buildCanvasGraph 多簇 DAG/泳道网格布局引擎（输出运行簇与待合入簇计数、active 模式保留运行中单节点，recent 模式按活跃优先与语义更新时间截取最近簇）并重导出全部画布几何类型与视口辅助函数
+// [INPUT]: 依赖 ./hierarchy、./host-scope 的家族与宿主拓扑解析器、./canvas-geometry 的几何常量与排序比较器以及 ./canvas-dag、./canvas-swimlane 的簇级布局器（含 hideCompleted/keepTopicNames 透传）
+// [OUTPUT]: 导出 buildCanvasGraph 多簇空间拓扑/时序泳道网格布局引擎（输出运行/待合入簇计数与隐藏/可隐藏已完成分支计数、active 模式保留运行中单节点，recent 模式按活跃优先与语义更新时间截取最近簇）并重导出全部画布几何类型与视口辅助函数
 // [POS]: dashboard/web/src/lib 的无限编排画布排版核心，负责将 1..N 主从家族与宿主会话投影为稳定世界坐标
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -223,6 +223,8 @@ export function buildCanvasGraph(
     const layoutOptions = {
       isSyntheticHost: entry.isSyntheticHost,
       primaryTopicName: entry.primaryTopicName,
+      hideCompleted: options.hideCompleted,
+      keepTopicNames: options.keepTopicNames,
     };
     return visualMode === "swimlane"
       ? layoutSwimlaneCluster(
@@ -276,8 +278,12 @@ export function buildCanvasGraph(
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   let runningNodes = 0;
+  let hiddenBranches = 0;
+  let hideableBranches = 0;
 
   for (const { raw, col, y: baseY } of assignments) {
+    hiddenBranches += raw.hiddenBranchCount;
+    hideableBranches += raw.hideableBranchCount;
     const clusterOff = clusterOffsets[raw.id] || { dx: 0, dy: 0 };
     const cx = colX[col] + clusterOff.dx;
     const cy = baseY + clusterOff.dy;
@@ -320,6 +326,7 @@ export function buildCanvasGraph(
       height: cMaxY - cMinY,
       activeCount: raw.activeCount,
       isLive: raw.isLive,
+      hiddenBranchCount: raw.hiddenBranchCount,
       isSyntheticHost: raw.isSyntheticHost,
       primaryTopicName: raw.primaryTopicName,
     });
@@ -373,6 +380,8 @@ export function buildCanvasGraph(
       recentClusters: recentItems.length,
       totalNodes: nodes.length,
       runningNodes,
+      hiddenBranches,
+      hideableBranches,
     },
   };
 }

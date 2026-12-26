@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 的图元与泳道类型、../lib/format 的状态标签与时间格式化、../lib/hierarchy 的短分支名、./CanvasDagOverlays 的边层/芯片与 ./ui/primitives 的 Badge
-// [OUTPUT]: 导出 CanvasSwimlaneLayer 时序泳道世界层渲染器（按 Root/分支角色分行、横排时间轴节点、角色标签、模式与轮次芯片及跨泳道因果连线）
+// [OUTPUT]: 导出 CanvasSwimlaneLayer 多轮生命线时序泳道世界层渲染器（按 Root/分支角色分行、可见泳道与已藏分支标题栏、真实时间列轮次块 R1/R2、角色与状态芯片及生命线/因果连线）
 // [POS]: dashboard/web/src/components 的无限画布泳道视图层，由 CanvasView 在 canvasVisualMode 为 swimlane 时替代 CanvasWorld 挂载
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -133,6 +133,9 @@ export function CanvasSwimlaneLayer({
               </span>
               <span className="canvas-cluster-meta font-mono tabular">
                 {laneCount} 路泳道
+                {cluster.hiddenBranchCount > 0
+                  ? ` · 已藏 ${cluster.hiddenBranchCount}`
+                  : ""}
                 {cluster.rollup.counts.running > 0
                   ? ` · ${cluster.rollup.counts.running} 运行中`
                   : ""}
@@ -209,7 +212,11 @@ export function CanvasSwimlaneLayer({
           topic.displayTitle ||
           (isRoot ? topic.name : shortChildLabel(topic.name, node.clusterId));
         const chips = (
-          <CanvasTopicChips topic={topic} includeMode={!isRoot} />
+          <CanvasTopicChips
+            topic={topic}
+            includeMode={!isRoot}
+            roundIndex={node.roundIndex}
+          />
         );
 
         return (
@@ -231,6 +238,7 @@ export function CanvasSwimlaneLayer({
             data-canvas-interactive
             data-canvas-node={node.id}
             data-canvas-kind={node.kind}
+            data-canvas-round-index={node.roundIndex ?? 1}
             data-canvas-swimlane-node
             onPointerDown={(event) => startNodeDrag(event, node.id)}
             onClick={() => handleNodeClick(node)}

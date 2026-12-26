@@ -426,13 +426,17 @@ func TestForkMetaPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fork_meta missing: %v", err)
 	}
-	want := "mode=readonly\nreadonly=1\ninherit=main1.b1-old\n"
-	if string(raw) != want {
-		t.Fatalf("fork_meta=%q want %q", string(raw), want)
+	roLines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(roLines) != 4 || roLines[0] != "mode=readonly" || roLines[1] != "readonly=1" || roLines[2] != "inherit=main1.b1-old" {
+		t.Fatalf("fork_meta=%q want mode/readonly/inherit then created", string(raw))
 	}
+	roCreated := btForkMetaCreated(t, roLines[3])
 	meta := store.ParseKV(filepath.Join(bdir, "meta"))
 	if meta["agent"] != "claude" || meta["cwd"] != repo {
 		t.Fatalf("meta=%v", meta)
+	}
+	if meta["created"] == roCreated {
+		t.Fatalf("fork_meta created leaked into meta: %v", meta)
 	}
 	for _, key := range []string{"mode", "readonly", "inherit"} {
 		if _, ok := meta[key]; ok {
@@ -451,10 +455,11 @@ func TestForkMetaPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("worktree fork_meta missing: %v", err)
 	}
-	wantWt := "mode=worktree\ninherit=main1.b1-old\n"
-	if string(rawWt) != wantWt {
-		t.Fatalf("worktree fork_meta=%q want %q", string(rawWt), wantWt)
+	wtLines := strings.Split(strings.TrimSuffix(string(rawWt), "\n"), "\n")
+	if len(wtLines) != 3 || wtLines[0] != "mode=worktree" || wtLines[1] != "inherit=main1.b1-old" {
+		t.Fatalf("worktree fork_meta=%q want mode/inherit then created", string(rawWt))
 	}
+	btForkMetaCreated(t, wtLines[2])
 	a2.LM.ReleaseAll()
 	_ = os.Remove(filepath.Join(wtDir, "lock"))
 
@@ -467,9 +472,23 @@ func TestForkMetaPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shared fork_meta missing: %v", err)
 	}
-	if string(rawSh) != "mode=shared\n" {
+	shLines := strings.Split(strings.TrimSuffix(string(rawSh), "\n"), "\n")
+	if len(shLines) != 2 || shLines[0] != "mode=shared" {
 		t.Fatalf("shared fork_meta=%q", string(rawSh))
 	}
+	btForkMetaCreated(t, shLines[1])
+}
+
+func btForkMetaCreated(t *testing.T, line string) string {
+	t.Helper()
+	if !strings.HasPrefix(line, "created=") {
+		t.Fatalf("fork_meta missing created line: %q", line)
+	}
+	value := strings.TrimPrefix(line, "created=")
+	if _, err := time.Parse(time.RFC3339, value); err != nil {
+		t.Fatalf("fork_meta created=%q is not RFC3339: %v", value, err)
+	}
+	return value
 }
 
 func TestBrForkHelpersExact(t *testing.T) {

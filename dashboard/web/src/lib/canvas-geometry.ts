@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ../types 的 TopicSummary/ScopeState/BoardTaskBrief/CanvasVisualMode、./format 的 CST 感知时间解析、./hierarchy 的家族聚合类型与 ./host-scope 的宿主协调器规格
-// [OUTPUT]: 导出画布类型契约（含 task/stage/zone/swimlane 槽位与多阶段任务泳道常量）、synthesizeHostFamily 宿主簇合成器、CST 感知的 timestampMs/stableCreatedMs、运行/待合入状态判定、稳定排序比较器、贝塞尔/互评弧线与自适应视口算法
+// [OUTPUT]: 导出画布类型契约（含 task/stage/zone/swimlane/roundIndex 槽位、隐藏计数与多轮生命线泳道常量）、synthesizeHostFamily 宿主簇合成器、CST 感知的 timestampMs/stableCreatedMs、运行/待合入状态判定、稳定排序比较器、贝塞尔/互评弧线与自适应视口算法
 // [POS]: dashboard/web/src/lib 的无限画布几何与宿主合成纯函数底座，供 canvas-dag、canvas-swimlane、canvas-layout 与 CanvasView 复用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -38,6 +38,7 @@ export interface CanvasCluster {
   height: number;
   activeCount: number;
   isLive: boolean;
+  hiddenBranchCount: number;
   isSyntheticHost?: boolean;
   primaryTopicName: string;
 }
@@ -55,6 +56,7 @@ export interface CanvasNode {
   height: number;
   depth: number;
   stage?: number;
+  roundIndex?: number;
   task?: BoardTaskBrief;
   isSyntheticHost?: boolean;
   targetTopicName?: string;
@@ -65,6 +67,7 @@ export type CanvasEdgeKind =
   | "board"
   | "inherit"
   | "stage-flow"
+  | "lifeline"
   | "task-dep"
   | "task-owner"
   | "peer-arc";
@@ -144,6 +147,8 @@ export interface CanvasGraph {
     recentClusters: number;
     totalNodes: number;
     runningNodes: number;
+    hiddenBranches: number;
+    hideableBranches: number;
   };
 }
 
@@ -156,6 +161,8 @@ export interface CanvasLayoutOptions {
   pinnedClusterOrder?: readonly string[];
   nodeOffsets?: Record<string, PointOffset>;
   clusterOffsets?: Record<string, PointOffset>;
+  hideCompleted?: boolean;
+  keepTopicNames?: readonly string[];
 }
 
 export interface RawClusterLayout {
@@ -166,6 +173,8 @@ export interface RawClusterLayout {
   height: number;
   activeCount: number;
   isLive: boolean;
+  hiddenBranchCount: number;
+  hideableBranchCount: number;
   isSyntheticHost?: boolean;
   primaryTopicName: string;
   nodes: CanvasNode[];
@@ -195,7 +204,6 @@ export const CLUSTER_PAD_BOTTOM = 22;
 export const CLUSTER_GAP_X = 64;
 export const CLUSTER_GAP_Y = 52;
 export const MAX_SINGLE_COL_CHILDREN = 7;
-export const STAGE_GAP_MS = 180_000;
 export const STAGE_HEADER_H = 24;
 export const STAGE_HEADER_BAND = 46;
 export const ZONE_PAD_X = 8;
@@ -209,6 +217,7 @@ export const SWIMLANE_LANE_H = 104;
 export const SWIMLANE_LANE_GAP = 12;
 export const SWIMLANE_COL_GAP = 44;
 export const SWIMLANE_TRACK_OFFSET = 24;
+export const SWIMLANE_PARALLEL_WINDOW_MS = 15_000;
 
 export const ACTIVE_STATUSES = new Set<TopicStatus>([
   "deadlock",
@@ -394,13 +403,18 @@ export function timestampMs(value: string | null | undefined): number {
 export function stableCreatedMs(topic: TopicSummary): number {
   const created = timestampMs(topic.created);
   if (Number.isFinite(created)) return created;
-  const match = NAME_TS_RE.exec(topic.name);
-  if (match) {
-    const [, ymd, hms] = match;
-    const iso = `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}T${hms.slice(0, 2)}:${hms.slice(2, 4)}:${hms.slice(4, 6)}`;
-    const parsed = parsePeerTimestampMs(iso);
-    if (parsed !== null) return parsed;
+  const parent = String(topic.parent ?? "").trim();
+  if (!parent) {
+    const match = NAME_TS_RE.exec(topic.name);
+    if (match) {
+      const [, ymd, hms] = match;
+      const iso = `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}T${hms.slice(0, 2)}:${hms.slice(2, 4)}:${hms.slice(4, 6)}`;
+      const parsed = parsePeerTimestampMs(iso);
+      if (parsed !== null) return parsed;
+    }
   }
+  const updated = timestampMs(topic.updatedAt);
+  if (Number.isFinite(updated)) return updated;
   return Number.POSITIVE_INFINITY;
 }
 

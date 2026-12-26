@@ -43,6 +43,22 @@ describe("dashboard preferences store", () => {
     });
   });
 
+  it("defaults canvasHideCompleted to true and persists toolbar toggles", () => {
+    const store = useDashboardStore.getState();
+    expect(store.canvasHideCompleted).toBe(true);
+
+    store.setCanvasHideCompleted(false);
+    const next = useDashboardStore.getState();
+    expect(next.canvasHideCompleted).toBe(false);
+    const partialize = useDashboardStore.persist.getOptions().partialize;
+    expect(partialize?.(next)).toMatchObject({
+      canvasHideCompleted: false,
+    });
+
+    next.setCanvasHideCompleted(true);
+    expect(useDashboardStore.getState().canvasHideCompleted).toBe(true);
+  });
+
   it("keeps empty Pinned collapsed by default and synchronizes pin lifecycle", () => {
     const store = useDashboardStore.getState();
     expect(store.collapsedColumns.pinned).toBe(true);

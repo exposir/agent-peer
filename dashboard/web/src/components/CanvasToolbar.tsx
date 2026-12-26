@@ -1,9 +1,9 @@
 // [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 的 CanvasMode 类型、../lib/utils 的 cn 与 ../types 的 CanvasVisualMode
-// [OUTPUT]: 导出 CanvasToolbar 顶部浮动工具栏（运行/最近编排模式切换、空间 DAG 与时序泳道双视图两段开关及实时遥测徽章）
+// [OUTPUT]: 导出 CanvasToolbar 顶部浮动工具栏（运行/最近编排模式切换、空间拓扑与时序泳道双视图开关、隐藏已完成开关及实时遥测徽章）
 // [POS]: dashboard/web/src/components 的画布顶部悬浮控制层，由 CanvasView 注入当前模式、计数与切换回调
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
-import { Activity, Clock3, History, Waypoints } from "lucide-react";
+import { Activity, Clock3, Eye, EyeOff, History, Waypoints } from "lucide-react";
 
 import type { CanvasMode } from "../lib/canvas-layout";
 import { cn } from "../lib/utils";
@@ -22,6 +22,10 @@ export interface CanvasToolbarProps {
   pendingClusters: number;
   runningNodes: number;
   totalClusters: number;
+  hideCompleted: boolean;
+  onToggleHideCompleted: () => void;
+  hiddenBranches: number;
+  hideableBranches: number;
 }
 
 export function CanvasToolbar({
@@ -37,7 +41,18 @@ export function CanvasToolbar({
   pendingClusters,
   runningNodes,
   totalClusters,
+  hideCompleted,
+  onToggleHideCompleted,
+  hiddenBranches,
+  hideableBranches,
 }: CanvasToolbarProps) {
+  const hideLabel = hideCompleted
+    ? hiddenBranches > 0
+      ? `已藏 ${hiddenBranches} 个已完成`
+      : "隐藏已完成"
+    : hideableBranches > 0
+      ? `隐藏已完成 · ${hideableBranches}`
+      : "隐藏已完成";
   return (
     <div
       className="canvas-floating-top"
@@ -110,7 +125,7 @@ export function CanvasToolbar({
           onClick={() => onSwitchVisualMode("dag")}
         >
           <Waypoints className="h-3 w-3" />
-          <span>空间 DAG</span>
+          <span>空间拓扑</span>
         </button>
         <button
           type="button"
@@ -124,6 +139,34 @@ export function CanvasToolbar({
         >
           <Clock3 className="h-3 w-3" />
           <span>时序泳道</span>
+        </button>
+      </div>
+
+      <div
+        className="canvas-mode-pill canvas-hide-pill"
+        role="group"
+        aria-label="已完成分支显示"
+      >
+        <button
+          type="button"
+          className={cn("canvas-mode-btn", hideCompleted && "is-active")}
+          data-canvas-hide-completed
+          data-hidden-branches={hiddenBranches}
+          data-hideable-branches={hideableBranches}
+          aria-pressed={hideCompleted}
+          title={
+            hideCompleted
+              ? "点击展开全部已完成分支"
+              : "点击隐藏混合簇中已完成分支与终态任务"
+          }
+          onClick={onToggleHideCompleted}
+        >
+          {hideCompleted ? (
+            <EyeOff className="h-3 w-3" />
+          ) : (
+            <Eye className="h-3 w-3" />
+          )}
+          <span>{hideLabel}</span>
         </button>
       </div>
 

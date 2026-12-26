@@ -1,6 +1,6 @@
 // [INPUT]: 依赖 ../lib/canvas-layout 的 CanvasNode/CanvasEdge/CanvasStageHeader/CanvasSandboxZone 与贝塞尔和互评弧路径、../lib/canvas-dag 的任务状态与芯片解析、lucide-react 图标与 ../lib/utils 的 cn
-// [OUTPUT]: 导出 CanvasDagBackdrop（阶段头与沙盒域框）、CanvasEdgeLayer（贝塞尔/互评弧 SVG 边层与标签）、CanvasTaskCard（黑板任务池节点卡）与 CanvasTopicChips（模式与轮次芯片）
-// [POS]: dashboard/web/src/components 的画布 DAG 专属渲染原子集，供 CanvasWorld 与 CanvasSwimlaneLayer 组合复用
+// [OUTPUT]: 导出 CanvasDagBackdrop（阶段头与沙盒域框）、CanvasEdgeLayer（贝塞尔/互评弧/生命线 SVG 边层与标签）、CanvasTaskCard（黑板任务池节点卡）与 CanvasTopicChips（模式与可选轮次序号芯片）
+// [POS]: dashboard/web/src/components 的画布拓扑与时序泳道专属渲染原子集，供 CanvasWorld 与 CanvasSwimlaneLayer 组合复用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import { type PointerEvent as ReactPointerEvent } from "react";
@@ -216,12 +216,17 @@ export function CanvasTaskCard({
 export function CanvasTopicChips({
   topic,
   includeMode = true,
+  roundIndex,
 }: {
   topic: TopicSummary;
   includeMode?: boolean;
+  roundIndex?: number;
 }) {
   const modeChip = includeMode ? topicModeChip(topic) : null;
-  const round = Math.max(1, topic.turns || 1);
+  const round = Math.max(
+    1,
+    roundIndex && roundIndex > 0 ? roundIndex : topic.turns || 1,
+  );
   return (
     <>
       {modeChip ? (
@@ -232,7 +237,11 @@ export function CanvasTopicChips({
           {modeChip}
         </span>
       ) : null}
-      <span className="canvas-round-chip" data-canvas-round-chip>
+      <span
+        className="canvas-round-chip"
+        data-canvas-round-chip
+        data-canvas-round-index={round}
+      >
         R{round}
       </span>
     </>

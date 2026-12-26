@@ -5,12 +5,13 @@ members:
   api.ts: 统一封装全部后端查询与全量 POST CSRF 加头请求客户端
   board-dnd.ts: 看板卡片置顶、重排与跨只读状态列拖拽落点裁决纯函数
   board.ts: 五列看板定义（含 needs_you 注意力归列）、家族状态上浮分列投影（CST 感知时间排序）与三档展示范围（含子Peer/主任务/全部）过滤器
-  canvas-dag-model.ts: 画布 DAG 语义模型纯函数（沙盒模式与芯片解析、任务状态色调、任务依赖拓扑 rank、owner 归属解析与多阶段波次/继承链阶段计算）
-  canvas-dag.ts: 空间 DAG 簇布局器（多阶段波次列、阶段头与流向边、沙盒域框、任务池 DAG 节点与依赖/归属边、继承边与互评弧线）
-  canvas-geometry.ts: 无限画布几何网格/任务/阶段/泳道常量、宿主会话簇合成器、CST 感知时间排序、运行与待合入状态判定与贝塞尔/互评弧曲线/自适应视口算法
-  canvas-layout.ts: 无限画布多簇网格自动排版引擎（按 visualMode 分派空间 DAG 与时序泳道簇布局，统一承载 1..N 主从家族与宿主协调器拓扑，active 模式保持运行中单节点可见，recent 模式按语义更新时间截取）
-  canvas-swimlane.ts: 时序泳道簇布局器（按 Root 与分支角色分行、阶段列横排时间轴节点并投影跨泳道派生/继承/互评连线）
+  canvas-dag-model.ts: 画布拓扑语义模型纯函数（沙盒模式与芯片解析、任务状态色调、任务依赖拓扑 rank、owner 归属解析与仅由 inheritFrom/dependsOn 显式因果链推导的阶段计算）
+  canvas-dag.ts: 空间拓扑簇布局器（显式因果阶段列、阶段头与流向边、沙盒域框、任务池 DAG 节点与依赖/归属边、继承边与互评弧线，前置调用 canvas-visibility 完成隐藏已完成裁剪）
+  canvas-geometry.ts: 无限画布几何网格/任务/阶段/泳道常量与轮次槽位、宿主会话簇合成器、CST 感知时间排序、运行与待合入状态判定与贝塞尔/互评弧曲线/自适应视口算法
+  canvas-layout.ts: 无限画布多簇网格自动排版引擎（按 visualMode 分派空间拓扑与时序泳道簇布局并透传 hideCompleted/keepTopicNames，统一承载 1..N 主从家族与宿主协调器拓扑，输出 hidden/hideable 分支计数，active 模式保持运行中单节点可见，recent 模式按语义更新时间截取）
+  canvas-swimlane.ts: 多轮生命线时序泳道簇布局器（前置调用 canvas-visibility 完成隐藏已完成裁剪，按 Root 与分支角色分行、按真实轮次时间戳打包并行时间列并展开 R1/R2 轮次块，连接同行 lifeline 生命线与跨泳道 dispatch/inherit/peer 因果连线）
   canvas-viewport.ts: 画布视口缩放/拖拽会话模型与缩略小地图投影纯函数
+  canvas-visibility.ts: 画布「隐藏已完成」单真源裁剪纯函数（区分混合簇与纯历史复盘簇，保留 Root 锚点、活跃/需关注分支、祖先闭包、非终态任务 owner 与选中话题，输出 hidden/hideable 分支计数）
   deep-link.ts: 无极钻取路由栈（?topic=&stack=）与浏览器地址栏双向编解码纯函数
   dnd-collision.ts: 隔离列容器与卡片容器的 dnd-kit 复合碰撞检测策略
   filters.ts: 搜索词、Agent、仓库、needs_you/异常态多维过滤匹配器及下拉选项提取函数

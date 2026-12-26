@@ -81,6 +81,33 @@ describe("canvas-geometry", () => {
 
     const fromNameTs = makeTopic("claude-20261224-153000", "idle", { created: null });
     expect(Number.isFinite(stableCreatedMs(fromNameTs))).toBe(true);
+
+    // Child branches never inherit the parent timestamp embedded in their name.
+    const childFromName = makeTopic("claude-20261224-153000.b1-new", "running", {
+      parent: "claude-20261224-153000",
+      created: null,
+      updatedAt: "2026-12-25T08:00:00Z",
+    });
+    expect(stableCreatedMs(childFromName)).toBe(
+      Date.parse("2026-12-25T08:00:00Z"),
+    );
+
+    // Missing both created and updatedAt still sorts as the newest branch.
+    const childNoTimes = makeTopic("claude-20261224-153000.b2-undated", "running", {
+      parent: "claude-20261224-153000",
+      created: null,
+      updatedAt: null,
+    });
+    expect(stableCreatedMs(childNoTimes)).toBe(Number.POSITIVE_INFINITY);
+
+    // Root topics keep the legacy name-timestamp fallback when created is absent.
+    const rootNoCreated = makeTopic("claude-20261224-153000", "idle", {
+      created: null,
+      updatedAt: "2026-12-25T08:00:00Z",
+    });
+    expect(stableCreatedMs(rootNoCreated)).toBe(
+      new Date(2026, 11, 24, 15, 30, 0).getTime(),
+    );
   });
 
   it("maps edge tones across timeout, quota, interrupted, error, queue_resources, and timeout_tracking", () => {

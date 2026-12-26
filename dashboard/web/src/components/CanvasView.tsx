@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 ../lib/canvas-layout 布局引擎、../store/use-dashboard-store 全局筛选与视觉模式状态、./CanvasToolbar 顶部工具栏、./CanvasWorld 空间 DAG 渲染层与 ./CanvasSwimlaneLayer 时序泳道渲染层
-// [OUTPUT]: 导出 CanvasView 无限编排画布容器（驱动平移缩放、视口裁剪、惰性指针捕获拖拽、小地图投影、空间 DAG 与时序泳道双视图切换及运行/待合入状态文案）
+// [INPUT]: 依赖 ../lib/canvas-layout 布局引擎、../store/use-dashboard-store 全局筛选/视觉模式/隐藏已完成状态、./CanvasToolbar 顶部工具栏、./CanvasWorld 空间拓扑渲染层与 ./CanvasSwimlaneLayer 时序泳道渲染层
+// [OUTPUT]: 导出 CanvasView 无限编排画布容器（驱动平移缩放、视口裁剪、惰性指针捕获拖拽、小地图投影、空间拓扑与时序泳道双视图切换、隐藏已完成开关与运行/待合入状态文案）
 // [POS]: dashboard/web/src/components 的第三视图主入口，与 BoardView、TreeView 并列挂载于 Dashboard 主舞台
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -70,6 +70,12 @@ export function CanvasView({
   const setCanvasVisualMode = useDashboardStore(
     (state) => state.setCanvasVisualMode,
   );
+  const canvasHideCompleted = useDashboardStore(
+    (state) => state.canvasHideCompleted,
+  );
+  const setCanvasHideCompleted = useDashboardStore(
+    (state) => state.setCanvasHideCompleted,
+  );
 
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 960, height: 640 });
@@ -94,6 +100,10 @@ export function CanvasView({
   viewportRef.current = viewport;
 
   const autoFittedModeRef = useRef<string | null>(null);
+  const keepTopicNames = useMemo(
+    () => (selectedTopic ? [selectedTopic] : []),
+    [selectedTopic],
+  );
 
   const graph = useMemo(
     () =>
@@ -106,13 +116,17 @@ export function CanvasView({
         pinnedClusterOrder,
         nodeOffsets,
         clusterOffsets,
+        hideCompleted: canvasHideCompleted,
+        keepTopicNames,
       }),
     [
       boardScope,
+      canvasHideCompleted,
       canvasMode,
       canvasVisualMode,
       clusterOffsets,
       filters,
+      keepTopicNames,
       nodeOffsets,
       pinnedClusterOrder,
       scopes,
@@ -250,6 +264,8 @@ export function CanvasView({
       boardScope,
       scopes,
       recentLimit: 12,
+      hideCompleted: canvasHideCompleted,
+      keepTopicNames,
     });
     const el = stageRef.current;
     const width = el?.clientWidth || stageSize.width;
@@ -257,9 +273,11 @@ export function CanvasView({
     setViewport(computeFitViewport(fresh.bounds, width, height));
   }, [
     boardScope,
+    canvasHideCompleted,
     canvasMode,
     canvasVisualMode,
     filters,
+    keepTopicNames,
     scopes,
     stageSize.height,
     stageSize.width,
@@ -309,7 +327,7 @@ export function CanvasView({
   // Auto-fit once per mode/scope transition when clusters become available
   useEffect(() => {
     if (graph.clusters.length === 0) return;
-    const key = `${canvasMode}:${boardScope}:${canvasVisualMode}`;
+    const key = `${canvasMode}:${boardScope}:${canvasVisualMode}:${canvasHideCompleted}`;
     if (autoFittedModeRef.current === key) return;
     autoFittedModeRef.current = key;
     const el = stageRef.current;
@@ -318,6 +336,7 @@ export function CanvasView({
     setViewport(computeFitViewport(graph.bounds, width, height));
   }, [
     boardScope,
+    canvasHideCompleted,
     canvasMode,
     canvasVisualMode,
     graph.bounds,
@@ -592,6 +611,8 @@ export function CanvasView({
       data-canvas-clusters={graph.clusters.length}
       data-canvas-running-clusters={runningClusters}
       data-canvas-pending-clusters={pendingClusters}
+      data-canvas-hidden-branches={graph.counts.hiddenBranches}
+      data-canvas-hideable-branches={graph.counts.hideableBranches}
       data-canvas-active-tone={activeRunTone}
       data-canvas-scale={zoomPercent}
       style={{
@@ -622,6 +643,12 @@ export function CanvasView({
         pendingClusters={pendingClusters}
         runningNodes={graph.counts.runningNodes}
         totalClusters={graph.clusters.length}
+        hideCompleted={canvasHideCompleted}
+        onToggleHideCompleted={() =>
+          setCanvasHideCompleted(!canvasHideCompleted)
+        }
+        hiddenBranches={graph.counts.hiddenBranches}
+        hideableBranches={graph.counts.hideableBranches}
       />
 
       {/* Empty State when Active Mode has 0 live orchestrations */}

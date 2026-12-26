@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ./store-parsers.mjs、./proc-inspector.mjs、./board-reader.mjs、./log-parser.mjs、./topic-summarizer.mjs 与 PeerStore 注入的 worktree 物理探针
-// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，结合物理探针区分 pending/branch-only/orphaned/unknown，按语义时间源计算 updatedAt，解析 fork_meta 输出 inheritFrom/readonly/sandboxMode 并兼容 .log.gz 压缩轮次）
+// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，结合物理探针区分 pending/branch-only/orphaned/unknown，按语义时间源计算 updatedAt，解析 fork_meta 输出 inheritFrom/readonly/sandboxMode 并在 meta.created 缺失时回落 fork_meta.created，兼容 .log.gz 压缩轮次并导出每轮 mtimeMs 精简数组 roundTimes）
 // [POS]: dashboard/src 的单话题元数据、死锁/超时/失败分类、AI 摘要指纹与轮次归档采集层
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -45,6 +45,11 @@ import {
   readCachedAiSummary,
   readTopicPreviewHead,
 } from "./topic-summarizer.mjs";
+
+function roundNumberOfLog(name, fallbackIndex) {
+  const parsed = Number.parseInt(name, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackIndex + 1;
+}
 
 export const topicCollectorMethods = {
   async getScopes() {
@@ -196,7 +201,7 @@ export const topicCollectorMethods = {
       (rawAgent && rawAgent !== "unknown" ? rawAgent : null);
     const cwd = trimOrNull(meta.cwd) || trimOrNull(info.cwd);
     const session = trimOrNull(meta.session);
-    const created = trimOrNull(meta.created);
+    const created = trimOrNull(meta.created) || trimOrNull(forkKv.created);
     const repoName = cwd
       ? path.basename(cwd.replace(/[\\/]+$/, "")) || null
       : null;
@@ -272,6 +277,24 @@ export const topicCollectorMethods = {
     const latestQuotaStat = latestBase
       ? await statOrNull(`${latestBase}.quota`)
       : null;
+    const roundTimes = [];
+    if (logNames.length > 0) {
+      const roundStats = await Promise.all(
+        logNames.map((logName) =>
+          logName === latestLogName
+            ? Promise.resolve(latestLogStat)
+            : statOrNull(path.join(dir, "raw", logName)),
+        ),
+      );
+      for (let index = 0; index < logNames.length; index += 1) {
+        const mtimeMs = roundStats[index]?.mtimeMs;
+        if (!Number.isFinite(mtimeMs)) continue;
+        roundTimes.push({
+          round: roundNumberOfLog(logNames[index], index),
+          mtimeMs,
+        });
+      }
+    }
 
     // TryMutex creates lock/ before writing pid; only a pidless lock without
     // lock/info yet is a genuine in-flight acquisition window.
@@ -582,6 +605,7 @@ export const topicCollectorMethods = {
       created,
       updatedAt: isoOrNull(updatedMs),
       turns: logNames.length,
+      ...(roundTimes.length > 0 ? { roundTimes } : {}),
       parent,
       branches,
       merged,

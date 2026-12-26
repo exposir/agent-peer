@@ -1,6 +1,6 @@
-// [INPUT]: 依赖 ../types 的 BoardTaskBrief/TopicSummary、./canvas-geometry 的几何常量与类型、./canvas-dag-model 的阶段/任务/模式纯函数以及 ./hierarchy 的家族聚合类型
-// [OUTPUT]: 导出 computeTaskRanks、computeTopicStages、resolveOwnerTopicName、topicSandboxMode、topicModeChip、taskStatusTone 与 layoutDagCluster 空间 DAG 簇布局器
-// [POS]: dashboard/web/src/lib 的空间 DAG 布局核心，投影多阶段波次列、沙盒域框、任务池 DAG 节点与互评弧线，由 canvas-layout.ts 调用
+// [INPUT]: 依赖 ../types 的 BoardTaskBrief/TopicSummary、./canvas-geometry 的几何常量与类型、./canvas-dag-model 的阶段/任务/模式纯函数、./canvas-visibility 的混合簇裁剪以及 ./hierarchy 的家族聚合类型
+// [OUTPUT]: 导出 computeTaskRanks、computeTopicStages、resolveOwnerTopicName、topicSandboxMode、topicModeChip、taskStatusTone 与 layoutDagCluster 空间拓扑簇布局器（支持 hideCompleted/keepTopicNames 裁剪）
+// [POS]: dashboard/web/src/lib 的空间拓扑布局核心，按显式因果阶段投影结构列、沙盒域框、任务池 DAG 节点与互评弧线，由 canvas-layout.ts 调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import type { BoardTaskBrief, TopicSummary } from "../types";
@@ -44,10 +44,10 @@ import {
   taskStatusTone,
   topicSandboxMode,
 } from "./canvas-dag-model";
+import { computeClusterVisibility } from "./canvas-visibility";
 import type { TopicFamilyRollup } from "./hierarchy";
 
 export {
-  STAGE_GAP_MS,
   TASK_H,
   TASK_W,
   peerArcPath,
@@ -162,6 +162,8 @@ function buildStageZones(
 export interface DagLayoutOptions {
   isSyntheticHost?: boolean;
   primaryTopicName?: string;
+  hideCompleted?: boolean;
+  keepTopicNames?: readonly string[];
 }
 
 export function layoutDagCluster(
@@ -172,12 +174,17 @@ export function layoutDagCluster(
 ): RawClusterLayout {
   const isSyntheticHost = Boolean(options?.isSyntheticHost);
   const primaryTopicName = options?.primaryTopicName || root.name;
-  const descendants = rollup.descendants;
-  const tasks: BoardTaskBrief[] = isSyntheticHost
-    ? []
-    : (root.boardSummary?.tasks || []).filter((task) =>
-        Boolean(task && Number.isFinite(task.id)),
-      );
+  const fullDescendants = rollup.descendants;
+  const visibility = computeClusterVisibility({
+    root,
+    descendants: fullDescendants,
+    tasks: isSyntheticHost ? [] : root.boardSummary?.tasks || [],
+    parentOf,
+    hideCompleted: options?.hideCompleted,
+    keepTopicNames: options?.keepTopicNames,
+  });
+  const descendants = visibility.descendants;
+  const tasks: BoardTaskBrief[] = visibility.tasks;
   const peerLinks = isSyntheticHost
     ? []
     : (root.boardSummary?.peerLinks || []).filter(
@@ -189,7 +196,7 @@ export function layoutDagCluster(
       root.hasBoard ||
         root.boardSummary?.posts ||
         root.boardSummary?.tasksTotal ||
-        descendants.length > 0 ||
+        fullDescendants.length > 0 ||
         tasks.length > 0 ||
         peerLinks.length > 0,
     );
@@ -489,7 +496,7 @@ export function layoutDagCluster(
     }
     cursorX += taskAreaWidth;
 
-    const candidates = [root, ...descendants];
+    const candidates = [root, ...fullDescendants];
     for (const task of tasks) {
       const nodeId = `task:${root.name}:${task.id}`;
       const ownerName = resolveOwnerTopicName(task.owner, candidates, root.name);
@@ -588,7 +595,7 @@ export function layoutDagCluster(
   }
 
   if (peerLinks.length > 0) {
-    const candidates = [root, ...descendants];
+    const candidates = [root, ...fullDescendants];
     const resolveNodeId = (topicName: string): string | null => {
       const raw = String(topicName || "").trim();
       if (!raw) return null;
@@ -635,6 +642,8 @@ export function layoutDagCluster(
     height,
     activeCount,
     isLive: isActiveFamilyStatus(rollup.effectiveStatus),
+    hiddenBranchCount: visibility.hiddenBranchCount,
+    hideableBranchCount: visibility.hideableBranchCount,
     isSyntheticHost,
     primaryTopicName,
     nodes,

@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 zustand（含 persist JSON 存储中间件）及 ../lib/board、../lib/filters、../lib/inspector、../types 的 CanvasVisualMode 类型与排序规范化函数
-// [OUTPUT]: 导出 useDashboardStore，集中持有主题、视图模式、画布模式与空间 DAG/时序泳道视觉模式、筛选条件、置顶与列序、无极路由栈（drill/jump/back/forward）、缺失话题路由历史同步剪枝及抽屉折叠态
+// [OUTPUT]: 导出 useDashboardStore，集中持有主题、视图模式、画布模式、空间拓扑/时序泳道视觉模式与隐藏已完成开关、筛选条件、置顶与列序、无极路由栈（drill/jump/back/forward）、缺失话题路由历史同步剪枝及抽屉折叠态
 // [POS]: dashboard/web/src/store 的全局客户端 UI 状态唯一真源，持久化用户偏好并在 JSDOM 无 localStorage 时无缝回退内存存储
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -145,6 +145,7 @@ export interface DashboardPreferences {
   view: DashboardView;
   canvasMode: CanvasMode;
   canvasVisualMode: CanvasVisualMode;
+  canvasHideCompleted: boolean;
   boardScope: BoardScope;
   filters: DashboardFilters;
   columnOrder: ColumnOrder;
@@ -176,6 +177,7 @@ interface DashboardActions {
   setView: (view: DashboardView) => void;
   setCanvasMode: (canvasMode: CanvasMode) => void;
   setCanvasVisualMode: (canvasVisualMode: CanvasVisualMode) => void;
+  setCanvasHideCompleted: (canvasHideCompleted: boolean) => void;
   setBoardScope: (boardScope: BoardScope) => void;
   setFilter: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
@@ -219,6 +221,7 @@ const initialPreferences: DashboardPreferences = {
   view: "board",
   canvasMode: "active",
   canvasVisualMode: "dag",
+  canvasHideCompleted: true,
   boardScope: "roots",
   filters: { ...EMPTY_FILTERS },
   columnOrder: [...DEFAULT_COLUMN_ORDER],
@@ -251,6 +254,8 @@ export const useDashboardStore = create<DashboardStore>()(
       setCanvasMode: (canvasMode) => set({ canvasMode }),
       setCanvasVisualMode: (canvasVisualMode) =>
         set({ canvasVisualMode }),
+      setCanvasHideCompleted: (canvasHideCompleted) =>
+        set({ canvasHideCompleted }),
       setBoardScope: (boardScope) => set({ boardScope }),
       setFilter: (patch) =>
         set({ filters: { ...get().filters, ...patch } }),
@@ -504,6 +509,7 @@ export const useDashboardStore = create<DashboardStore>()(
         view: state.view,
         canvasMode: state.canvasMode,
         canvasVisualMode: state.canvasVisualMode,
+        canvasHideCompleted: state.canvasHideCompleted,
         boardScope: state.boardScope,
         filters: { ...EMPTY_FILTERS },
         columnOrder: state.columnOrder,
@@ -524,6 +530,10 @@ export const useDashboardStore = create<DashboardStore>()(
           value.canvasMode === "recent" ? "recent" : "active";
         const canvasVisualMode: CanvasVisualMode =
           value.canvasVisualMode === "swimlane" ? "swimlane" : "dag";
+        const canvasHideCompleted =
+          typeof value.canvasHideCompleted === "boolean"
+            ? value.canvasHideCompleted
+            : true;
         const boardScope: BoardScope =
           value.boardScope === "all" || value.boardScope === "orchestrated"
             ? value.boardScope
@@ -534,6 +544,7 @@ export const useDashboardStore = create<DashboardStore>()(
           view,
           canvasMode,
           canvasVisualMode,
+          canvasHideCompleted,
           boardScope,
           filters: { ...EMPTY_FILTERS },
           selectedTopic: null,

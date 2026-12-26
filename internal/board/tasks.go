@@ -1,5 +1,5 @@
 // [INPUT]: 依赖同包 openBoard、withTx、insertPost、mirrorTasksJSON、nextUpdatedAt 及 internal/proc 的 VerifyEnv/RunShell
-// [OUTPUT]: 提供 TaskAdd、TaskAddDeps、TaskClaim、TaskUpdate（进程组隔离验证门禁）与递归 split DAG 依赖就绪判定器
+// [OUTPUT]: 提供 TaskAdd、TaskAddDeps、TaskClaim、TaskUpdate（进程组隔离验证门禁）、FailUnsatisfiableTasks 与递归 split DAG 依赖就绪判定器
 // [POS]: internal/board 的任务池状态机与验证门禁执行层，守护原子认领、split 子树依赖解锁与纳秒级 TOCTOU 防护
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/exposir/agent-peer/internal/proc"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -630,4 +631,82 @@ func TaskUpdate(rootDir string, taskID int, status, owner, result, topic, fallba
 		return Task{}, err
 	}
 	return updated, nil
+}
+
+// FailUnsatisfiableTasks marks any open tasks whose depends_on contains a refuted task as refuted.
+func FailUnsatisfiableTasks(rootDir, topic string) (int, error) {
+	if !fileExists(filepath.Join(rootDir, "board.db")) {
+		return 0, nil
+	}
+	if topic == "" {
+		topic = topicName(rootDir)
+	}
+	h, err := openBoard(rootDir)
+	if err != nil {
+		return 0, err
+	}
+	defer h.Close()
+	ts := nextUpdatedAt()
+	failed, err := withTx(h, func(c *sql.Conn) (int, error) {
+		ctx := context.Background()
+		rows, err := c.QueryContext(ctx, "SELECT id, depends_on FROM tasks WHERE status='open' AND depends_on != '' ORDER BY id ASC")
+		if err != nil {
+			return 0, err
+		}
+		type openDep struct {
+			id   int
+			deps []int
+		}
+		var candidates []openDep
+		for rows.Next() {
+			var id int
+			var depCSV string
+			if err := rows.Scan(&id, &depCSV); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			deps := parseDependsOn(depCSV)
+			if len(deps) > 0 {
+				candidates = append(candidates, openDep{id: id, deps: deps})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		rows.Close()
+		totalFailed := 0
+		for {
+			roundFailed := 0
+			var next []openDep
+			for _, cand := range candidates {
+				_, _, refuted, derr := taskDepsReady(ctx, c, cand.deps)
+				if derr != nil {
+					return totalFailed, derr
+				}
+				if len(refuted) > 0 {
+					reason := fmt.Sprintf("上游依赖 %s 已驳回/证伪，自动中止", formatDepRefs(refuted))
+					if _, uerr := c.ExecContext(ctx, "UPDATE tasks SET status='refuted', result=?, updated_at=? WHERE id=? AND status='open'", reason, ts, cand.id); uerr != nil {
+						return totalFailed, uerr
+					}
+					roundFailed++
+					totalFailed++
+				} else {
+					next = append(next, cand)
+				}
+			}
+			if roundFailed == 0 {
+				break
+			}
+			candidates = next
+		}
+		return totalFailed, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if failed > 0 {
+		_ = mirrorTasksJSON(h)
+	}
+	return failed, nil
 }

@@ -1,7 +1,7 @@
 /*
  * [INPUT]: 依赖 ./tokens-topbar.css 设计令牌与 ./canvas.css 画布基础类
- * [OUTPUT]: 提供阶段头、沙盒域框、任务池 DAG 节点卡、模式/轮次芯片、阶段/归属/互评弧线边与 Root/WORKTREE/READONLY 时序泳道样式
- * [POS]: dashboard/web/src/styles 的空间 DAG 与时序泳道扩展样式层，由 main.tsx 在 canvas.css 之后引入
+ * [OUTPUT]: 提供阶段头、沙盒域框、任务池节点卡、模式/轮次芯片、阶段/归属/生命线/互评弧线边与 Root/WORKTREE/READONLY 多轮时序泳道样式
+ * [POS]: dashboard/web/src/styles 的空间拓扑与时序泳道扩展样式层，由 main.tsx 在 canvas.css 之后引入
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -79,6 +79,12 @@
 .canvas-edge.kind-inherit {
   stroke: color-mix(in srgb, var(--blue) 62%, var(--border-strong));
   stroke-dasharray: 5 4;
+}
+
+.canvas-edge.kind-lifeline {
+  stroke: color-mix(in srgb, var(--muted-foreground) 62%, transparent);
+  stroke-width: 1.3;
+  stroke-dasharray: 3 4;
 }
 
 .canvas-edge.kind-stage-flow {

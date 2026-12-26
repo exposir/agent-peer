@@ -1,6 +1,6 @@
-// [INPUT]: 依赖 os、path/filepath、strings、time 与同包 gitRun/ReadInfo/nowString
+// [INPUT]: 依赖 os、path/filepath、strings、time、pkg/peercore/worktree 与同包 ReadInfo/nowString
 // [OUTPUT]: 导出 InspectResult、Inspect、MarkCleaned 与 MarkLanded，统一 worktree 物理状态与原子元数据写入
-// [POS]: internal/gitwt 的 worktree 元数据与 Git 物理状态对账层，供生命周期清理与 CLI gc 复用
+// [POS]: internal/gitwt 的 worktree 元数据与 Git 物理状态对账层，委托 peercore/worktree 零子进程探测
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package gitwt
@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/exposir/agent-peer/pkg/peercore/worktree"
 )
 
 // InspectResult reports the authoritative state of a worktree metadata directory.
@@ -22,18 +24,7 @@ type InspectResult struct {
 	RepoReachable bool
 }
 
-func repoReachable(repo string) bool {
-	if repo == "" {
-		return false
-	}
-	if st, err := os.Stat(repo); err != nil || !st.IsDir() {
-		return false
-	}
-	_, err := gitRun(repo, "rev-parse", "--git-dir")
-	return err == nil
-}
-
-// Inspect classifies worktree metadata against physical directory and Git branch truth.
+// Inspect classifies worktree metadata against physical directory and Git branch truth via peercore/worktree.
 func Inspect(branchDir string) InspectResult {
 	res := InspectResult{State: "none"}
 	wtFile := filepath.Join(branchDir, "worktree")
@@ -41,34 +32,11 @@ func Inspect(branchDir string) InspectResult {
 		return res
 	}
 	res.Info = ReadInfo(branchDir)
-	if res.Info.Cleaned != "" {
-		res.State = "cleaned"
-		return res
-	}
-	if res.Info.Path != "" {
-		if st, err := os.Stat(res.Info.Path); err == nil && st.IsDir() {
-			res.PathExists = true
-		}
-	}
-	res.RepoReachable = repoReachable(res.Info.Repo)
-	if res.PathExists {
-		res.State = "pending"
-		return res
-	}
-	if !res.RepoReachable {
-		res.State = "unknown"
-		return res
-	}
-	if res.Info.Branch != "" {
-		if _, err := gitRun(res.Info.Repo, "show-ref", "--verify", "--quiet", "refs/heads/"+res.Info.Branch); err == nil {
-			res.BranchExists = true
-		}
-	}
-	if res.BranchExists {
-		res.State = "branch_only"
-		return res
-	}
-	res.State = "orphaned"
+	probe := worktree.ProbePhysical(res.Info.Repo, res.Info.Path, res.Info.Branch, res.Info.Cleaned != "")
+	res.State = string(probe.State)
+	res.PathExists = probe.PathExists
+	res.BranchExists = probe.BranchExists
+	res.RepoReachable = probe.RepoReachable
 	return res
 }
 

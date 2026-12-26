@@ -13,24 +13,37 @@ import {
 import { buildCanvasGraph, computeFitViewport } from "./canvas-layout";
 
 describe("@partition canvas-dag staged layout, tasks, sandbox zones and peer arcs", () => {
-  it("splits same-depth siblings into horizontal stage columns past the 3-minute wave gap", () => {
+  it("keeps same-depth parallel branches in one structural column regardless of ten-minute gaps", () => {
     const root = makeTopic("stage-root", "running", {
-      branches: ["stage-root.b1", "stage-root.b2", "stage-root.b3"],
+      branches: [
+        "stage-root.b1",
+        "stage-root.b2",
+        "stage-root.b3",
+        "stage-root.b4",
+      ],
       hasBoard: true,
     });
     const topics = [
       root,
       makeTopic("stage-root.b1", "running", {
         parent: "stage-root",
+        sandboxMode: "worktree",
         created: "2026-12-24T10:00:00Z",
       }),
       makeTopic("stage-root.b2", "running", {
         parent: "stage-root",
+        sandboxMode: "worktree",
         created: "2026-12-24T10:01:00Z",
       }),
       makeTopic("stage-root.b3", "running", {
         parent: "stage-root",
-        created: "2026-12-24T10:05:00Z",
+        sandboxMode: "readonly",
+        created: "2026-12-24T10:10:00Z",
+      }),
+      makeTopic("stage-root.b4", "running", {
+        parent: "stage-root",
+        sandboxMode: "readonly",
+        created: "2026-12-24T10:11:00Z",
       }),
     ];
 
@@ -41,28 +54,25 @@ describe("@partition canvas-dag staged layout, tasks, sandbox zones and peer arc
     const b1 = byId.get("stage-root.b1")!;
     const b2 = byId.get("stage-root.b2")!;
     const b3 = byId.get("stage-root.b3")!;
+    const b4 = byId.get("stage-root.b4")!;
 
     expect(b1.stage).toBe(0);
     expect(b2.stage).toBe(0);
-    expect(b3.stage).toBe(1);
+    expect(b3.stage).toBe(0);
+    expect(b4.stage).toBe(0);
+    expect(b1.x).toBe(b2.x);
+    expect(b2.x).toBe(b3.x);
+    expect(b3.x).toBe(b4.x);
     expect(b2.y).toBeGreaterThan(b1.y);
-    expect(b3.x).toBeGreaterThan(b2.x);
+    expect(b3.y).toBeGreaterThan(b2.y);
 
-    expect(graph.stageHeaders.map((header) => header.label)).toEqual([
-      "阶段 1",
-      "阶段 2",
+    expect(graph.stageHeaders).toHaveLength(0);
+    expect(graph.edges.some((edge) => edge.kind === "stage-flow")).toBe(false);
+    expect(graph.sandboxZones.map((zone) => zone.label)).toEqual([
+      "WORKTREE 隔离写域",
+      "READONLY 只读域",
     ]);
-    const header0 = graph.stageHeaders[0];
-    const header1 = graph.stageHeaders[1];
-    expect(header1.x).toBeGreaterThan(header0.x);
-    expect(
-      graph.edges.some(
-        (edge) =>
-          edge.kind === "stage-flow" &&
-          edge.fromId === header0.id &&
-          edge.toId === header1.id,
-      ),
-    ).toBe(true);
+    expect(graph.sandboxZones[0].x).toBe(graph.sandboxZones[1].x);
   });
 
   it("pushes inheritFrom chains into successive stages and emits inherit edges", () => {
@@ -210,6 +220,20 @@ describe("@partition canvas-dag staged layout, tasks, sandbox zones and peer arc
 
     expect(byId.get("task-root.b2")!.stage).toBe(1);
     expect(byId.get("task-root.b3")!.stage).toBe(2);
+    expect(byId.get("task-root.b1")!.x).toBeLessThan(
+      byId.get("task-root.b2")!.x,
+    );
+    expect(byId.get("task-root.b2")!.x).toBeLessThan(
+      byId.get("task-root.b3")!.x,
+    );
+    expect(graph.stageHeaders.map((header) => header.label)).toEqual([
+      "阶段 1",
+      "阶段 2",
+      "阶段 3",
+    ]);
+    expect(
+      graph.edges.filter((edge) => edge.kind === "stage-flow"),
+    ).toHaveLength(2);
 
     const depEdges = graph.edges.filter((edge) => edge.kind === "task-dep");
     expect(
@@ -429,9 +453,29 @@ describe("@partition canvas-dag staged layout, tasks, sandbox zones and peer arc
     ]);
   });
 
-  it("lays out swimlane rows with ROOT/WORKTREE/READONLY roles and stage columns", () => {
+  it("lays out multi-round swimlane lifelines on a real timeline with parallel columns and R1/R2 blocks", () => {
+    const t0 = Date.parse("2026-12-24T10:00:00Z");
     const root = makeTopic("swim-root", "running", {
       branches: ["swim-root.b1", "swim-root.b2"],
+      created: "2026-12-24T10:00:00Z",
+      turns: 1,
+      roundTimes: [{ round: 1, mtimeMs: t0 }],
+      hasBoard: true,
+      boardSummary: {
+        posts: 4,
+        tasksTotal: 0,
+        tasksDone: 0,
+        converged: false,
+        convergeState: "pending",
+        peerLinks: [
+          {
+            fromTopic: "swim-root.b1",
+            toTopic: "swim-root.b2",
+            kind: "review",
+            count: 2,
+          },
+        ],
+      },
     });
     const topics = [
       root,
@@ -439,11 +483,22 @@ describe("@partition canvas-dag staged layout, tasks, sandbox zones and peer arc
         parent: "swim-root",
         sandboxMode: "worktree",
         created: "2026-12-24T10:00:00Z",
+        turns: 2,
+        roundTimes: [
+          { round: 1, mtimeMs: t0 },
+          { round: 2, mtimeMs: t0 + 120_000 },
+        ],
       }),
       makeTopic("swim-root.b2", "running", {
         parent: "swim-root",
         sandboxMode: "readonly",
-        created: "2026-12-24T10:05:00Z",
+        created: "2026-12-24T10:00:05Z",
+        inheritFrom: "swim-root.b1",
+        turns: 2,
+        roundTimes: [
+          { round: 1, mtimeMs: t0 + 5_000 },
+          { round: 2, mtimeMs: t0 + 125_000 },
+        ],
       }),
     ];
     const graph = buildCanvasGraph(topics, EMPTY_FILTERS, {
@@ -458,22 +513,58 @@ describe("@partition canvas-dag staged layout, tasks, sandbox zones and peer arc
     ]);
     expect(graph.swimlanes[1].y).toBeGreaterThan(graph.swimlanes[0].y);
     const byId = new Map(graph.nodes.map((node) => [node.id, node]));
-    expect(byId.get("swim-root.b2")!.stage).toBe(1);
-    expect(byId.get("swim-root.b2")!.x).toBeGreaterThan(
-      byId.get("swim-root.b1")!.x,
-    );
-    expect(graph.stageHeaders.map((header) => header.label)).toEqual([
-      "阶段 1",
-      "阶段 2",
+    const rootRound = byId.get("swim-root")!;
+    const b1r1 = byId.get("swim-root.b1#r1")!;
+    const b1r2 = byId.get("swim-root.b1#r2")!;
+    const b2r1 = byId.get("swim-root.b2#r1")!;
+    const b2r2 = byId.get("swim-root.b2#r2")!;
+    expect(rootRound.roundIndex).toBe(1);
+    expect(b1r1.roundIndex).toBe(1);
+    expect(b1r2.roundIndex).toBe(2);
+    expect(b2r2.roundIndex).toBe(2);
+    expect(b1r1.x).toBe(rootRound.x);
+    expect(b2r1.x).toBe(b1r1.x);
+    expect(b1r2.x).toBe(b2r2.x);
+    expect(b1r2.x).toBeGreaterThan(b1r1.x);
+    expect(b1r2.y).toBe(b1r1.y);
+    expect(b2r2.y).toBe(b2r1.y);
+
+    const lifelines = graph.edges.filter((edge) => edge.kind === "lifeline");
+    expect(lifelines.map((edge) => `${edge.fromId}->${edge.toId}`)).toEqual([
+      "swim-root.b1#r1->swim-root.b1#r2",
+      "swim-root.b2#r1->swim-root.b2#r2",
     ]);
+    expect(lifelines.every((edge) => edge.dashed && edge.label === "idle")).toBe(
+      true,
+    );
     expect(
       graph.edges.some(
         (edge) =>
           edge.kind === "dispatch" &&
           edge.fromId === "swim-root" &&
-          edge.toId === "swim-root.b1",
+          edge.toId === "swim-root.b1#r1",
       ),
     ).toBe(true);
+    const peerArc = graph.edges.find((edge) => edge.kind === "peer-arc");
+    expect(peerArc).toMatchObject({
+      fromId: "swim-root.b1#r2",
+      toId: "swim-root.b2#r2",
+      label: "review · 2",
+      dashed: true,
+    });
+    expect(
+      graph.edges.find((edge) => edge.kind === "inherit"),
+    ).toMatchObject({
+      fromId: "swim-root.b1#r1",
+      toId: "swim-root.b2#r1",
+      dashed: true,
+    });
+    expect(graph.stageHeaders).toHaveLength(2);
+    expect(graph.stageHeaders.map((header) => header.label)).toEqual([
+      "12-24 18:00",
+      "12-24 18:02",
+    ]);
+    expect(graph.edges.some((edge) => edge.kind === "stage-flow")).toBe(false);
   });
 
   it("groups sandbox zones strictly within each sub-column without bleeding across sub-columns", () => {
@@ -593,7 +684,32 @@ describe("@partition canvas-dag staged layout, tasks, sandbox zones and peer arc
     expect(arcNeg.midY).not.toBe(arcPos.midY);
 
     const root = makeTopic("gap-root", "running", {
-      branches: ["gap-root.b1", "gap-root.b2", "gap-root.b3"],
+      branches: ["gap-root.b1", "gap-root.b2", "gap-root.b3", "gap-root.b4"],
+      hasBoard: true,
+      boardSummary: {
+        posts: 3,
+        tasksTotal: 3,
+        tasksDone: 1,
+        converged: false,
+        convergeState: "pending",
+        tasks: [
+          { id: 1, title: "A", status: "done", owner: "gap-root.b1" },
+          {
+            id: 2,
+            title: "B",
+            status: "claimed",
+            owner: "gap-root.b3",
+            dependsOn: [1],
+          },
+          {
+            id: 3,
+            title: "C",
+            status: "open",
+            owner: "gap-root.b4",
+            dependsOn: [1],
+          },
+        ],
+      },
     });
     const graph = buildCanvasGraph(
       [
@@ -613,12 +729,23 @@ describe("@partition canvas-dag staged layout, tasks, sandbox zones and peer arc
           sandboxMode: "readonly",
           created: "2026-12-24T10:05:00Z",
         }),
+        makeTopic("gap-root.b4", "running", {
+          parent: "gap-root",
+          sandboxMode: "readonly",
+          created: "2026-12-24T10:06:00Z",
+        }),
       ],
       EMPTY_FILTERS,
       { mode: "active" },
     );
+    expect(graph.stageHeaders.map((header) => header.label)).toEqual([
+      "阶段 1",
+      "阶段 2",
+    ]);
     const header = graph.stageHeaders[0]!;
-    const zone = graph.sandboxZones[0]!;
-    expect(zone.y - 9).toBeGreaterThan(header.y + header.height);
+    expect(graph.sandboxZones.length).toBeGreaterThanOrEqual(2);
+    for (const zone of graph.sandboxZones) {
+      expect(zone.y - 9).toBeGreaterThan(header.y + header.height);
+    }
   });
 });

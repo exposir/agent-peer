@@ -5,13 +5,13 @@ members:
   board_post_read.go: peer post 与 peer read 命令实现及根话题黑板自动定位辅助
   board_task.go: peer task 子命令族控制器（add/claim/done/prove/refute/reopen/split/list/show）
   branch_common.go: 分支子命令共享辅助、主锚点自动创建（brEnsureForkRoot）与 fork/merge 提示词组装
-  branch_fork_drop.go: peer fork（3 层深度上限、兄弟前缀感知 .b<n> 命名、原子 fork_meta 持久化、只读免同仓告警与隔离 worktree 派生）与 peer drop 分支清理实现
+  branch_fork_drop.go: peer fork（3 层深度上限、兄弟前缀感知 .b<n> 命名、含 RFC3339 created 的原子 fork_meta 持久化、只读免同仓告警与隔离 worktree 派生）与 peer drop 分支清理实现
   branch_merge_wait.go: peer merge（自底向上多级合并、--land 着陆预检、幂等 merged 落盘与孤立 worktree 提示）与 peer wait 阻塞汇合实现
   common.go: 跨子命令统一的命名正则校验、宿主默认作用域推断、文件探测与键值首项读取底座
   core_cmds.go: ask、say、new、adopt、list、show、current、attach 单话题会话命令参数解析器
   core_run.go: runAsk 单轮会话执行内核、模型标识 slug 推断器、有界诊断尾输出器与资源互斥锁排队获取器
-  discuss.go: peer discuss 多角色黑板协作入口、角色解析器、工作树初始化与轮次提示词模板
-  discuss_async.go: peer discuss 同步栅栏轮次引擎（runSync）、异步任务池抢单引擎（runAsync，worker Wait=true 排队）与汇总收尾器
+  discuss.go: peer discuss 多角色黑板协作入口、角色解析器、工作树初始化、fork_meta created 落盘与轮次提示词模板
+  discuss_async.go: peer discuss 同步栅栏轮次引擎（runSync）、基于 pkg/peercore/orchestrator 的事件驱动异步编排引擎（runAsync，支持 DAG 自动解锁、reply_to 热唤醒、AIMD 429 退避与 swarm/team 收敛）与汇总收尾器
   multi_common.go: 多路并发编排共享底座，提供 multiRunAsk 测试接缝、PEER_VERIFY_TIMEOUT 进程组 shell 执行器、错峰启动、Worker 克隆与信号清理上下文
   ops_common.go: 纯 Go Git 主仓根解析器（opsGitMainTop）、锁存活探测、子进程树采样与 .log/.log.gz 轮次计数及日志尾部摘要提取
   ops_gc_compress.go: peer gc --compress-days 空闲话题日志原子 gzip 压缩（保留 mtime、双份残留自愈）与持话题锁的 board.db WAL TRUNCATE 回收执行器

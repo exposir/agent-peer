@@ -1,15 +1,10 @@
-// [INPUT]: 依赖 ../types 的 BoardTaskBrief/TopicSummary、./canvas-geometry 的 STAGE_GAP_MS/稳定时间排序/连线色调与 ./hierarchy 的 shortChildLabel
-// [OUTPUT]: 导出 topicSandboxMode、topicModeChip、taskStatusTone、computeTaskRanks、resolveOwnerTopicName 与 computeTopicStages 多阶段与任务拓扑纯函数
-// [POS]: dashboard/web/src/lib 的画布 DAG 语义模型模块，供 canvas-dag.ts、canvas-swimlane.ts 与渲染组件调用
+// [INPUT]: 依赖 ../types 的 BoardTaskBrief/TopicSummary、./canvas-geometry 的连线色调类型与 ./hierarchy 的 shortChildLabel
+// [OUTPUT]: 导出 topicSandboxMode、topicModeChip、taskStatusTone、computeTaskRanks、resolveOwnerTopicName 与 computeTopicStages 显式因果链阶段纯函数
+// [POS]: dashboard/web/src/lib 的画布拓扑语义模型模块，供 canvas-dag.ts、canvas-swimlane.ts 与渲染组件调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import type { BoardTaskBrief, TopicSummary } from "../types";
-import {
-  STAGE_GAP_MS,
-  compareStableChildren,
-  stableCreatedMs,
-  type CanvasEdge,
-} from "./canvas-geometry";
+import { type CanvasEdge } from "./canvas-geometry";
 import { shortChildLabel } from "./hierarchy";
 
 export type CanvasEdgeTone = CanvasEdge["tone"];
@@ -157,48 +152,29 @@ export function computeTopicStages(
   options: TopicStageOptions = {},
 ): TopicStageComputation {
   const byName = new Map<string, TopicSummary>();
-  for (const topic of descendants) byName.set(topic.name, topic);
-  const clusterId = options.clusterId || options.rootName || "";
   const stages = new Map<string, number>();
-  const inheritEdges: Array<{ fromName: string; toName: string }> = [];
-
-  const depthGroups = new Map<number, TopicSummary[]>();
   for (const topic of descendants) {
-    const depth = options.depthOf?.get(topic.name) ?? 1;
-    const bucket = depthGroups.get(depth);
-    if (bucket) bucket.push(topic);
-    else depthGroups.set(depth, [topic]);
+    byName.set(topic.name, topic);
+    stages.set(topic.name, 0);
   }
-
-  for (const group of depthGroups.values()) {
-    const sorted = [...group].sort((left, right) => {
-      const leftMs = stableCreatedMs(left);
-      const rightMs = stableCreatedMs(right);
-      if (leftMs !== rightMs) return leftMs - rightMs;
-      return compareStableChildren(left, right);
-    });
-    let wave = 0;
-    let previousMs: number | null = null;
-    for (const topic of sorted) {
-      const ms = stableCreatedMs(topic);
-      if (
-        previousMs !== null &&
-        Number.isFinite(previousMs) &&
-        Number.isFinite(ms) &&
-        ms - previousMs > STAGE_GAP_MS
-      ) {
-        wave += 1;
-      }
-      stages.set(topic.name, wave);
-      if (Number.isFinite(ms)) previousMs = ms;
+  const clusterId = options.clusterId || options.rootName || "";
+  const inheritEdges: Array<{ fromName: string; toName: string }> = [];
+  const incoming = new Map<string, Set<string>>();
+  const addIncoming = (toName: string, fromName: string) => {
+    if (!byName.has(toName) || !byName.has(fromName) || toName === fromName) {
+      return;
     }
-  }
+    const set = incoming.get(toName);
+    if (set) set.add(fromName);
+    else incoming.set(toName, new Set([fromName]));
+  };
 
   for (const topic of descendants) {
     const fromName = String(topic.inheritFrom ?? "").trim();
     if (!fromName || fromName === topic.name) continue;
     if (!byName.has(fromName)) continue;
     inheritEdges.push({ fromName, toName: topic.name });
+    addIncoming(topic.name, fromName);
   }
 
   const tasks = (options.tasks || []).filter((task) =>
@@ -208,29 +184,40 @@ export function computeTopicStages(
   const candidates = options.root
     ? [options.root, ...descendants]
     : descendants;
+
+  const ownerBranchOfTask = new Map<number, string>();
+  for (const task of tasks) {
+    const ownerName = resolveOwnerTopicName(task.owner, candidates, clusterId);
+    if (ownerName && byName.has(ownerName)) {
+      ownerBranchOfTask.set(task.id, ownerName);
+    }
+  }
+
   const taskFloor = new Map<string, number>();
   for (const task of tasks) {
     if (!task.dependsOn || task.dependsOn.length === 0) continue;
-    const ownerName = resolveOwnerTopicName(task.owner, candidates, clusterId);
-    if (!ownerName || !byName.has(ownerName)) continue;
-    const floor = taskRanks.get(task.id) ?? 0;
-    taskFloor.set(ownerName, Math.max(taskFloor.get(ownerName) ?? 0, floor));
+    const ownerName = ownerBranchOfTask.get(task.id);
+    if (!ownerName) continue;
+    const rank = taskRanks.get(task.id) ?? 0;
+    taskFloor.set(ownerName, Math.max(taskFloor.get(ownerName) ?? 0, rank));
+    for (const depId of task.dependsOn) {
+      const depOwner = ownerBranchOfTask.get(depId);
+      if (!depOwner || depOwner === ownerName) continue;
+      addIncoming(ownerName, depOwner);
+    }
   }
 
-  const inheritFromOf = new Map<string, string>();
-  for (const edge of inheritEdges) inheritFromOf.set(edge.toName, edge.fromName);
-
+  const stageCap = Math.max(1, descendants.length + tasks.length);
   const maxIterations = Math.max(1, descendants.length + 1);
   for (let iteration = 0; iteration < maxIterations; iteration += 1) {
     let changed = false;
     for (const topic of descendants) {
       const current = stages.get(topic.name) ?? 0;
       let next = Math.max(current, taskFloor.get(topic.name) ?? 0);
-      const fromName = inheritFromOf.get(topic.name);
-      if (fromName && byName.has(fromName)) {
-        const fromStage = stages.get(fromName) ?? 0;
-        next = Math.max(next, fromStage + 1);
+      for (const fromName of incoming.get(topic.name) || []) {
+        next = Math.max(next, (stages.get(fromName) ?? 0) + 1);
       }
+      next = Math.min(next, stageCap);
       if (next !== current) {
         stages.set(topic.name, next);
         changed = true;

@@ -1,6 +1,6 @@
 // [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 图元类型与执行态势判定、../lib/canvas-dag 任务状态色调、../lib/format 状态格式化、./CanvasDagOverlays 的边层/域框/任务卡/芯片与 ./ui/primitives 的 Badge
-// [OUTPUT]: 导出 CanvasWorld（GPU 世界层簇框、阶段与沙盒域背景、SVG 贝塞尔/互评弧边层、任务池节点卡与 SHARED BOARD 三态徽标）、CanvasMinimap 与 CanvasHud 视口控件
-// [POS]: dashboard/web/src/components 的无限画布 DAG 渲染视图层，由 CanvasView 注入裁剪后的可见图元与拖拽回调
+// [OUTPUT]: 导出 CanvasWorld（GPU 世界层簇框、可见节点与已藏分支标题栏、阶段与沙盒域背景、SVG 贝塞尔/互评弧边层、任务池节点卡与 SHARED BOARD 三态徽标）、CanvasMinimap 与 CanvasHud 视口控件
+// [POS]: dashboard/web/src/components 的无限画布空间拓扑渲染视图层，由 CanvasView 注入裁剪后的可见图元与拖拽回调
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import { type PointerEvent as ReactPointerEvent } from "react";
@@ -119,6 +119,10 @@ export function CanvasWorld({
           {visibleClusters.map((cluster: CanvasCluster) => {
             const tone = statusTone(cluster.rollup.effectiveStatus);
             const usage = cluster.rollup.usage;
+            const visibleBranches = Math.max(
+              0,
+              cluster.rollup.descendants.length - cluster.hiddenBranchCount,
+            );
             return (
               <section
                 key={cluster.id}
@@ -156,11 +160,14 @@ export function CanvasWorld({
                   <span className="canvas-cluster-meta font-mono tabular">
                     {cluster.isSyntheticHost
                       ? cluster.root.agent === "ensemble"
-                        ? `${cluster.rollup.counts.total} 路队员`
-                        : `主 + ${cluster.rollup.counts.total} 子任务`
+                        ? `${visibleBranches} 路队员`
+                        : `主 + ${visibleBranches} 子任务`
                       : cluster.rollup.counts.total > 0
-                        ? `${cluster.rollup.counts.total + 1} 节点`
+                        ? `${visibleBranches + 1} 节点`
                         : "单节点"}
+                    {cluster.hiddenBranchCount > 0
+                      ? ` · 已藏 ${cluster.hiddenBranchCount}`
+                      : ""}
                     {cluster.rollup.counts.running > 0
                       ? ` · ${cluster.rollup.counts.running} 运行中`
                       : ""}

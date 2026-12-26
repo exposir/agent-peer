@@ -1679,5 +1679,92 @@ chmod +x "$BIN/qodercli"
 mv "$BIN/qodercli.bak48m" "$BIN/qodercli"
 expect '[[ $rc_off -eq 0 ]] && grep -q "hp=http://127.0.0.1:1 np=127.0.0.1,localhost curl_rc=1" "$CALLS"' "fork --offline 生效：代理封网 + curl 拦截（rc=$rc_off）"
 
+echo "--- 49. peercore 事件驱动编排（DAG 自动解锁 + reply_to 热唤醒 + --mode team/swarm + fork_meta）---"
+
+# 49a. 非法 --mode 被拒绝
+"$PEER" discuss qoder --async --mode bogus -n 2 --scope S49a <<<"测非法模式" >"$T/d49a.out" 2>"$T/d49a.err"; rc_49a=$?
+expect '[[ $rc_49a -eq 1 ]] && grep -q -- "--mode" "$T/d49a.err"' "discuss --mode 非法值被拦截（rc=$rc_49a）"
+
+# 49b. --async --mode team：DAG T#1->T#2 自动解锁 + reply_to 信箱热唤醒 + 组长单次合成 + fork_meta 持久化
+R49="$T/repo49"
+mkdir -p "$R49"
+"$PEER" new qoder --scope S49b --cwd "$R49" <<<"建 peercore 编排主话题" >/dev/null 2>&1
+m49b="$(cat "$PEER_HOME/current/S49b/qoder")"
+t49_1="$("$PEER" task add --topic "$m49b" --title "Build core" <<<"实现核心" | grep -oE 'T#[0-9]+' | head -n1 | tr -d 'T#')"
+t49_2="$("$PEER" task add --topic "$m49b" --title "Review core" --after "$t49_1" <<<"审查核心" | grep -oE 'T#[0-9]+' | head -n1 | tr -d 'T#')"
+cp "$BIN/qodercli" "$BIN/qodercli.bak49"
+cat > "$BIN/qodercli" <<'EOF'
+#!/usr/bin/env bash
+msg=""
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-p" ]]; then msg="$a"; fi
+  prev="$a"
+done
+echo "Q49: $(printf '%s' "$msg" | head -n1)" >> "$CALLS"
+if [[ "$msg" == *"当前认领任务 T#${T49_1}"* ]]; then
+  pseq="$("$PEER_BIN" post --topic "$M49B" --kind finding --task "$T49_1" <<<"T1 core done" | grep -oE '#[0-9]+' | head -n1 | tr -d '#')"
+  printf '%s\n' "$pseq" > "$T49_SEQFILE"
+  "$PEER_BIN" task done "$T49_1" --topic "$M49B" <<<"T1 proved" >/dev/null 2>&1
+  echo "T1_OK"
+elif [[ "$msg" == *"当前认领任务 T#${T49_2}"* ]]; then
+  pseq="$(cat "$T49_SEQFILE" 2>/dev/null || echo 1)"
+  "$PEER_BIN" post --topic "$M49B" --kind critique --reply-to "$pseq" --task "$T49_2" <<<"please fix edge case" >/dev/null 2>&1
+  "$PEER_BIN" task done "$T49_2" --topic "$M49B" <<<"T2 proved" >/dev/null 2>&1
+  echo "T2_OK"
+elif [[ "$msg" == *"信箱热唤醒"* ]]; then
+  echo "MAIL_WAKE_OK" >> "$CALLS"
+  "$PEER_BIN" post --topic "$M49B" --kind ack <<<"edge case addressed" >/dev/null 2>&1
+  echo "MAIL_REPLIED"
+elif [[ "$msg" == *"组长静默收敛合成"* ]]; then
+  echo "LEAD_SYNTH_OK" >> "$CALLS"
+  "$PEER_BIN" post --topic "$M49B" --kind converge <<<"all tasks verified and converged" >/dev/null 2>&1
+  echo "CONVERGED"
+else
+  echo "FALLBACK_OK"
+fi
+EOF
+chmod +x "$BIN/qodercli"
+: > "$CALLS"
+T49_SEQFILE="$T/t49.seq" M49B="$m49b" T49_1="$t49_1" T49_2="$t49_2" PEER_BIN="$PEER" PEER_DISCUSS_STAGGER=0 \
+  "$PEER" discuss qoder --from "$m49b" --cwd "$R49" --async --mode team --readonly --rounds 4 --parallel 3 --scope S49b \
+  <<<$'@lead\n协调收口\n@dev\n实现\n@rev\n审查\n' >"$T/d49b.out" 2>"$T/d49b.err"; rc_49b=$?
+mv "$BIN/qodercli.bak49" "$BIN/qodercli"
+expect '[[ $rc_49b -eq 0 ]] && grep -q "MAIL_WAKE_OK" "$CALLS" && grep -q "LEAD_SYNTH_OK" "$CALLS"' "peercore --async --mode team：DAG 自动解锁 + reply_to 热唤醒 + 组长单次合成（rc=$rc_49b）"
+expect 'grep -q "mode=readonly" "$PEER_HOME/topics/${m49b}.b1-lead/fork_meta" && grep -q "readonly=1" "$PEER_HOME/topics/${m49b}.b1-lead/fork_meta"' "discuss 分支自动持久化 fork_meta（mode=readonly）"
+expect '"$PEER" task list "$m49b" --status proved | grep -q "T#${t49_1}" && "$PEER" task list "$m49b" --status proved | grep -q "T#${t49_2}"' "DAG 任务 T#${t49_1} 与下游 T#${t49_2} 均自动完成为 proved"
+
+# 49c. --async --mode swarm：上游 refute 自动传播下游证伪且 0 组长合成
+"$PEER" new qoder --scope S49c --cwd "$R49" <<<"建 swarm 证伪主话题" >/dev/null 2>&1
+m49c="$(cat "$PEER_HOME/current/S49c/qoder")"
+s49_1="$("$PEER" task add --topic "$m49c" --title "Root Spec" <<<"验证前提" | grep -oE 'T#[0-9]+' | head -n1 | tr -d 'T#')"
+s49_2="$("$PEER" task add --topic "$m49c" --title "Downstream" --after "$s49_1" <<<"下游任务" | grep -oE 'T#[0-9]+' | head -n1 | tr -d 'T#')"
+cp "$BIN/qodercli" "$BIN/qodercli.bak49c"
+cat > "$BIN/qodercli" <<'EOF'
+#!/usr/bin/env bash
+msg=""
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-p" ]]; then msg="$a"; fi
+  prev="$a"
+done
+if [[ "$msg" == *"组长静默收敛合成"* ]]; then
+  echo "UNEXPECTED_LEAD" >> "$CALLS"
+fi
+if [[ "$msg" == *"当前认领任务 T#${S49_1}"* ]]; then
+  "$PEER_BIN" task refute "$S49_1" --topic "$M49C" <<<"spec impossible" >/dev/null 2>&1
+  echo "REFUTED_ROOT"
+else
+  echo "SWARM_OK"
+fi
+EOF
+chmod +x "$BIN/qodercli"
+: > "$CALLS"
+M49C="$m49c" S49_1="$s49_1" PEER_BIN="$PEER" PEER_DISCUSS_STAGGER=0 \
+  "$PEER" discuss qoder --from "$m49c" --cwd "$R49" --async --mode swarm --rounds 2 --parallel 2 --scope S49c \
+  <<<$'@a\n工蜂A\n@b\n工蜂B\n' >"$T/d49c.out" 2>"$T/d49c.err"; rc_49c=$?
+mv "$BIN/qodercli.bak49c" "$BIN/qodercli"
+expect '[[ $rc_49c -eq 0 ]] && ! grep -q "UNEXPECTED_LEAD" "$CALLS" && "$PEER" task list "$m49c" --status refuted | grep -q "T#${s49_2}"' "peercore --async --mode swarm：0 组长合成且上游 refute 自动传播下游 T#${s49_2}（rc=$rc_49c）"
+
 echo "passed=$pass failed=$fail"
 [[ $fail -eq 0 ]]

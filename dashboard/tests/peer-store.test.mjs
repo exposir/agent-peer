@@ -2440,6 +2440,59 @@ test("compressed .log.gz turn logs keep turns, failureReason, round detail and o
   assert.equal(span.status, "done");
 });
 
+test("topic collector exports compact roundTimes per round log for multi-round topics", async (t) => {
+  const { peerHome } = await fixture(t);
+  const multiDir = path.join(peerHome, "topics", "round-times");
+  await write(path.join(multiDir, "meta"), "agent=claude\nsession=s1\ncwd=/work/r\n");
+  await write(
+    path.join(multiDir, "state.json"),
+    JSON.stringify({ topic: "round-times", status: "waiting", last_rc: 0 }),
+  );
+  const firstLog = path.join(multiDir, "raw", "001-claude.log");
+  const secondLog = path.join(multiDir, "raw", "002-claude.log.gz");
+  await write(firstLog, "round one\n");
+  await write(secondLog, "compressed round two\n");
+  const firstMs = Date.parse("2026-12-20T01:00:00Z");
+  const secondMs = Date.parse("2026-12-20T01:05:00Z");
+  await setMtime(firstLog, firstMs);
+  await setMtime(secondLog, secondMs);
+
+  const singleDir = path.join(peerHome, "topics", "round-single");
+  await write(path.join(singleDir, "meta"), "agent=codex\nsession=s2\ncwd=/work/r\n");
+  await write(
+    path.join(singleDir, "state.json"),
+    JSON.stringify({ topic: "round-single", status: "waiting", last_rc: 0 }),
+  );
+  const singleLog = path.join(singleDir, "raw", "001-codex.log");
+  await write(singleLog, "single round\n");
+  await setMtime(singleLog, firstMs);
+
+  const emptyDir = path.join(peerHome, "topics", "round-empty");
+  await write(path.join(emptyDir, "meta"), "agent=codex\nsession=s3\ncwd=/work/r\n");
+  await write(
+    path.join(emptyDir, "state.json"),
+    JSON.stringify({ topic: "round-empty", status: "waiting", last_rc: 0 }),
+  );
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const multi = await store.getTopic("round-times");
+  const firstStat = await fs.stat(firstLog);
+  const secondStat = await fs.stat(secondLog);
+  assert.deepEqual(multi.topic.roundTimes, [
+    { round: 1, mtimeMs: firstStat.mtimeMs },
+    { round: 2, mtimeMs: secondStat.mtimeMs },
+  ]);
+
+  const single = await store.getTopic("round-single");
+  const singleStat = await fs.stat(singleLog);
+  assert.deepEqual(single.topic.roundTimes, [
+    { round: 1, mtimeMs: singleStat.mtimeMs },
+  ]);
+
+  const empty = await store.getTopic("round-empty");
+  assert.equal(empty.topic.roundTimes, undefined);
+});
+
 test("getOrchestration exposes convergeState tri-state and family effectiveStatus on nodes", async (t) => {
   const { peerHome } = await fixture(t);
   const archiveDir = path.join(peerHome, "topics", "archive-root");
@@ -2675,4 +2728,40 @@ test("topic collector parses fork_meta into inheritFrom, readonly and sandboxMod
   assert.equal(byName["fork-root.b4-legacy"].sandboxMode, "shared");
   assert.equal(byName["fork-root.b4-legacy"].readonly, false);
   assert.equal(byName["fork-root.b4-legacy"].inheritFrom, null);
+});
+
+test("topic collector falls back to fork_meta.created when meta.created is absent", async (t) => {
+  const { peerHome } = await fixture(t);
+  const forkCreated = "2026-12-25T10:00:00+08:00";
+  await write(path.join(peerHome, "topics", "fallback-root", "meta"), "agent=claude\n");
+
+  const fallbackDir = path.join(peerHome, "topics", "fallback-root.b1-new");
+  await write(path.join(fallbackDir, "meta"), "agent=claude\n");
+  await write(path.join(fallbackDir, "parent"), "fallback-root\n");
+  await write(
+    path.join(fallbackDir, "fork_meta"),
+    `mode=shared\ncreated=${forkCreated}\n`,
+  );
+
+  const metaDir = path.join(peerHome, "topics", "fallback-root.b2-meta");
+  await write(
+    path.join(metaDir, "meta"),
+    "agent=claude\ncreated=2026-12-01 10:00\n",
+  );
+  await write(path.join(metaDir, "parent"), "fallback-root\n");
+  await write(
+    path.join(metaDir, "fork_meta"),
+    `mode=shared\ncreated=${forkCreated}\n`,
+  );
+
+  const store = new PeerStore({ peerHome, procInspector: inspectorFor() });
+  const overview = await store.getOverview();
+  const byName = Object.fromEntries(overview.topics.map((topic) => [topic.name, topic]));
+
+  assert.equal(byName["fallback-root.b1-new"].created, forkCreated);
+  assert.equal(
+    byName["fallback-root.b1-new"].updatedAt,
+    new Date(Date.parse(forkCreated)).toISOString(),
+  );
+  assert.equal(byName["fallback-root.b2-meta"].created, "2026-12-01 10:00");
 });

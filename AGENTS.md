@@ -305,6 +305,7 @@ stack: Go 1.27.5 + modernc.org/sqlite 1.64.0 + Node.js >=20 + Electron 45.4.1 + 
 directory:
   cmd/: Go 二进制入口层（1 个子目录：peer/）
   internal/: Go 核心编排领域实现（6 个子目录：adapter/、board/、cmd/、gitwt/、proc/、store/）
+  pkg/: 跨项目可复用编排内核（1 个子目录：peercore/）
   scripts/: CLI 编译签名与运行时薄垫片入口（build.sh、peer-shim.sh）
   dashboard/: 实时编排监控看板桌面与 Web 全栈工程（5 个子目录：bin/、electron/、scripts/、src/、web/，及静态产物目录 public/、assets/ 与自动化测试目录 tests/）
   tests/: Go 核心 CLI 与防孤儿进程全链路黑盒测试集（orphan.test.sh、peer.test.sh）

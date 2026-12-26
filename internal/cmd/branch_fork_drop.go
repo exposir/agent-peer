@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/gitwt 工作树生命周期接口、internal/store 与同包 branch_common.go/runAsk
-// [OUTPUT]: 提供 cmdFork（含深度上限门禁、兄弟前缀感知 .b<n> 命名、只读免同仓告警、继承/隔离 worktree 创建、fork_meta 落盘与异步分支派发）与 cmdDrop 分支清理
+// [OUTPUT]: 提供 cmdFork（含深度上限门禁、兄弟前缀感知 .b<n> 命名、只读免同仓告警、继承/隔离 worktree 创建、含 RFC3339 created 的 fork_meta 落盘与异步分支派发）与 cmdDrop 分支清理
 // [POS]: internal/cmd 的分支派生与丢弃命令层，负责创建子话题、校验层级深度并安全销毁分支
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -273,6 +273,7 @@ func (a *App) cmdFork(args []string) int {
 	if inherit != "" && inherit != from {
 		forkMeta.WriteString("inherit=" + ctxTopic + "\n")
 	}
+	forkMeta.WriteString("created=" + store.NowISO() + "\n")
 	if err := store.AtomicWriteFile(filepath.Join(bdir, "fork_meta"), []byte(forkMeta.String()), 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "[peer] 警告: 写入 fork_meta 失败: %v\n", err)
 	}
