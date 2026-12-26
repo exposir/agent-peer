@@ -1,5 +1,7 @@
 # agent-peer
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 Unified product repository for `peer` — multi-agent persistent orchestration engine (pure-Go zero-CGO single binary `peer-bin`) and realtime monitoring & interactive control-plane desktop/web dashboard (`dashboard/`).
 
 Skill contract & thin Bash shim live in `repos/harness/skills/peer`.
