@@ -100,19 +100,20 @@ func (c *mvDiscussCtx) runSync(contractSeq int, round1Prompts []string) mvDiscus
 				var ob, eb bytes.Buffer
 				wa := mvWorkerApp(a, c.effParallel, &ob, &eb)
 				wrcs[i] = multiRunAsk(wa, AskOpts{
-					Ctx:        c.sigCtx,
-					Topic:      br.name,
-					Agent:      agentArg,
-					Scope:      c.scope,
-					CWD:        br.cwd,
-					Wait:       true,
-					Model:      c.model,
-					Readonly:   c.readonly,
-					Offline:    c.offline,
-					Msg:        prompts[i],
-					TimeoutSec: c.optTimeout,
-					Out:        &ob,
-					Err:        &eb,
+					Ctx:                c.sigCtx,
+					Topic:              br.name,
+					Agent:              agentArg,
+					Scope:              c.scope,
+					CWD:                br.cwd,
+					Wait:               true,
+					Model:              c.model,
+					Readonly:           c.readonly,
+					Offline:            c.offline,
+					Msg:                prompts[i],
+					AppendSystemPrompt: mvDiscussAutonomySystemPrompt,
+					TimeoutSec:         c.optTimeout,
+					Out:                &ob,
+					Err:                &eb,
 				})
 			}()
 			if i < c.k-1 {
@@ -263,19 +264,20 @@ func (b *peerDiscussBackend) ExecuteTurn(ctx context.Context, req orchestrator.T
 	wa := mvWorkerApp(b.c.a, b.c.effParallel, &askOb, &askEb)
 	t0 := time.Now()
 	rc := multiRunAsk(wa, AskOpts{
-		Ctx:        ctx,
-		Topic:      br.name,
-		Agent:      agentArg,
-		Scope:      b.c.scope,
-		CWD:        br.cwd,
-		Wait:       true,
-		Model:      b.c.model,
-		Readonly:   b.c.readonly,
-		Offline:    b.c.offline,
-		Msg:        prompt,
-		TimeoutSec: remaining,
-		Out:        &askOb,
-		Err:        &askEb,
+		Ctx:                ctx,
+		Topic:              br.name,
+		Agent:              agentArg,
+		Scope:              b.c.scope,
+		CWD:                br.cwd,
+		Wait:               true,
+		Model:              b.c.model,
+		Readonly:           b.c.readonly,
+		Offline:            b.c.offline,
+		Msg:                prompt,
+		AppendSystemPrompt: mvDiscussAutonomySystemPrompt,
+		TimeoutSec:         remaining,
+		Out:                &askOb,
+		Err:                &askEb,
 	})
 	outText := strings.TrimSpace(askOb.String())
 	if outText == "" {

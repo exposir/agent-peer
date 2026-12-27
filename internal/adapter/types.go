@@ -24,10 +24,11 @@ type RunOpts struct {
 	LockDir   string
 	Topic     string
 	RootTopic string
-	Readonly  bool
-	Offline   bool
-	Model     string
-	Stderr    io.Writer
+	Readonly           bool
+	Offline            bool
+	Model              string
+	AppendSystemPrompt string
+	Stderr             io.Writer
 }
 
 // RunResult captures normalized adapter output.

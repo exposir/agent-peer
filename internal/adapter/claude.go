@@ -14,11 +14,28 @@ import (
 	"github.com/exposir/agent-peer/internal/store"
 )
 
+func envHasEnsemblePromptOverride(env []string) bool {
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if (k == "ENSEMBLE_DELEGATE_MODE" && strings.TrimSpace(v) == "1") ||
+			(k == "ENSEMBLE_WORKER_SYSTEM_PROMPT" && strings.TrimSpace(v) != "") {
+			return true
+		}
+	}
+	return false
+}
+
 func runClaude(opts RunOpts, env []string, model string) (RunResult, error) {
 	cleanSidecars(opts)
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"}
 	if opts.Readonly {
 		args = append(args, "--disallowedTools", "Write,Edit,NotebookEdit")
+	}
+	if sp := strings.TrimSpace(opts.AppendSystemPrompt); sp != "" && !envHasEnsemblePromptOverride(env) {
+		args = append(args, "--append-system-prompt", sp)
 	}
 	if model != "" {
 		m, eff := splitModelEffort(model)

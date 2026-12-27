@@ -84,9 +84,10 @@ type AskOpts struct {
 	Model      string
 	Readonly   bool
 	Offline    bool
-	Msg        string
-	GoalHint   string
-	Out        io.Writer // defaults to App.Stdout if nil
+	Msg                string
+	GoalHint           string
+	AppendSystemPrompt string
+	Out                io.Writer // defaults to App.Stdout if nil
 	Err        io.Writer // defaults to App.Stderr if nil
 	KeepLocks  bool      // caller manages LM.ReleaseAll
 	TimeoutSec int       // overrides Cfg.TimeoutSec when > 0

@@ -564,10 +564,11 @@ func (a *App) runAsk(opts AskOpts) int {
 		LockDir:   lockDir,
 		Topic:     topic,
 		RootTopic: rootTopic,
-		Readonly:  readonly,
-		Offline:   offline,
-		Model:     opts.Model,
-		Stderr:    errW,
+		Readonly:           readonly,
+		Offline:            offline,
+		Model:              opts.Model,
+		AppendSystemPrompt: opts.AppendSystemPrompt,
+		Stderr:             errW,
 	})
 	writeLockPhase(lockDir, "finalizing", filepath.Base(raw))
 	if runErr != nil && res.ExitCode == 0 {

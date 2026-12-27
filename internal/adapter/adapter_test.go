@@ -312,3 +312,58 @@ sleep 10
 		t.Fatalf("expected hung claude to terminate as timeout, got res=%+v", resHung)
 	}
 }
+
+func TestRunClaudeAppendSystemPromptAndEnsembleDedup(t *testing.T) {
+	binDir := t.TempDir()
+	workDir := t.TempDir()
+	homeDir := t.TempDir()
+	argsLog := filepath.Join(workDir, "claude-args.txt")
+	origPath := os.Getenv("PATH")
+	t.Setenv("PATH", binDir+":"+origPath)
+	t.Setenv("PEER_HOME", homeDir)
+	t.Setenv("ARGS_LOG", argsLog)
+	t.Setenv("ENSEMBLE_DELEGATE_MODE", "")
+	t.Setenv("ENSEMBLE_WORKER_SYSTEM_PROMPT", "")
+
+	writeFakeBin(t, binDir, "claude", `
+printf '%s\n' "$@" > "$ARGS_LOG"
+echo '{"type":"result","session_id":"cl-sys-1","result":"ok"}'
+`)
+	cfg := store.LoadConfig()
+
+	// 1. Standalone peer discuss injects --append-system-prompt when set.
+	res, err := Run(RunOpts{
+		Agent:              "claude",
+		CWD:                workDir,
+		Prompt:             "investigate",
+		AppendSystemPrompt: "standalone peer autonomy",
+		RawLog:             filepath.Join(workDir, "001.log"),
+		Cfg:                cfg,
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("standalone claude failed: res=%+v err=%v", res, err)
+	}
+	rawArgs, _ := os.ReadFile(argsLog)
+	if !strings.Contains(string(rawArgs), "--append-system-prompt\nstandalone peer autonomy\n") {
+		t.Fatalf("expected --append-system-prompt forwarded to claude, got:\n%s", string(rawArgs))
+	}
+
+	// 2. When launched inside agent-ensemble (which already manages system prompt via guard shim),
+	// peer must NOT double-inject --append-system-prompt.
+	t.Setenv("ENSEMBLE_WORKER_SYSTEM_PROMPT", "ensemble worker prompt")
+	res2, err := Run(RunOpts{
+		Agent:              "claude",
+		CWD:                workDir,
+		Prompt:             "investigate",
+		AppendSystemPrompt: "standalone peer autonomy",
+		RawLog:             filepath.Join(workDir, "002.log"),
+		Cfg:                cfg,
+	})
+	if err != nil || res2.ExitCode != 0 {
+		t.Fatalf("ensemble-wrapped claude failed: res=%+v err=%v", res2, err)
+	}
+	rawArgs2, _ := os.ReadFile(argsLog)
+	if strings.Contains(string(rawArgs2), "--append-system-prompt") {
+		t.Fatalf("must skip --append-system-prompt when ENSEMBLE_WORKER_SYSTEM_PROMPT is active, got:\n%s", string(rawArgs2))
+	}
+}

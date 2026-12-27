@@ -178,7 +178,11 @@ func TestDiscussAsyncSwarmRefutesDownstreamAndWritesForkMeta(t *testing.T) {
 
 	origAsk := multiRunAsk
 	leadCalls := 0
+	autonomyCalls := 0
 	multiRunAsk = func(_ *App, opts AskOpts) int {
+		if strings.Contains(opts.AppendSystemPrompt, "主观能动性") && strings.Contains(opts.Msg, "高能动性自治") {
+			autonomyCalls++
+		}
 		if strings.Contains(opts.Msg, "组长静默收敛合成") {
 			leadCalls++
 		}
@@ -202,6 +206,9 @@ func TestDiscussAsyncSwarmRefutesDownstreamAndWritesForkMeta(t *testing.T) {
 	}
 	if leadCalls != 0 {
 		t.Fatalf("swarm mode must execute 0 lead synthesis calls, got %d", leadCalls)
+	}
+	if autonomyCalls == 0 {
+		t.Fatal("expected discuss workers to receive autonomy system prompt and high-agency board instructions")
 	}
 	row2, _, _, err := board.TaskShow(pdir, t2)
 	if err != nil || row2.Status != "refuted" {

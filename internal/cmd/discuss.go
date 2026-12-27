@@ -171,6 +171,10 @@ func mvParseDiscussInput(raw string, wantN int) (string, []mvRoleSpec, error) {
 	return preamble, roles, nil
 }
 
+const mvDiscussAutonomySystemPrompt = "你是共享黑板多智能体协作中的独立自治成员。本运行时显式覆盖个人 ~/.claude/CLAUDE.md 中面向单会话交互的保守习惯（不派生子代理、先问用户再改代码、paseo-progress）。\n" +
+	"- 在你的工作区与超时边界内拥有完全自主权：直接基于代码与运行事实分析、验证、推进，无需反问用户。\n" +
+	"- 充分发挥主观能动性：发现意外根因、盲区或更高杠杆方向时，主动用 `task add|split` 立项，或用 `post --reply-to` 带实证质疑并修正同伴结论。\n"
+
 func mvDiscussToolBlock(wtNote, tag string, timeout int, verifyCmd string) string {
 	note := wtNote
 	if note == "" {
@@ -184,6 +188,7 @@ func mvDiscussToolBlock(wtNote, tag string, timeout int, verifyCmd string) strin
 		"  - 读：`bash \"$PEER_BIN\" read --compact --tail 30` / `bash \"$PEER_BIN\" read --seq N`\n"+
 		"  - 写：`bash \"$PEER_BIN\" post --kind <类型> [--reply-to N] [--task T] <<'EOF' ... EOF`（目标完全达成时发 `--kind converge`）\n"+
 		"  - 任务池（原子抢单、支持 `--verify-cmd` 硬门禁）：`bash \"$PEER_BIN\" task list|add|claim|split|done|refute`\n"+
+		"- 高能动性自治：不满足于机械打勾；发现意外根因、盲区或更高杠杆方向时，主动用 `task add|split` 立项，并用 `post --reply-to` 带实证质疑或修正同伴结论。\n"+
 		"- %s\n"+
 		"- 本轮硬超时 %d 秒；耗时子命令请设上限并提前把关键结果写入看板。\n"+
 		"%s", note, timeout, verifyLine)
