@@ -1,5 +1,5 @@
 // [INPUT]: 依赖标准库 context/fmt/time、pkg/peercore/ratelimit 与同包 types.go/policy.go
-// [OUTPUT]: 导出 Engine 与 NewEngine，实现事件驱动 DAG 任务自动解锁、信箱热唤醒、AIMD 429 退避与静默收敛调度内核
+// [OUTPUT]: 导出 Engine 与 NewEngine，实现事件驱动 DAG 任务自动解锁、信箱热唤醒、快照门控的证伪传播、AIMD 429 退避定时器收口与静默收敛调度内核
 // [POS]: pkg/peercore/orchestrator 的核心调度状态机，单进程运行即退出，也可挂载到常驻宿主
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -35,10 +35,11 @@ type doneSignal struct {
 
 // Engine executes an event-driven multi-agent orchestration session until natural quiescence or deadline.
 type Engine struct {
-	cfg     Config
-	workers []WorkerSpec
-	backend Backend
-	limiter *ratelimit.Limiter
+	cfg       Config
+	workers   []WorkerSpec
+	backend   Backend
+	limiter   *ratelimit.Limiter
+	afterFunc func(time.Duration, func()) *time.Timer
 }
 
 // NewEngine constructs a configured Engine over workers and backend.
@@ -56,10 +57,11 @@ func NewEngine(cfg Config, workers []WorkerSpec, backend Backend) *Engine {
 		cfg.Now = time.Now
 	}
 	return &Engine{
-		cfg:     cfg,
-		workers: append([]WorkerSpec(nil), workers...),
-		backend: backend,
-		limiter: ratelimit.New(cfg.RateLimit),
+		cfg:       cfg,
+		workers:   append([]WorkerSpec(nil), workers...),
+		backend:   backend,
+		limiter:   ratelimit.New(cfg.RateLimit),
+		afterFunc: time.AfterFunc,
 	}
 }
 
@@ -77,6 +79,16 @@ func (e *Engine) Run(ctx context.Context) Result {
 	if len(e.workers) == 0 || e.backend == nil {
 		return res
 	}
+	afterFunc := e.afterFunc
+	if afterFunc == nil {
+		afterFunc = time.AfterFunc
+	}
+	var timers []*time.Timer
+	defer func() {
+		for _, t := range timers {
+			t.Stop()
+		}
+	}()
 
 	initSnap, _ := e.backend.Snapshot(ctx)
 	states := make([]*workerRuntime, len(e.workers))
@@ -199,7 +211,7 @@ func (e *Engine) Run(ctx context.Context) Result {
 							ExitCode: sig.outcome.ExitCode,
 							Duration: sig.outcome.Duration,
 						})
-						time.AfterFunc(delay, signalWake)
+						timers = append(timers, afterFunc(delay, signalWake))
 					}
 				}
 				if !willRetry {
@@ -234,24 +246,25 @@ func (e *Engine) Run(ctx context.Context) Result {
 
 		now := e.cfg.Now()
 		if ctx.Err() != nil || budgetExhausted(now) {
-			if activeCount == 0 {
-				if snap, err := e.backend.Snapshot(ctx); err == nil {
-					res.Converged = snap.Converged
-				}
-				return res
+			for activeCount > 0 {
+				<-doneCh
+				activeCount--
 			}
-			select {
-			case sig := <-doneCh:
-				doneCh <- sig
-			case <-ticker.C:
+			if snap, err := e.backend.Snapshot(ctx); err == nil {
+				res.Converged = snap.Converged
 			}
-			continue
+			return res
 		}
 
-		if nFail, err := e.backend.FailUnsatisfiable(ctx); err == nil && nFail > 0 {
-			res.UnsatisfiableFails += nFail
-		}
 		snap, _ := e.backend.Snapshot(ctx)
+		if snap.OpenTasks > 0 && snap.FailedTasks > 0 {
+			if nFail, err := e.backend.FailUnsatisfiable(ctx); err == nil && nFail > 0 {
+				res.UnsatisfiableFails += nFail
+				if fresh, serr := e.backend.Snapshot(ctx); serr == nil {
+					snap = fresh
+				}
+			}
+		}
 		if snap.Converged && activeCount == 0 {
 			res.Converged = true
 			return res

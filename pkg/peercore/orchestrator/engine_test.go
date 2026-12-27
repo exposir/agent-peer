@@ -14,6 +14,7 @@ type fakeBackend struct {
 	tasks        []*TaskItem
 	mail         []MailItem
 	headSeq      int
+	failCalls    int
 	rateLimitSet map[string]int // workerID -> remaining 429s
 	onExec       func(b *fakeBackend, req TurnRequest) TurnOutcome
 }
@@ -41,6 +42,7 @@ func (b *fakeBackend) Snapshot(_ context.Context) (BoardSnapshot, error) {
 func (b *fakeBackend) FailUnsatisfiable(_ context.Context) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.failCalls++
 	statusByID := make(map[int]string, len(b.tasks))
 	for _, t := range b.tasks {
 		statusByID[t.ID] = t.Status
@@ -228,6 +230,12 @@ func TestEngineDAGUnlockMailWakeup429RetryAndLeadSynthesis(t *testing.T) {
 			t.Fatalf("task #%d status=%s, want proved", task.ID, task.Status)
 		}
 	}
+	b.mu.Lock()
+	failCalls := b.failCalls
+	b.mu.Unlock()
+	if failCalls != 0 {
+		t.Fatalf("FailUnsatisfiable called %d times without refuted tasks, want 0", failCalls)
+	}
 }
 
 func TestEngineSwarmFailsUnsatisfiableDownstream(t *testing.T) {
@@ -251,6 +259,72 @@ func TestEngineSwarmFailsUnsatisfiableDownstream(t *testing.T) {
 	}
 	if b.tasks[1].Status != "failed" {
 		t.Fatalf("downstream task status=%s, want failed", b.tasks[1].Status)
+	}
+	b.mu.Lock()
+	failCalls := b.failCalls
+	b.mu.Unlock()
+	if failCalls != 1 {
+		t.Fatalf("FailUnsatisfiable called %d times with open+refuted tasks, want 1", failCalls)
+	}
+}
+
+func TestEngineSkipsFailUnsatisfiableWhenNoOpenCandidate(t *testing.T) {
+	b := &fakeBackend{
+		tasks: []*TaskItem{{ID: 1, Title: "Broken Root", Status: "refuted"}},
+	}
+	eng := NewEngine(Config{
+		Mode:              ModeSwarm,
+		MaxTurnsPerWorker: 2,
+		PollInterval:      10 * time.Millisecond,
+		RateLimit:         ratelimit.Config{MaxGlobal: 2, LaunchSpacing: -1},
+	}, []WorkerSpec{{ID: "w1", Tag: "w1"}}, b)
+	res := eng.Run(context.Background())
+	if !res.Converged || res.UnsatisfiableFails != 0 {
+		t.Fatalf("unexpected refuted-only result: %+v", res)
+	}
+	b.mu.Lock()
+	failCalls := b.failCalls
+	b.mu.Unlock()
+	if failCalls != 0 {
+		t.Fatalf("FailUnsatisfiable called %d times with no open tasks, want 0", failCalls)
+	}
+}
+
+func TestEngineStopsBackoffTimerOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := &fakeBackend{
+		tasks:        []*TaskItem{{ID: 1, Title: "Rate limited", Status: "open"}},
+		rateLimitSet: map[string]int{"w1": 1},
+	}
+	eng := NewEngine(Config{
+		Mode:              ModeSwarm,
+		MaxTurnsPerWorker: 2,
+		PollInterval:      10 * time.Millisecond,
+		RateLimit: ratelimit.Config{
+			MaxGlobal:     2,
+			BurstLimit:    2,
+			LaunchSpacing: -1,
+			BaseBackoff:   50 * time.Millisecond,
+			MaxRetries:    2,
+		},
+	}, []WorkerSpec{{ID: "w1", Tag: "w1"}}, b)
+	var scheduled []*time.Timer
+	eng.afterFunc = func(_ time.Duration, f func()) *time.Timer {
+		timer := time.AfterFunc(time.Hour, f)
+		scheduled = append(scheduled, timer)
+		cancel()
+		return timer
+	}
+	res := eng.Run(ctx)
+	if res.Converged || res.RateLimitRetries != 1 {
+		t.Fatalf("unexpected cancel result: %+v", res)
+	}
+	if len(scheduled) != 1 {
+		t.Fatalf("scheduled timers = %d, want 1", len(scheduled))
+	}
+	if scheduled[0].Stop() {
+		t.Fatalf("backoff timer still active after Run returned")
 	}
 }
 

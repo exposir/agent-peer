@@ -15,9 +15,10 @@ members:
   FlowTimelineBoard.tsx: 编排流下半区同步并发泳道甘特图与共享黑板任务树/回复线程双栏面板
   FlowView.tsx: 编排全链路可视化主面板，整合汇总指标头、收敛三态与根节点家族聚合状态、阶段步进条、SVG 有向拓扑图与时序黑板区
   GcDialog.tsx: 垃圾回收干跑预览与确认执行模态弹窗
-  Inspector.tsx: 详情抽屉核心容器，承载头部元数据、可拖拽排序标签栏、层级滚动记忆、随黑板与 worktree 状态刷新的静默详情刷新、交互控制面与运维确认流
+  Inspector.tsx: 详情抽屉核心容器，承载可拖拽排序标签栏、层级滚动记忆、随黑板与 worktree 状态刷新的静默详情刷新、交互控制面与运维确认流，顶栏与元信息委托 InspectorHeader
   InspectorComposer.tsx: 详情抽屉底部交互控制面，提供 ⌘Enter 续聊派发、超时一键续跑、未合入分支一键合入、branch-only 禁用误合入提示与分支丢弃
   InspectorDock.tsx: 飞书式单抽屉无极钻取路由外壳，提供悬浮前后步进器与历史栈悬停预览浮层
+  InspectorHeader.tsx: 详情抽屉顶栏独立视图，承载面包屑、标题摘要、状态徽章、摘要/置顶/停轮/清锁动作、元信息网格与用量条
   InspectorLiveTab.tsx: Live 实时观测标签页，优先追踪 running.latestLogFile，展示主 Agent 全局实时进展、单节点最新进展与 250 行渐进日志流
   InspectorTabs.tsx: 可拖拽标签头按钮及 Transcript 轮次折叠面板、Plan 计划表、Branches 血缘面板与黑板摘要子区块
   LiveEventRow.tsx: Live 日志流单条事件行，承载类别图标、长事件折叠开关与序号展示

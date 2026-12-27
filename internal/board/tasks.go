@@ -1,6 +1,6 @@
-// [INPUT]: 依赖同包 openBoard、withTx、insertPost、mirrorTasksJSON、nextUpdatedAt 及 internal/proc 的 VerifyEnv/RunShell
-// [OUTPUT]: 提供 TaskAdd、TaskAddDeps、TaskClaim、TaskUpdate（进程组隔离验证门禁）、FailUnsatisfiableTasks 与递归 split DAG 依赖就绪判定器
-// [POS]: internal/board 的任务池状态机与验证门禁执行层，守护原子认领、split 子树依赖解锁与纳秒级 TOCTOU 防护
+// [INPUT]: 依赖同包 openBoard/openBoardReadOnly、withTx、insertPost、mirrorTasksJSON、nextUpdatedAt 及 internal/proc 的 VerifyEnv/RunShell
+// [OUTPUT]: 提供 TaskAdd、TaskAddDeps、TaskClaim、TaskUpdate（进程组隔离验证门禁）、FailUnsatisfiableTasks（只读快路径探测）与递归 split DAG 依赖就绪判定器
+// [POS]: internal/board 的任务池状态机与验证门禁执行层，守护原子认领、split 子树依赖解锁、零写锁证伪传播与纳秒级 TOCTOU 防护
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package board
@@ -8,10 +8,10 @@ package board
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"github.com/exposir/agent-peer/internal/proc"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -634,8 +634,10 @@ func TaskUpdate(rootDir string, taskID int, status, owner, result, topic, fallba
 }
 
 // FailUnsatisfiableTasks marks any open tasks whose depends_on contains a refuted task as refuted.
+// A read-only probe short-circuits when board.db is absent or holds neither a refuted task nor
+// an open task with dependencies, so idle polling never takes a SQLite write lock or WAL frame.
 func FailUnsatisfiableTasks(rootDir, topic string) (int, error) {
-	if !fileExists(filepath.Join(rootDir, "board.db")) {
+	if !hasUnsatisfiableCandidate(rootDir) {
 		return 0, nil
 	}
 	if topic == "" {
@@ -709,4 +711,24 @@ func FailUnsatisfiableTasks(rootDir, topic string) (int, error) {
 		_ = mirrorTasksJSON(h)
 	}
 	return failed, nil
+}
+
+// hasUnsatisfiableCandidate performs a read-only probe: only a refuted task or an open
+// task with depends_on can seed a cascade. Missing board.db returns false; any probe
+// failure falls through to the writer path so existing error semantics stay intact.
+func hasUnsatisfiableCandidate(rootDir string) bool {
+	h, err := openBoardReadOnly(rootDir)
+	if errors.Is(err, errNoBoardDB) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	defer h.Close()
+	var need int
+	if err := h.conn.QueryRowContext(context.Background(),
+		"SELECT EXISTS(SELECT 1 FROM tasks WHERE status='refuted') OR EXISTS(SELECT 1 FROM tasks WHERE status='open' AND depends_on != '')").Scan(&need); err != nil {
+		return true
+	}
+	return need != 0
 }

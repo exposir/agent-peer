@@ -158,6 +158,269 @@ test("worktree prober classifies branch-only, orphaned, unknown and respects TTL
   );
 });
 
+const LOOSE_SHA = "0123456789abcdef0123456789abcdef01234567";
+
+async function writeLooseRef(repo, branch, sha = LOOSE_SHA) {
+  const refPath = path.join(repo, ".git", "refs", "heads", ...branch.split("/"));
+  await fs.mkdir(path.dirname(refPath), { recursive: true });
+  await fs.writeFile(refPath, `${sha}\n`);
+}
+
+async function makePureRepo(t, { branches = [] } = {}) {
+  const repo = await tempDir(t, "peer-pure-git-");
+  const gitDir = path.join(repo, ".git");
+  await fs.mkdir(path.join(gitDir, "refs", "heads"), { recursive: true });
+  await fs.writeFile(path.join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+  for (const branch of branches) {
+    await writeLooseRef(repo, branch);
+  }
+  return repo;
+}
+
+test("worktree prober reads loose and nested slash branches from pure .git metadata without spawning git", async (t) => {
+  const repo = await makePureRepo(t, {
+    branches: ["main", "peer/feat/sub"],
+  });
+  const nestedDir = path.join(repo, "src", "deep");
+  await fs.mkdir(nestedDir, { recursive: true });
+  const missingPath = path.join(repo, "missing-worktree");
+  const originalPath = process.env.PATH;
+  process.env.PATH = "";
+  try {
+    const prober = createWorktreeProber();
+    assert.deepEqual(
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "peer/feat/sub",
+        worktreeRepo: repo,
+      }),
+      { state: "branch-only", pathExists: false, branchExists: true },
+    );
+    assert.equal(
+      (
+        await prober.probe({
+          worktreePath: missingPath,
+          worktreeBranch: "main",
+          worktreeRepo: nestedDir,
+        })
+      ).state,
+      "branch-only",
+    );
+    assert.equal(
+      (
+        await prober.probe({
+          worktreePath: missingPath,
+          worktreeBranch: "peer/feat",
+          worktreeRepo: repo,
+        })
+      ).state,
+      "orphaned",
+    );
+    assert.equal(
+      (
+        await prober.probe({
+          worktreePath: missingPath,
+          worktreeBranch: "../../main",
+          worktreeRepo: repo,
+        })
+      ).state,
+      "orphaned",
+    );
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});
+
+test("worktree prober reads packed-refs after git pack-refs --all and ignores peeled tag lines", async (t) => {
+  const repo = await makeRepo(t);
+  git(repo, ["branch", "peer/packed"]);
+  git(repo, ["branch", "peer/feat/sub"]);
+  git(repo, ["tag", "-a", "v1", "-m", "annotated"]);
+  git(repo, ["pack-refs", "--all"]);
+
+  const packed = await fs.readFile(path.join(repo, ".git", "packed-refs"), "utf8");
+  assert.match(packed, /^# pack-refs/m);
+  assert.match(packed, / refs\/heads\/peer\/packed$/m);
+  assert.match(packed, / refs\/heads\/peer\/feat\/sub$/m);
+  assert.match(packed, / refs\/tags\/v1$/m);
+  assert.match(packed, /^\^[0-9a-f]{40}$/m);
+  await assert.rejects(
+    fs.access(path.join(repo, ".git", "refs", "heads", "peer", "packed")),
+  );
+
+  const missingPath = path.join(repo, "missing-worktree");
+  const prober = createWorktreeProber();
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "peer/packed",
+        worktreeRepo: repo,
+      })
+    ).state,
+    "branch-only",
+  );
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "peer/feat/sub",
+        worktreeRepo: repo,
+      })
+    ).state,
+    "branch-only",
+  );
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "v1",
+        worktreeRepo: repo,
+      })
+    ).state,
+    "orphaned",
+  );
+});
+
+test("worktree prober resolves linked worktree .git file via gitdir and commondir", async (t) => {
+  const repo = await makeRepo(t);
+  git(repo, ["branch", "peer/main-only"]);
+  const linkedParent = await tempDir(t, "peer-linked-parent-");
+  const linkedWT = path.join(linkedParent, "linked-wt");
+  git(repo, ["worktree", "add", "-b", "peer/linked", linkedWT]);
+  assert.equal((await fs.stat(path.join(linkedWT, ".git"))).isFile(), true);
+  git(repo, ["pack-refs", "--all"]);
+
+  const missingPath = path.join(linkedWT, "missing-worktree");
+  const prober = createWorktreeProber();
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "peer/linked",
+        worktreeRepo: linkedWT,
+      })
+    ).state,
+    "branch-only",
+  );
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "peer/main-only",
+        worktreeRepo: linkedWT,
+      })
+    ).state,
+    "branch-only",
+  );
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "peer/absent",
+        worktreeRepo: linkedWT,
+      })
+    ).state,
+    "orphaned",
+  );
+});
+
+test("worktree prober follows relative gitdir/commondir links and returns unknown for traversal or non-git directories", async (t) => {
+  const root = await tempDir(t, "peer-pure-linked-");
+  const mainRepo = path.join(root, "main");
+  const mainGit = path.join(mainRepo, ".git");
+  await fs.mkdir(path.join(mainGit, "refs", "heads", "peer"), { recursive: true });
+  await fs.writeFile(path.join(mainGit, "HEAD"), "ref: refs/heads/main\n");
+  await fs.writeFile(path.join(mainGit, "refs", "heads", "main"), `${LOOSE_SHA}\n`);
+  await fs.writeFile(
+    path.join(mainGit, "refs", "heads", "peer", "from-common"),
+    `${LOOSE_SHA}\n`,
+  );
+  const worktreeGitDir = path.join(mainGit, "worktrees", "linked");
+  await fs.mkdir(worktreeGitDir, { recursive: true });
+  await fs.writeFile(
+    path.join(worktreeGitDir, "HEAD"),
+    "ref: refs/heads/peer/linked\n",
+  );
+  await fs.writeFile(path.join(worktreeGitDir, "commondir"), "../..\n");
+  const linkedWT = path.join(root, "linked");
+  await fs.mkdir(linkedWT, { recursive: true });
+  await fs.writeFile(
+    path.join(linkedWT, ".git"),
+    "gitdir: ../main/.git/worktrees/linked\n",
+  );
+
+  const missingPath = path.join(linkedWT, "missing-worktree");
+  const prober = createWorktreeProber();
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "peer/from-common",
+        worktreeRepo: linkedWT,
+      })
+    ).state,
+    "branch-only",
+  );
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: missingPath,
+        worktreeBranch: "main",
+        worktreeRepo: linkedWT,
+      })
+    ).state,
+    "branch-only",
+  );
+
+  const outside = path.join(root, "outside");
+  await fs.mkdir(path.join(outside, "refs", "heads", "peer"), { recursive: true });
+  await fs.writeFile(
+    path.join(outside, "refs", "heads", "peer", "leak"),
+    `${LOOSE_SHA}\n`,
+  );
+  const evilRepo = path.join(root, "evil");
+  await fs.mkdir(evilRepo, { recursive: true });
+  await fs.writeFile(path.join(evilRepo, ".git"), "gitdir: ../outside\n");
+  assert.deepEqual(
+    await prober.probe({
+      worktreePath: path.join(evilRepo, "missing"),
+      worktreeBranch: "peer/leak",
+      worktreeRepo: evilRepo,
+    }),
+    { state: "unknown", pathExists: false, branchExists: null },
+  );
+
+  const evilCommon = path.join(root, "evil-common");
+  const evilGit = path.join(evilCommon, ".git");
+  await fs.mkdir(path.join(evilGit, "refs", "heads"), { recursive: true });
+  await fs.writeFile(path.join(evilGit, "HEAD"), "ref: refs/heads/main\n");
+  await fs.writeFile(path.join(evilGit, "refs", "heads", "main"), `${LOOSE_SHA}\n`);
+  await fs.writeFile(path.join(evilGit, "commondir"), "../../outside\n");
+  assert.equal(
+    (
+      await prober.probe({
+        worktreePath: path.join(evilCommon, "missing"),
+        worktreeBranch: "main",
+        worktreeRepo: evilCommon,
+      })
+    ).state,
+    "unknown",
+  );
+
+  const plain = path.join(root, "plain");
+  await fs.mkdir(plain, { recursive: true });
+  assert.deepEqual(
+    await prober.probe({
+      worktreePath: path.join(plain, "missing"),
+      worktreeBranch: "main",
+      worktreeRepo: plain,
+    }),
+    { state: "unknown", pathExists: false, branchExists: null },
+  );
+});
+
 test("readBoardSummaryFast reports convergeState tri-state while preserving converged boolean", async (t) => {
   const root = await tempDir(t, "peer-board-tri-state-");
 

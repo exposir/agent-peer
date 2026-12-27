@@ -995,14 +995,29 @@ async function run() {
     // P1-04: TopBar search (/ shortcut, filter-status reset, Escape clear, Canvas empty state, 含子Peer)
     // =========================================================================
     await recordCase("P1-04:topbar-filters-shortcuts-and-canvas-empty", async () => {
-      // Canvas 含子Peer hides solo cloudflare-page, keeps Fork + Host + Ensemble = 3 clusters
+      // Active mode + 含子Peer keeps executing solo cloudflare-page visible (4 active clusters);
+      // Recent mode + 含子Peer hides non-orchestrated solo topics compared with 主任务.
       await clickPoint(win, await getRect(win, '[data-board-scope="orchestrated"]'));
       await sleep(100);
       assert(
-        (await win.webContents.executeJavaScript(`Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`)) === 3,
-        "Canvas 含子Peer expected 3 clusters",
+        (await win.webContents.executeJavaScript(`Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`)) === 4,
+        "Canvas active + 含子Peer expected 4 executing clusters",
+      );
+      await clickPoint(win, await getRect(win, '[data-canvas-mode-btn="recent"]'));
+      await sleep(100);
+      const recentOrchestrated = await win.webContents.executeJavaScript(
+        `Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`,
       );
       await clickPoint(win, await getRect(win, '[data-board-scope="roots"]'));
+      await sleep(100);
+      const recentRoots = await win.webContents.executeJavaScript(
+        `Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`,
+      );
+      assert(
+        recentOrchestrated < recentRoots,
+        `Canvas recent 含子Peer (${recentOrchestrated}) should hide solo topics vs 主任务 (${recentRoots})`,
+      );
+      await clickPoint(win, await getRect(win, '[data-canvas-mode-btn="active"]'));
       await sleep(100);
       assert(
         (await win.webContents.executeJavaScript(`Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`)) === 4,

@@ -1,4 +1,4 @@
-// [INPUT]: 依赖 @dnd-kit/core、../hooks/use-topic-detail、./InspectorLiveTab、./InspectorTabs、./InspectorComposer 与懒加载 ./FlowView
+// [INPUT]: 依赖 @dnd-kit/core、../hooks/use-topic-detail、./InspectorHeader、./InspectorLiveTab、./InspectorTabs、./InspectorComposer 与懒加载 ./FlowView
 // [OUTPUT]: 导出 Inspector 单实例飞书式无极钻取详情抽屉（含前进后退、层级滚动记忆、标签拖拽排序、随黑板与 worktree 状态刷新的静默详情、交互控制面与运维确认弹窗）
 // [POS]: dashboard/web/src/components 的右侧详情主容器，由 InspectorDock 注入路由栈上下文与展开态控制
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
@@ -18,40 +18,12 @@ import {
   horizontalListSortingStrategy,
   sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
-import {
-  AlertCircle,
-  ArrowUpRight,
-  Bot,
-  Check,
-  Coins,
-  Copy,
-  ExternalLink,
-  GitBranch,
-  LoaderCircle,
-  LockKeyholeOpen,
-  Maximize2,
-  Minimize2,
-  Pin,
-  PinOff,
-  Sparkles,
-  Square,
-  TriangleAlert,
-  X,
-} from "lucide-react";
+import { AlertCircle, ArrowUpRight, LoaderCircle } from "lucide-react";
 
 import type { LatestEventMap } from "../hooks/use-latest-events";
 import { useTopicCloseActions } from "../hooks/use-topic-close-actions";
 import { useTopicDetail } from "../hooks/use-topic-detail";
-import { ensureTopicSummaries, killChild } from "../lib/api";
-import {
-  displayValue,
-  formatDuration,
-  formatRelativeTime,
-  statusLabel,
-  statusTone,
-  topicStatusLabel,
-  topicStatusTone,
-} from "../lib/format";
+import { killChild } from "../lib/api";
 import { buildScopeLookup, resolveTopicHost } from "../lib/host-scope";
 import {
   defaultInspectorTab,
@@ -59,30 +31,23 @@ import {
   type InspectorTab,
 } from "../lib/inspector";
 import { buildFamilyLiveProgress } from "../lib/live-progress";
-import { formatCostUsd, formatTokens } from "../lib/orchestration";
-import { cn, errorMessage } from "../lib/utils";
+import { errorMessage } from "../lib/utils";
 import { useDashboardStore, type NavTransition } from "../store/use-dashboard-store";
 import { useToastStore } from "../store/use-toast-store";
 import type { ScopeState, TopicSummary } from "../types";
 import { InspectorComposer } from "./InspectorComposer";
+import { InspectorHeader } from "./InspectorHeader";
 import { LiveTab } from "./InspectorLiveTab";
 import {
   BoardSection,
   BranchesTab,
-  PEER_STATE_META,
   PlanTab,
   SortableInspectorTab,
   TAB_LABEL_MAP,
   TranscriptTab,
 } from "./InspectorTabs";
 import { ConfirmDialog } from "./ui/dialogs";
-import {
-  Badge,
-  Button,
-  EmptyState,
-  IconButton,
-  MicroLabel,
-} from "./ui/primitives";
+import { Button, EmptyState } from "./ui/primitives";
 
 const FlowView = lazy(() =>
   import("./FlowView").then((module) => ({ default: module.FlowView })),
@@ -143,10 +108,7 @@ export function Inspector({
   const pendingRestoreScrollRef = useRef<number | null>(null);
   const [pending, setPending] = useState<PendingOperation | null>(null);
   const [busy, setBusy] = useState(false);
-  const [summarizing, setSummarizing] = useState(false);
   const notify = useToastStore((state) => state.notify);
-  const pinnedTopicNames = useDashboardStore((state) => state.pinnedTopicNames);
-  const togglePinnedTopic = useDashboardStore((state) => state.togglePinnedTopic);
   const inspectorTabOrder = useDashboardStore((state) => state.inspectorTabOrder);
   const moveInspectorTab = useDashboardStore((state) => state.moveInspectorTab);
   const orderedTabs = useMemo(
@@ -363,23 +325,6 @@ export function Inspector({
     }
   }
 
-  async function triggerAiResummary() {
-    if (!topic || summarizing) return;
-    setSummarizing(true);
-    try {
-      const res = await ensureTopicSummaries([topic.name], true);
-      if (res.enabled) {
-        notify("已触发 AI 重新总结，稍候自动刷新", "info");
-      } else {
-        notify("当前未启用 AI 总结服务", "info");
-      }
-    } catch (summaryError) {
-      notify(errorMessage(summaryError), "error");
-    } finally {
-      setSummarizing(false);
-    }
-  }
-
   if (!topic) {
     return (
       <aside className="inspector is-empty">
@@ -394,9 +339,6 @@ export function Inspector({
     );
   }
 
-  const isPinned = pinnedTopicNames.includes(topic.name);
-  const active = topic.status === "running" || topic.status === "stalled";
-  const deadlocked = topic.status === "deadlock";
   const openOperation =
     pending?.type === "kill"
       ? {
@@ -409,207 +351,17 @@ export function Inspector({
 
   return (
     <aside className="inspector" data-inspector-topic={topic.name}>
-      <header className="inspector-header">
-        <div className="inspector-kicker">
-          <span className="text-[var(--muted-foreground)]">peer://topics</span>
-          <span>/</span>
-          <span className="truncate">{topic.name}</span>
-        </div>
-        <div className="inspector-title-row">
-          <div className="inspector-title-lead">
-            {routeNav}
-            <div className="min-w-0 flex-1">
-              <h1
-                className="inspector-title"
-                title={
-                  topic.displayTitle
-                    ? `${topic.displayTitle}\n${topic.name}`
-                    : topic.name
-                }
-              >
-                {topic.displayTitle || topic.name}
-              </h1>
-              {topic.displaySummary ? (
-                <p
-                  className="inspector-summary-line"
-                  title={
-                    topic.summarySource === "ai" && topic.summaryModel
-                      ? `${topic.displaySummary}\n（AI 总结 · ${topic.summaryModel}）`
-                      : topic.displaySummary
-                  }
-                  data-inspector-summary
-                >
-                  {topic.displaySummary}
-                </p>
-              ) : null}
-              <div className="inspector-badges">
-              {(() => {
-                const useEffective =
-                  familyProgress &&
-                  familyProgress.hasActiveDescendants &&
-                  topic.status === "idle";
-                const badgeTone = useEffective
-                  ? statusTone(familyProgress.effectiveStatus)
-                  : topicStatusTone(topic);
-                const badgeLabel = useEffective
-                  ? statusLabel(familyProgress.effectiveStatus)
-                  : topicStatusLabel(topic);
-                return (
-                  <Badge tone={badgeTone} mono>
-                    {badgeLabel}
-                  </Badge>
-                );
-              })()}
-              {familyProgress && familyProgress.counts.running > 0 ? (
-                <Badge
-                  tone="green"
-                  mono
-                  data-inspector-active-children
-                >
-                  {familyProgress.counts.running}/{familyProgress.counts.total} 子路运行中
-                </Badge>
-              ) : null}
-              {topic.metaMissing && topic.status !== "running" && (
-                <Badge tone="amber">meta 缺失</Badge>
-              )}
-              {topic.quotaFallbackCount > 0 && (
-                <Badge tone="amber" mono>
-                  ↓ quota {topic.quotaFallbackCount}
-                </Badge>
-              )}
-              {topic.peerState && (
-                <Badge
-                  tone={PEER_STATE_META[topic.peerState]?.tone ?? "neutral"}
-                  mono
-                  title={`peerState: ${topic.peerState}`}
-                >
-                  {topic.peerState}
-                  {PEER_STATE_META[topic.peerState]
-                    ? ` · ${PEER_STATE_META[topic.peerState].label}`
-                    : ""}
-                </Badge>
-              )}
-              {topic.worktreeBranch && (
-                <Badge
-                  tone="blue"
-                  mono
-                  title={topic.worktreePath || topic.worktreeBranch}
-                >
-                  <GitBranch className="h-3 w-3" />
-                  worktree {topic.worktreeBranch}
-                </Badge>
-              )}
-              </div>
-            </div>
-          </div>
-          <div className="inspector-actions">
-            {onToggleWide ? (
-              <IconButton
-                label={wide ? "还原检视器宽度" : "加宽检视器看编排"}
-                active={wide}
-                data-inspector-action="toggle-wide"
-                onClick={onToggleWide}
-              >
-                {wide ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                )}
-              </IconButton>
-            ) : null}
-            <IconButton
-              label={summarizing ? "正在触发 AI 总结" : "AI 重新总结"}
-              disabled={summarizing}
-              onClick={() => void triggerAiResummary()}
-            >
-              <Sparkles className={cn("h-3.5 w-3.5", summarizing && "animate-pulse")} />
-            </IconButton>
-            <IconButton
-              label={isPinned ? "取消置顶" : "置顶关注"}
-              active={isPinned}
-              onClick={() => togglePinnedTopic(topic.name)}
-            >
-              {isPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-            </IconButton>
-            {deadlocked && (
-              <Button
-                variant="danger"
-                size="xs"
-                onClick={() => closeActions.requestTopicClose(topic)}
-                data-inspector-action="clear-deadlock"
-              >
-                <LockKeyholeOpen className="h-3 w-3" />
-                清理残留锁
-              </Button>
-            )}
-            {active && (
-              <Button
-                variant="danger"
-                size="xs"
-                onClick={() => closeActions.requestTopicClose(topic)}
-                data-inspector-action="stop-round"
-              >
-                <Square className="h-3 w-3" />
-                停轮
-              </Button>
-            )}
-            <IconButton label={closeLabel} onClick={onCollapse}>
-              <X className="h-3.5 w-3.5" />
-            </IconButton>
-          </div>
-        </div>
-
-        <div className="inspector-meta-grid">
-          <span><MicroLabel>agent</MicroLabel>{displayValue(topic.agent, "—")}</span>
-          <span><MicroLabel>repo</MicroLabel>{displayValue(topic.repoName, "—")}</span>
-          <span><MicroLabel>session</MicroLabel>{displayValue(topic.session, "—")}</span>
-          <span><MicroLabel>updated</MicroLabel>{formatRelativeTime(topic.updatedAt)}</span>
-          {hostInfo ? (
-            <span className="inspector-meta-wide" data-inspector-host={hostInfo.shortLabel}>
-              <MicroLabel>host</MicroLabel>
-              {hostInfo.label}
-            </span>
-          ) : null}
-          <span className="inspector-meta-wide"><MicroLabel>cwd</MicroLabel>{displayValue(topic.cwd, "—")}</span>
-        </div>
-
-        {topic.usage &&
-        (topic.usage.totalTokens > 0 ||
-          topic.usage.costUsd > 0 ||
-          topic.usage.turns > 0) ? (
-          <div
-            className="inspector-usage"
-            data-inspector-usage
-            title={`turns ${topic.usage.turns} · input ${topic.usage.inputTokens} · output ${topic.usage.outputTokens} · cache read ${topic.usage.cacheReadTokens} · cache write ${topic.usage.cacheWriteTokens} · cost $${topic.usage.costUsd.toFixed(4)}`}
-          >
-            <span className="inspector-usage-label">
-              <MicroLabel>
-                <Coins className="mr-1 inline h-2.5 w-2.5" />
-                usage
-              </MicroLabel>
-            </span>
-            <span className="inspector-usage-item">
-              <strong className="font-mono tabular">
-                {formatTokens(topic.usage.totalTokens)}
-              </strong>{" "}
-              tok
-            </span>
-            <span className="inspector-usage-item">
-              <strong className="font-mono tabular">
-                {formatCostUsd(topic.usage.costUsd)}
-              </strong>{" "}
-              cost
-            </span>
-            <span className="inspector-usage-item">
-              cache{" "}
-              <strong className="font-mono tabular">
-                {formatTokens(topic.usage.cacheReadTokens)}↓ /{" "}
-                {formatTokens(topic.usage.cacheWriteTokens)}↑
-              </strong>
-            </span>
-          </div>
-        ) : null}
-      </header>
+      <InspectorHeader
+        topic={topic}
+        routeNav={routeNav}
+        hostInfo={hostInfo}
+        familyProgress={familyProgress}
+        wide={wide}
+        onToggleWide={onToggleWide}
+        closeLabel={closeLabel}
+        onRequestClose={closeActions.requestTopicClose}
+        onCollapse={onCollapse}
+      />
 
       <DndContext
         sensors={tabSensors}

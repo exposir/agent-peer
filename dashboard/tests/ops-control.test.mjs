@@ -17,8 +17,10 @@ async function createControlFixture(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "peer-ops-ctrl-"));
   const peerHome = path.join(dir, "peer-home");
   const pubDir = path.join(dir, "public");
-  const callsFile = path.join(dir, "calls.jsonl");
-  const fakePeerSh = path.join(dir, "fake-peer.mjs");
+  const callsDir = path.join(dir, "calls");
+  const fakePeerSh = path.join(dir, "fake-peer.sh");
+
+  await fs.mkdir(callsDir, { recursive: true });
 
   await fs.mkdir(path.join(peerHome, "topics", "root-chat"), { recursive: true });
   await fs.mkdir(path.join(peerHome, "topics", "root-anchor"), { recursive: true });
@@ -56,32 +58,50 @@ async function createControlFixture(t) {
 
   await fs.writeFile(
     fakePeerSh,
-    `#!/usr/bin/env node
-import fs from "node:fs";
-const args = process.argv.slice(2);
-let stdin = "";
-if (args[0] === "ask") {
-  stdin = fs.readFileSync(0, "utf8");
-}
-fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ args, stdin }) + "\\n");
-if (args.includes("fail-branch")) {
-  process.stderr.write("peer: 分支还有未提交冲突\\n");
-  process.exit(1);
-}
-if (args[0] === "ask" && stdin.includes("BACKGROUND_FAIL")) {
-  setTimeout(() => {
-    process.stderr.write("peer: 异步轮次失败\\n");
-    process.exit(2);
-  }, 350);
-} else if (args[0] === "ask" && stdin.includes("BACKGROUND_TURN")) {
-  setTimeout(() => process.exit(0), 350);
-} else if (args[0] === "ask" && stdin.includes("SCOPE_FULL")) {
-  process.stderr.write("peer: 作用域并发已满\\n");
-  process.exit(3);
-} else {
-  process.stdout.write("ok: " + args.join(" ") + "\\n");
-  process.exit(0);
-}
+    `#!/bin/sh
+set -eu
+CALLS_DIR=${JSON.stringify(callsDir)}
+SEQ=1
+while ! mkdir "$CALLS_DIR/call.$SEQ" 2>/dev/null; do
+  SEQ=$((SEQ + 1))
+done
+REC="$CALLS_DIR/call.$SEQ"
+: > "$REC/args"
+for a in "$@"; do
+  printf '%s\\n' "$a" >> "$REC/args"
+done
+STDIN_DATA=""
+if [ "\${1:-}" = "ask" ]; then
+  STDIN_DATA="$(cat)"
+  printf '%s\\n' "$STDIN_DATA" > "$REC/stdin"
+else
+  : > "$REC/stdin"
+fi
+for a in "$@"; do
+  if [ "$a" = "fail-branch" ]; then
+    printf 'peer: 分支还有未提交冲突\\n' >&2
+    exit 1
+  fi
+done
+if [ "\${1:-}" = "ask" ]; then
+  case "$STDIN_DATA" in
+    *BACKGROUND_FAIL*)
+      sleep 0.35
+      printf 'peer: 异步轮次失败\\n' >&2
+      exit 2
+      ;;
+    *BACKGROUND_TURN*)
+      sleep 0.35
+      exit 0
+      ;;
+    *SCOPE_FULL*)
+      printf 'peer: 作用域并发已满\\n' >&2
+      exit 3
+      ;;
+  esac
+fi
+printf 'ok: %s\\n' "$*"
+exit 0
 `,
     { mode: 0o755 },
   );
@@ -113,12 +133,18 @@ if (args[0] === "ask" && stdin.includes("BACKGROUND_FAIL")) {
 
   async function readCalls() {
     try {
-      const raw = await fs.readFile(callsFile, "utf8");
-      return raw
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
+      const entries = (await fs.readdir(callsDir))
+        .filter((name) => name.startsWith("call."))
+        .sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)));
+      const out = [];
+      for (const name of entries) {
+        const recDir = path.join(callsDir, name);
+        const argsRaw = await fs.readFile(path.join(recDir, "args"), "utf8");
+        const stdin = await fs.readFile(path.join(recDir, "stdin"), "utf8");
+        const args = argsRaw === "" ? [] : argsRaw.replace(/\n$/, "").split("\n");
+        out.push({ args, stdin });
+      }
+      return out;
     } catch {
       return [];
     }

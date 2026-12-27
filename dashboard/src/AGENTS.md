@@ -18,5 +18,5 @@ members:
   store-parsers.mjs: 话题/日志命名校验（含 .log.gz）、PeerStoreError、gzip 后缀剥离助手及 KV/State/Usage/Transcript/Plan/Timestamp 纯函数解析器
   topic-collector.mjs: 作用域与资源锁扫描器及单话题状态分类器（精确区分死锁、卡住、超时、限流、中断、失败与 worktree 物理探针状态，按 state.updated_at 等语义源计算 updatedAt，解析 fork_meta 输出 inheritFrom/readonly/sandboxMode 并在 meta.created 缺失时回落 fork_meta.created，兼容 .log.gz 压缩轮次并导出每轮 mtimeMs 精简数组 roundTimes）
   topic-summarizer.mjs: 本地规则零延迟兜底摘要提取器与后台指纹缓存驱动的 Magpie AI 标题摘要生成器
-  worktree-prober.mjs: worktree 物理状态 TTL 探针，按 repo 批量读取 Git heads 并区分 pending/branch-only/orphaned/unknown
+  worktree-prober.mjs: worktree 物理状态 TTL 探针，零子进程纯文件读取 .git 目录/文件、commondir、松散 refs/heads 与 packed-refs 并区分 pending/branch-only/orphaned/unknown
 [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md

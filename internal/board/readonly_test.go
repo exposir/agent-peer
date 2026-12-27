@@ -1,6 +1,8 @@
 package board
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,5 +113,36 @@ func TestBoardReadOnlyCommandsZeroWriteSideEffects(t *testing.T) {
 	after, err := os.ReadDir(live)
 	if err != nil || len(after) != len(before) {
 		t.Fatalf("readonly commands changed topic dir entries: before=%v after=%v err=%v", boardDirNames(before), boardDirNames(after), err)
+	}
+}
+
+func TestFailUnsatisfiableTasksDoesNotBlockOnConcurrentWriteLock(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := TaskAdd(dir, "Independent open task", "", nil, "", "", "coord", "root", true); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := sql.Open("sqlite", filepath.Join(dir, "board.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+	conn, err := blocker.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+
+	t0 := time.Now()
+	n, err := FailUnsatisfiableTasks(dir, "root")
+	elapsed := time.Since(t0)
+	if err != nil || n != 0 {
+		t.Fatalf("FailUnsatisfiableTasks = (%d,%v), want (0,nil)", n, err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("FailUnsatisfiableTasks blocked under foreign write lock for %v", elapsed)
 	}
 }
