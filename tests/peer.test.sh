@@ -877,12 +877,12 @@ printf 'agent=qoder\nsession=s2\n' > "$G/topics/real.b1/meta"; echo real > "$G/t
 printf 'agent=qoder\nsession=s3\n' > "$G/topics/dead/meta"; echo 999999 > "$G/topics/dead/lock/pid"
 printf 'agent=qoder\nsession=s4\n' > "$G/topics/busy/meta"; sleep 30 & gcp=$!; echo $gcp > "$G/topics/busy/lock/pid"
 echo 999998 > "$G/res/phone/pid"; echo x > "$G/topics/shell/transcript.md"; echo y > "$G/topics/young/transcript.md"
-echo real > "$G/current/S/qoder"; echo shell > "$G/current/S/codex"; echo agyt > "$G/current/S/agy"; echo qoder > "$G/current/S/.last"
-printf 'real\nshell\nnope\nreal.b1\n' > "$G/current/S/.topics"; echo nope > "$G/current/E/pi"; echo agy > "$G/current/E/.last"
+echo real > "$G/current/S/qoder"; echo shell > "$G/current/S/codex"; echo legacyt > "$G/current/S/legacyagent"; echo qoder > "$G/current/S/.last"
+printf 'real\nshell\nnope\nreal.b1\n' > "$G/current/S/.topics"; echo nope > "$G/current/E/pi"; echo legacyagent > "$G/current/E/.last"
 old "$G/topics/shell" "$G/current" "$G/topics/dead/lock" "$G/res/phone"
 PEER_HOME="$G" "$PEER" gc > "$T/gc1"; rc=$?
 expect '[[ $rc -eq 0 ]] && grep -q "汇总：死锁 2、空壳话题 1、悬空指针 4、作用域登记 2 条（可删）" "$T/gc1"' "gc 默认列出各类残留（$(grep 汇总 "$T/gc1")）"
-expect '[[ -d "$G/topics/shell" && -d "$G/topics/dead/lock" && -f "$G/current/S/agy" ]] && grep -q "加 --yes" "$T/gc1"' "gc 不带 --yes 什么都不删"
+expect '[[ -d "$G/topics/shell" && -d "$G/topics/dead/lock" && -f "$G/current/S/legacyagent" ]] && grep -q "加 --yes" "$T/gc1"' "gc 不带 --yes 什么都不删"
 expect 'grep -q "未合并的分支共 1 个" "$T/gc1" && ! grep -q "有未提交改动" "$T/gc1"' "gc 报告未合并分支个数，目录不是 worktree 时不点名"
 git init -q "$T/gcrepo" && git -C "$T/gcrepo" commit -q --allow-empty -m init && git -C "$T/gcrepo" worktree add -q "$T/gcwt" 2>/dev/null
 echo dirty > "$T/gcwt/f"; printf 'agent=qoder\nsession=s2\ncwd=%s\n' "$T/gcwt" > "$G/topics/real.b1/meta"
@@ -890,7 +890,7 @@ expect 'PEER_HOME="$G" "$PEER" gc | grep -q "未合并分支的 worktree 有未�
 PEER_HOME="$G" "$PEER" gc --yes > "$T/gc2"; rc=$?
 expect '[[ $rc -eq 0 && ! -e "$G/topics/shell" && ! -e "$G/topics/dead/lock" && ! -e "$G/res/phone" ]]' "gc --yes 删掉死锁和空壳话题（实际 $rc）"
 expect '[[ -d "$G/topics/young" && -f "$G/topics/dead/meta" && -d "$G/topics/busy/lock" && -f "$G/topics/real.b1/meta" ]]' "新空壳、有会话的话题、活锁、未合并分支保留"
-expect '[[ ! -e "$G/current/S/codex" && ! -e "$G/current/S/agy" && -f "$G/current/S/qoder" && -f "$G/current/S/.last" ]]' "删悬空和已移除 agent 的指针，留有效指针"
+expect '[[ ! -e "$G/current/S/codex" && ! -e "$G/current/S/legacyagent" && -f "$G/current/S/qoder" && -f "$G/current/S/.last" ]]' "删悬空和已移除 agent 的指针，留有效指针"
 expect '[[ "$(cat "$G/current/S/.topics")" == $'"'"'real\nreal.b1'"'"' && ! -e "$G/current/E" ]]' "作用域登记去掉悬空条目，清空的作用域目录删除"
 expect '[[ "$(cat "$G/topics/real/branches")" == real.b1 ]]' "分支清单去掉不存在的条目"
 PEER_HOME="$G" "$PEER" gc > "$T/gc3"

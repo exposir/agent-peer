@@ -308,7 +308,8 @@ func opsKnownAgent(s string) bool {
 		"pi",
 		"opencode", "oc",
 		"qoder", "qodercli",
-		"dst", "dsh", "dsh-tui":
+		"dst", "dsh", "dsh-tui",
+		"agy", "antigravity", "agy-cli":
 		return true
 	}
 	return false

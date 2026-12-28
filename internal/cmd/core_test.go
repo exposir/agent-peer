@@ -854,3 +854,32 @@ func TestLockOwnerReuseAndNarrowGCTopic(t *testing.T) {
 		t.Fatal("guard file must not pollute topicDir")
 	}
 }
+
+func TestAgyAliasesRegisteredInCmd(t *testing.T) {
+	for _, raw := range []string{"agy", "antigravity", "agy-cli"} {
+		ag, err := coreNormalizeAgent(raw)
+		if err != nil || ag != "agy" {
+			t.Fatalf("coreNormalizeAgent(%q) = (%q, %v), want agy", raw, ag, err)
+		}
+		if !opsKnownAgent(raw) {
+			t.Fatalf("opsKnownAgent(%q) = false, want true", raw)
+		}
+	}
+
+	e := newCoreTestEnv(t)
+	fakeAgy := `#!/bin/sh
+echo "agy $*" >> "$CALLS"
+printf '%s\n' '{"event":"init","conversation_id":"agy-cli-sess","init":{"model":"gemini-4-neon-high"}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-cli-sess","status":"SUCCESS","response":"agy 回答"}}'
+`
+	if err := os.WriteFile(filepath.Join(e.bin, "agy"), []byte(fakeAgy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc, out, errS := e.run([]string{"ask", "tagy", "--agent", "antigravity"}, "hi")
+	if rc != 0 || strings.TrimSpace(out) != "agy 回答" {
+		t.Fatalf("ask --agent antigravity failed: rc=%d out=%q err=%q", rc, out, errS)
+	}
+	if got := store.MetaGet(e.topicDir("tagy"), "agent"); got != "agy" {
+		t.Fatalf("topic agent = %q, want agy", got)
+	}
+}

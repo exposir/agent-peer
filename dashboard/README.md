@@ -1,6 +1,6 @@
 # peer-dashboard
 
-Local realtime monitoring dashboard for `~/.peer` multi-agent sessions (`codex`, `qoder`, `dst`, `opencode`, `pi`).
+Local realtime monitoring dashboard for `~/.peer` multi-agent sessions (`claude`, `codex`, `qoder`, `dst`, `opencode`, `pi`, `agy`).
 
 Zero external runtime dependencies (Node.js >= 20 built-in `http`, `fs`, `child_process`, `node:test`). Reads `~/.peer` directly as the single source of truth.
 

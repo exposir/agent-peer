@@ -50,8 +50,10 @@ func coreNormalizeAgent(raw string) (string, error) {
 		return "qoder", nil
 	case "dst", "dsh", "dsh-tui":
 		return "dst", nil
+	case "agy", "antigravity", "agy-cli":
+		return "agy", nil
 	default:
-		return "", fmt.Errorf("不支持的 agent：%s（可选 claude / codex / qoder / opencode / pi / dst）", raw)
+		return "", fmt.Errorf("不支持的 agent：%s（可选 claude / codex / qoder / opencode / pi / dst / agy）", raw)
 	}
 }
 

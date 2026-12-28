@@ -56,6 +56,9 @@ func TestConfigNormalizeAndModelPrecedence(t *testing.T) {
 		"dsh-tui":     "dst",
 		"oc":          "opencode",
 		"pi":          "pi",
+		"agy":         "agy",
+		"antigravity": "agy",
+		"agy-cli":     "agy",
 	}
 	for raw, want := range aliases {
 		got, err := NormalizeAgent(raw)

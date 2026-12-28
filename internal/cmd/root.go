@@ -20,7 +20,7 @@ import (
 	"github.com/exposir/agent-peer/internal/store"
 )
 
-const usageBanner = `peer：和其他 AI agent（claude / codex / qoder / dst / opencode / pi）在持久会话里讨论。
+const usageBanner = `peer：和其他 AI agent（claude / codex / qoder / dst / opencode / pi / agy）在持久会话里讨论。
 一个话题绑定一个 agent 的一个会话；同一话题的后续消息一律接着这个会话发，上下文不丢。
 
 用法（消息一律从 stdin 读）：
@@ -40,11 +40,11 @@ const usageBanner = `peer：和其他 AI agent（claude / codex / qoder / dst / 
   peer.sh merge [<分支...>|--unmerged] [--from 话题] [--scope S] [--model 模型] [--check|--land|--cleanup] [--digest] [--no-ask] [<<'MSG' 核对意见或汇总]  # 自底向上多级分支合并、worktree 冲突预检/合入清理或摘要归档
   peer.sh drop  <分支...> [--force]                         # 关闭废弃分支并安全清理托管 worktree（保留 transcript 与 state.json）
   peer.sh wait  [话题...] [--scope S|--project [目录]] [--any|--all] [--timeout 秒]  # 等待并行轮次完成并输出状态摘要与回告
-                                                           # 省略 agent：按 claude → codex → qoder → dst → opencode → pi 取第一个装了的
+                                                           # 省略 agent：按 claude → codex → qoder → dst → opencode → pi → agy 取第一个装了的
   peer.sh current [--scope S]                             # 该作用域下各 agent 的当前话题
   peer.sh status  [--scope S | --project [目录] [--json] [--verbose]]  # 查看作用域话题，或按 git 项目跨宿主聚合全部持久化话题
   peer.sh attach <话题> [--scope S]                        # 把已有话题设为该作用域下其 agent 的当前话题（会话号变了时接回原话题）
-  peer.sh ask   <话题> [--agent claude|codex|qoder|opencode|pi|dst] [--scope S] [--cwd 目录] [--wait] [--model 模型] <<'MSG'   # 指定话题名；给 --scope 才受并发上限约束并登记进该作用域
+  peer.sh ask   <话题> [--agent claude|codex|qoder|opencode|pi|dst|agy] [--scope S] [--cwd 目录] [--wait] [--model 模型] <<'MSG'   # 指定话题名；给 --scope 才受并发上限约束并登记进该作用域
   peer.sh adopt <话题> --agent <agent> --session <会话号> [--cwd 目录]       # 登记已有会话
   peer.sh list
   peer.sh show  [话题|agent] [--scope S] [--tail N]                         # 给 agent 或不给：取该作用域里它/最近 agent 的当前话题

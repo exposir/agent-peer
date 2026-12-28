@@ -12,7 +12,7 @@ Skill contract & thin Bash shim live in `repos/harness/skills/peer`.
   - Pure-Go SQLite WAL shared blackboard (`modernc.org/sqlite`) with atomic task pool, `--after` DAG task dependencies, and JSONL/JSON mirror projection.
   - Bounded 3-tier nested branching (`PEER_MAX_DEPTH=3`), bottom-up multi-level `merge`, and isolated Git worktree lifecycle (`internal/gitwt`).
   - `setsid` + FD-marker orphan-free process reaper (`internal/proc`) with active soft-timeout log-activity re-check and shorter tracking timers.
-  - 6 persistent CLI adapters (`claude`, `codex`, `qoder`, `dst`, `opencode`, `pi`) with quota fallback & pure-Go 16-worker parallel repository scanning.
+  - 7 persistent CLI adapters (`claude`, `codex`, `qoder`, `dst`, `opencode`, `pi`, `agy`) with quota fallback & pure-Go 16-worker parallel repository scanning.
 - **Realtime Dashboard & Interactive Control Plane (`dashboard/`)**
   - Electron macOS ASAR-packaged & signed desktop app + embedded local-only Node.js HTTP/SSE server (`127.0.0.1:8788`).
   - Incremental delta SSE (`/api/events?mode=patch`), cold-start disk index (`overview-index-v2.json`), zero-fork `kill(pid,0)+lstart` process probe, and background Magpie AI topic summarizer.

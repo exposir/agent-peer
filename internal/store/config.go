@@ -17,7 +17,7 @@ import (
 )
 
 // AgentOrder is the single source of truth for agent fallback priority.
-var AgentOrder = []string{"claude", "codex", "qoder", "dst", "opencode", "pi"}
+var AgentOrder = []string{"claude", "codex", "qoder", "dst", "opencode", "pi", "agy"}
 
 var (
 	topicRe    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -156,8 +156,10 @@ func NormalizeAgent(raw string) (string, error) {
 		return "opencode", nil
 	case "pi":
 		return "pi", nil
+	case "agy", "antigravity", "agy-cli":
+		return "agy", nil
 	default:
-		return "", fmt.Errorf("不支持的 agent：%s（支持 claude / codex / qoder / dst / opencode / pi）", raw)
+		return "", fmt.Errorf("不支持的 agent：%s（支持 claude / codex / qoder / dst / opencode / pi / agy）", raw)
 	}
 }
 

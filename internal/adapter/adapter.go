@@ -75,6 +75,8 @@ func Run(opts RunOpts) (RunResult, error) {
 		return runOpencode(opts, env, model)
 	case "dst":
 		return runDst(opts, env, model)
+	case "agy":
+		return runAgy(opts, env, model)
 	default:
 		return RunResult{}, fmt.Errorf("不支持的 agent：%s", agent)
 	}
@@ -124,7 +126,7 @@ func buildEnv(opts RunOpts) ([]string, error) {
 // RawLog ("stream") or buffers output until process exit ("buffered").
 func OutputMode(agent string) string {
 	switch agent {
-	case "claude", "codex", "dst", "opencode", "pi":
+	case "claude", "codex", "dst", "opencode", "pi", "agy":
 		return "stream"
 	case "qoder":
 		return "buffered"
