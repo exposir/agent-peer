@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 的图元与泳道类型、../lib/format 的状态标签与时间格式化、../lib/hierarchy 的短分支名、./CanvasDagOverlays 的边层/芯片与 ./ui/primitives 的 Badge
-// [OUTPUT]: 导出 CanvasSwimlaneLayer 多轮生命线时序泳道世界层渲染器（按 Root/分支角色分行、可见泳道与已藏分支标题栏、真实时间列轮次块 R1/R2、角色与状态芯片及生命线/因果连线）
+// [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 的图元与泳道类型、../lib/format 的状态标签/时间/模型名格式化、../lib/hierarchy 的短分支名、./CanvasDagOverlays 的边层/芯片与 ./ui/primitives 的 Badge
+// [OUTPUT]: 导出 CanvasSwimlaneLayer 多轮生命线时序泳道世界层渲染器（按 Root/分支角色分行、可见泳道与已藏分支标题栏、带 model tooltip 与 agent · model 副标签的泳道头、含 agent · model 的节点标签、真实时间列轮次块 R1/R2、角色与状态芯片及生命线/因果连线）
 // [POS]: dashboard/web/src/components 的无限画布泳道视图层，由 CanvasView 在 canvasVisualMode 为 swimlane 时替代 CanvasWorld 挂载
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -17,6 +17,7 @@ import {
 import {
   formatDuration,
   formatRelativeTime,
+  shortModelName,
   statusLabel,
   statusTone,
   topicStatusLabel,
@@ -176,11 +177,27 @@ export function CanvasSwimlaneLayer({
             >
               {lane.roleLabel}
             </span>
-            <span className="canvas-swimlane-title" title={lane.label}>
+            <span
+              className="canvas-swimlane-title"
+              title={
+                lane.topic.model
+                  ? `${lane.label}\n${lane.topic.agent || "?"} · ${lane.topic.model}`
+                  : lane.label
+              }
+            >
               {lane.label}
             </span>
-            <span className="canvas-swimlane-meta font-mono">
-              {lane.topic.agent || "?"}
+            <span
+              className="canvas-swimlane-meta truncate font-mono"
+              title={
+                lane.topic.model
+                  ? `${lane.topic.agent || "?"} · ${lane.topic.model}`
+                  : undefined
+              }
+            >
+              {lane.topic.model
+                ? `${lane.topic.agent || "?"} · ${shortModelName(lane.topic.model)}`
+                : lane.topic.agent || "?"}
             </span>
           </header>
         </div>
@@ -262,9 +279,20 @@ export function CanvasSwimlaneLayer({
                 </Badge>
                 {chips}
               </div>
-              <span className="canvas-node-agent font-mono">
-                <Bot className="h-3 w-3" />
-                {topic.agent || "?"}
+              <span
+                className="canvas-node-agent min-w-0 max-w-[58%] truncate font-mono"
+                title={
+                  topic.model
+                    ? `${topic.agent || "?"} · ${topic.model}`
+                    : topic.agent || undefined
+                }
+              >
+                <Bot className="h-3 w-3 shrink-0" />
+                <span className="min-w-0 truncate">
+                  {topic.model
+                    ? `${topic.agent || "?"} · ${shortModelName(topic.model)}`
+                    : topic.agent || "?"}
+                </span>
               </span>
             </div>
 

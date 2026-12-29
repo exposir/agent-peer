@@ -1139,6 +1139,50 @@ describe("@partition inspector interactions", () => {
     ).not.toHaveTextContent("失败");
   });
 
+  it("renders topic.model in header metadata with raw title and — when absent", () => {
+    const modelTopic = makeTopic("model-topic", "running", {
+      agent: "agy",
+      model: "gemini-4-neon-high",
+    });
+    mocks.detail = makeDetail(modelTopic);
+    const { container, rerender } = render(
+      <Inspector
+        topics={[modelTopic]}
+        selectedTopic="model-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const modelMeta = container.querySelector(
+      "[data-inspector-model]",
+    ) as HTMLElement;
+    expect(modelMeta).not.toBeNull();
+    expect(modelMeta).toHaveTextContent("gemini-4-neon-high");
+    expect(modelMeta).toHaveAttribute("title", "gemini-4-neon-high");
+    expect(modelMeta).toHaveAttribute(
+      "data-inspector-model",
+      "gemini-4-neon-high",
+    );
+
+    const plainTopic = makeTopic("plain-topic", "idle");
+    mocks.detail = makeDetail(plainTopic);
+    rerender(
+      <Inspector
+        topics={[plainTopic]}
+        selectedTopic="plain-topic"
+        onSelect={vi.fn()}
+        onRefresh={vi.fn()}
+        onCollapse={vi.fn()}
+      />,
+    );
+    const blankMeta = container.querySelector(
+      "[data-inspector-model]",
+    ) as HTMLElement;
+    expect(blankMeta).toHaveTextContent("—");
+    expect(blankMeta).not.toHaveAttribute("title");
+  });
+
   it("forwards status/turns/latestLogFile as silent refresh signal and tracks new running logs immediately", async () => {
     mocks.detail = makeDetail(runningTopic, [makeRound("001-codex.log", 1)]);
     const props = {

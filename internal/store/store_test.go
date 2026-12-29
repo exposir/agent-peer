@@ -455,3 +455,28 @@ func TestAtomicWriteFileCleansTempOnFailure(t *testing.T) {
 		t.Fatalf("AtomicWriteFile content=%q err=%v", got, err)
 	}
 }
+
+func TestAgentPriorityRespectsDefaultAgentConfigAndEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PEER_HOME", home)
+	t.Setenv("PEER_DEFAULT_AGENT", "")
+	cfg := LoadConfig()
+
+	if got := cfg.AgentPriority(); len(got) != len(AgentOrder) || got[0] != "claude" {
+		t.Fatalf("default AgentPriority() = %v, want claude first", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(home, "config"), []byte("default_agent=antigravity\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotCfg := cfg.AgentPriority()
+	if gotCfg[0] != "agy" || len(gotCfg) != len(AgentOrder) {
+		t.Fatalf("config default_agent AgentPriority() = %v, want agy first without duplicates", gotCfg)
+	}
+
+	t.Setenv("PEER_DEFAULT_AGENT", "codex")
+	gotEnv := cfg.AgentPriority()
+	if gotEnv[0] != "codex" || len(gotEnv) != len(AgentOrder) {
+		t.Fatalf("env PEER_DEFAULT_AGENT AgentPriority() = %v, want codex first", gotEnv)
+	}
+}

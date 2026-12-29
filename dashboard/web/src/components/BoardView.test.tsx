@@ -400,6 +400,34 @@ describe("@partition board interactions", () => {
     ]);
   });
 
+  it("shows agent · model on cards and rerenders when a topic model arrives", () => {
+    const withoutModel = makeTopic("model-card", "idle", { agent: "agy" });
+    const { container, rerender } = render(
+      <BoardView topics={[withoutModel]} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+    let card = container.querySelector(
+      '[data-topic-card="model-card"]',
+    ) as HTMLElement;
+    expect(within(card).queryByText(/agy ·/)).toBeNull();
+
+    const withModel = makeTopic("model-card", "idle", {
+      agent: "agy",
+      model: "gemini-4-neon-high",
+    });
+    rerender(
+      <BoardView topics={[withModel]} latestEvents={{}} onSelect={vi.fn()} />,
+    );
+    card = container.querySelector(
+      '[data-topic-card="model-card"]',
+    ) as HTMLElement;
+    const modelChip = within(card).getByText("agy · gemini-4-neon-high");
+    expect(modelChip).toBeVisible();
+    expect(modelChip.closest(".meta-chip")).toHaveAttribute(
+      "title",
+      "agy · gemini-4-neon-high",
+    );
+  });
+
   it("renders needs_you topics in Attention with a 需要你 badge", () => {
     const waiting = makeTopic("waiting-on-user", "failed", {
       peerState: "needs_you",

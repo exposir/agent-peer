@@ -1636,3 +1636,57 @@ func btLinesContain(t *testing.T, path, want string) bool {
 	}
 	return false
 }
+
+func TestConcurrentNamedForksAssignDistinctIndices(t *testing.T) {
+	home := btSetupHome(t)
+	btFakeClaude(t)
+	cwd := t.TempDir()
+	btMkTopic(t, home, "rootc", "claude", "s-root", cwd)
+	btSetCurrent(t, home, "S_CONC", "claude", "rootc")
+
+	tags := []string{"alpha", "beta", "gamma"}
+	var wg sync.WaitGroup
+	errs := make([]string, len(tags))
+	rcs := make([]int, len(tags))
+	start := make(chan struct{})
+	for i, tag := range tags {
+		wg.Add(1)
+		go func(idx int, name string) {
+			defer wg.Done()
+			<-start
+			a, _, errb := btNewApp(t, "并发分支任务 "+name+"\n")
+			rcs[idx] = a.cmdFork([]string{"--from", "rootc", "--scope", "S_CONC", "--name", name, "--readonly"})
+			errs[idx] = errb.String()
+		}(i, tag)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, rc := range rcs {
+		if rc != 0 && !strings.Contains(errs[i], "stub") {
+			t.Fatalf("fork %s rc=%d err=%s", tags[i], rc, errs[i])
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(home, "topics"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seenIdx := map[string]bool{}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "rootc.b") {
+			continue
+		}
+		rest := strings.TrimPrefix(name, "rootc.b")
+		num, _, _ := strings.Cut(rest, "-")
+		if seenIdx[num] {
+			t.Fatalf("duplicate branch index .b%s among entries: %v", num, entries)
+		}
+		seenIdx[num] = true
+	}
+	for _, want := range []string{"1", "2", "3"} {
+		if !seenIdx[want] {
+			t.Fatalf("missing expected branch index .b%s; got indices=%v", want, seenIdx)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import { PeerStore } from "../src/peer-store.mjs";
 import {
   TopicSummarizer,
   extractFallbackSummary,
+  isDirectAntigravityModel,
   normalizeModelForMagpie,
   parseAiSummaryResponse,
   readCachedAiSummary,
@@ -61,6 +62,143 @@ test("resolveAgentModel prefers topic usage model and normalizes effort suffix",
     parseAiSummaryResponse('```json\n{"title":"飞书无极路由重构","digest":"单抽屉与悬停栈下拉已验证"}\n```'),
     { title: "飞书无极路由重构", digest: "单抽屉与悬停栈下拉已验证" },
   );
+});
+
+test("resolveAgentModel keeps agy and Antigravity direct models away from Magpie", () => {
+  assert.equal(isDirectAntigravityModel("gemini-4-neon-high"), true);
+  assert.equal(isDirectAntigravityModel("gemini-4-carbon#max"), true);
+  assert.equal(isDirectAntigravityModel("gemini-helium-preview"), true);
+  assert.equal(isDirectAntigravityModel("gemini-hydrogen-2"), true);
+  assert.equal(isDirectAntigravityModel("group/deepseek1214[1m]"), false);
+
+  // agy topics always fall back to a Magpie-routable model.
+  assert.equal(
+    resolveAgentModel({
+      agent: "agy",
+      topicModel: "gemini-4-neon-high",
+      peerConfig: { claude_model: "claude/sonnet", codex_model: "group/x#max" },
+      env: {},
+    }),
+    "claude/sonnet",
+  );
+  assert.equal(
+    resolveAgentModel({
+      agent: "agy",
+      topicModel: "group/deepseek1214",
+      peerConfig: { claude_model: "claude/sonnet", codex_model: "group/x#max" },
+      env: { CLAUDE_MAGPIE_MODEL: "env/magpie#max" },
+    }),
+    "env/magpie",
+  );
+  assert.equal(
+    resolveAgentModel({
+      agent: "agy",
+      topicModel: "gemini-4-neon-high",
+      peerConfig: { codex_model: "group/x#high" },
+      env: {},
+    }),
+    "group/x",
+  );
+  assert.equal(
+    resolveAgentModel({
+      agent: "agy",
+      topicModel: "gemini-4-neon-high",
+      peerConfig: {},
+      env: {},
+    }),
+    "group/deepseek1214[1m]",
+  );
+
+  // Direct Antigravity models detected on other agents are also swapped out.
+  for (const model of [
+    "gemini-4-neon-high",
+    "gemini-4-carbon-max",
+    "gemini-helium-2",
+    "gemini-hydrogen-preview",
+  ]) {
+    assert.equal(
+      resolveAgentModel({
+        agent: "claude",
+        topicModel: model,
+        peerConfig: { codex_model: "group/y#max" },
+        env: {},
+      }),
+      "group/y",
+    );
+  }
+
+  // claude prefers peerConfig.claude_model / PEER_CLAUDE_MODEL.
+  assert.equal(
+    resolveAgentModel({
+      agent: "claude",
+      topicModel: null,
+      peerConfig: { claude_model: "claude/sonnet#high", codex_model: "group/y" },
+      env: { PEER_CLAUDE_MODEL: "claude/env", CLAUDE_MAGPIE_MODEL: "env/m" },
+    }),
+    "claude/sonnet",
+  );
+  assert.equal(
+    resolveAgentModel({
+      agent: "claude",
+      topicModel: null,
+      peerConfig: {},
+      env: { PEER_CLAUDE_MODEL: "claude/env" },
+    }),
+    "claude/env",
+  );
+});
+
+test("TopicSummarizer sends Magpie-safe fallback model for agy topics", async () => {
+  const peerHome = await fs.mkdtemp(path.join(os.tmpdir(), "peer-agy-sum-"));
+  const topicDir = path.join(peerHome, "topics", "agy-demo");
+  await fs.mkdir(path.join(topicDir, "raw"), { recursive: true });
+  await fs.writeFile(path.join(topicDir, "meta"), "agent=agy\ncwd=/tmp/agent-peer\n");
+  await fs.writeFile(
+    path.join(topicDir, "raw", "001-agy.log"),
+    `${JSON.stringify({ event: "init", init: { model: "gemini-4-neon-high" } })}\n`,
+  );
+  await fs.writeFile(
+    path.join(topicDir, "state.json"),
+    JSON.stringify({ goal: "任务：排查 agy 日志解析", usage: { turns: 1, model: "gemini-4-neon-high" } }),
+  );
+  await fs.writeFile(
+    path.join(peerHome, "config"),
+    "agy_model=gemini-4-neon-high\nclaude_model=claude/sonnet\n",
+  );
+
+  const store = new PeerStore({ peerHome, watch: false });
+  const calls = [];
+  const summarizer = new TopicSummarizer({
+    peerHome,
+    store,
+    env: { MAGPIE_API_KEY: "test-key" },
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push(body.model);
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  title: "排查 agy 日志解析",
+                  digest: "已补齐 agy stream-json 解析。",
+                }),
+              },
+            },
+          ],
+        }),
+      };
+    },
+  });
+
+  summarizer.enqueue(["agy-demo"]);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(calls, ["claude/sonnet"]);
+
+  summarizer.close();
+  await fs.rm(peerHome, { recursive: true, force: true });
 });
 
 test("TopicSummarizer caches AI summary outside topic dir and skips repeat calls when fingerprint unchanged", async () => {

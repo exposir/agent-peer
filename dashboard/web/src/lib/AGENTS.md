@@ -16,7 +16,7 @@ members:
   dnd-collision.ts: 隔离列容器与卡片容器的 dnd-kit 复合碰撞检测策略
   filters.ts: 搜索词、Agent、仓库、needs_you/异常态多维过滤匹配器及下拉选项提取函数
   flow-topology.ts: 编排流有向拓扑图节点/连线坐标计算器、时间轴窗口推导与帖子作者归属解析器
-  format.ts: 前端状态文案、语义色调（区分超时/限流/中断/错误）、CST +08:00 感知时间解析/格式化、日志事件分类与文本中间截断工具
+  format.ts: 前端状态文案、语义色调（区分超时/限流/中断/错误）、CST +08:00 感知时间解析/格式化、日志事件分类、文本中间截断、模型名前缀精简与 formatModelRoute/resolveDefaultModelRoute 默认模型路由解析工具
   hierarchy.ts: 多级主从家族树构建器，计算全祖先路径、有效状态上浮、CST 感知时间排序、累计 Token 成本与并发子进程数
   host-scope.ts: 从作用域映射识别宿主主会话（Claude/Codex/AGY/Qoder/DST/Pi/OpenCode）归属
   inspector-fold.ts: Transcript 轮次默认折叠窗口与长工具日志折叠阈值度量纯函数

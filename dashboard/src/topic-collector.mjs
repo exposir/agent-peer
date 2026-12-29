@@ -1,9 +1,11 @@
-// [INPUT]: 依赖 ./store-parsers.mjs、./proc-inspector.mjs、./board-reader.mjs、./log-parser.mjs、./topic-summarizer.mjs 与 PeerStore 注入的 worktree 物理探针
-// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，排除 Ensemble 托管话题与作用域，结合物理探针区分 pending/branch-only/orphaned/unknown，按语义时间源计算 updatedAt，解析 fork_meta 输出 inheritFrom/readonly/sandboxMode 并在 meta.created 缺失时回落 fork_meta.created，兼容 .log.gz 压缩轮次并导出每轮 mtimeMs 精简数组 roundTimes）
+// [INPUT]: 依赖 node:fs/promises、node:zlib、./store-parsers.mjs、./proc-inspector.mjs、./board-reader.mjs、./log-parser.mjs、./topic-summarizer.mjs 与 PeerStore 注入的 worktree 物理探针
+// [OUTPUT]: 导出 readLogInitModel 与 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，排除 Ensemble 托管话题与作用域，结合物理探针区分 pending/branch-only/orphaned/unknown，按语义时间源计算 updatedAt，解析 fork_meta 输出 inheritFrom/readonly/sandboxMode 并在 meta.created 缺失时回落 fork_meta.created，兼容 .log.gz 压缩轮次并导出每轮 mtimeMs 精简数组 roundTimes，按 usage.jsonl > state.usage.model > 日志 init.model > 活跃态 config 回退解析 topic.model）
 // [POS]: dashboard/src 的单话题元数据、死锁/超时/失败分类、AI 摘要指纹与轮次归档采集层
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
+import fs from "node:fs/promises";
 import path from "node:path";
+import zlib from "node:zlib";
 
 import { readBoardSummaryFast } from "./board-reader.mjs";
 import { detectAgent } from "./log-parser.mjs";
@@ -53,6 +55,56 @@ import {
 function roundNumberOfLog(name, fallbackIndex) {
   const parsed = Number.parseInt(name, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackIndex + 1;
+}
+
+const INIT_LOG_BYTES = 4096;
+
+export async function readLogInitModel(filePath, agent) {
+  if (!filePath) return null;
+  let handle = null;
+  try {
+    handle = await fs.open(filePath, "r");
+    const buffer = Buffer.alloc(INIT_LOG_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, INIT_LOG_BYTES, 0);
+    if (bytesRead <= 0) return null;
+    let bytes = buffer.subarray(0, bytesRead);
+    if (filePath.endsWith(".gz")) {
+      bytes = zlib.gunzipSync(bytes, {
+        finishFlush: zlib.constants.Z_SYNC_FLUSH,
+      });
+    }
+    for (const raw of bytes.toString("utf8").split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line) continue;
+      let payload;
+      try {
+        payload = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        continue;
+      }
+      if (payload.event === "init") {
+        const model = trimOrNull(payload.init?.model) || trimOrNull(payload.model);
+        if (model) return model;
+        continue;
+      }
+      if (payload.type === "system" && payload.subtype === "init") {
+        const model =
+          trimOrNull(payload.model) || trimOrNull(payload.message?.model);
+        if (model) return model;
+        continue;
+      }
+      const direct = trimOrNull(payload.model);
+      if (direct) return direct;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 export const topicCollectorMethods = {
@@ -193,7 +245,6 @@ export const topicCollectorMethods = {
     const stateSummary = trimOrNull(topicState?.summary);
     const usage =
       parseUsageJsonl(usageText) || parseStateUsage(topicState?.usage);
-    const topicModel = parseLatestUsageModel(usageText);
     const rawWorktreeBranch = worktreeCleaned
       ? null
       : trimOrNull(worktreeKv.branch) || trimOrNull(topicState?.branch);
@@ -506,6 +557,29 @@ export const topicCollectorMethods = {
     else if (isResolvedClosed) status = "idle";
     else if (rawFailed) status = "failed";
     else if (parent && !closedAt && hasPendingWorktree) status = "unmerged";
+
+    let topicModel =
+      parseLatestUsageModel(usageText) ||
+      trimOrNull(topicState?.usage?.model);
+    if (!topicModel) {
+      const initLogName = running?.latestLogFile || latestLogName;
+      if (initLogName) {
+        topicModel = await readLogInitModel(
+          path.join(dir, "raw", initLogName),
+          agent,
+        );
+      }
+    }
+    if (
+      !topicModel &&
+      (status === "running" || status === "stalled") &&
+      agent &&
+      typeof this.getConfig === "function"
+    ) {
+      const config = await this.getConfig();
+      const configAgent = detectAgent(`001-${agent}.log`);
+      topicModel = trimOrNull(config[`${configAgent}_model`]);
+    }
 
     const stateUpdatedMs = parseTimestampMs(topicState?.updated_at);
     const semanticFileNames = [

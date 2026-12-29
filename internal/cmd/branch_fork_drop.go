@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/gitwt 工作树生命周期接口、internal/store 与同包 branch_common.go/runAsk
-// [OUTPUT]: 提供 cmdFork（含深度上限门禁、兄弟前缀感知 .b<n> 命名、只读免同仓告警、继承/隔离 worktree 创建、含 RFC3339 created 的 fork_meta 落盘与异步分支派发）与 cmdDrop 分支清理
+// [OUTPUT]: 提供 cmdFork（含深度上限门禁、父级原子编号锁防并发撞号、只读免同仓告警、继承/隔离 worktree 创建、含 RFC3339 created 的 fork_meta 落盘与异步分支派发）与 cmdDrop 分支清理
 // [POS]: internal/cmd 的分支派生与丢弃命令层，负责创建子话题、校验层级深度并安全销毁分支
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -9,10 +9,63 @@ import (
 	"fmt"
 	"github.com/exposir/agent-peer/internal/gitwt"
 	"github.com/exposir/agent-peer/internal/store"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
+
+var forkSeqMuMap sync.Map
+
+func forkSeqSem(lockDir string) chan struct{} {
+	if existing, ok := forkSeqMuMap.Load(lockDir); ok {
+		return existing.(chan struct{})
+	}
+	sem := make(chan struct{}, 1)
+	actual, _ := forkSeqMuMap.LoadOrStore(lockDir, sem)
+	return actual.(chan struct{})
+}
+
+// acquireForkSeqLock serializes .b<n> slot allocation and directory reservation
+// under the same parent topic across goroutines and processes (~0.1ms hold time).
+func acquireForkSeqLock(pdir string, stderr io.Writer) func() {
+	lockDir := filepath.Join(pdir, ".fork-seq.lock")
+	sem := forkSeqSem(lockDir)
+	deadline := time.Now().Add(5 * time.Second)
+	inProc := false
+	for {
+		select {
+		case sem <- struct{}{}:
+			inProc = true
+		default:
+		}
+		if inProc || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	crossProc := false
+	for {
+		if store.TryMutex(lockDir, stderr) {
+			crossProc = true
+			break
+		}
+		if !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return func() {
+		if crossProc {
+			_ = os.RemoveAll(lockDir)
+		}
+		if inProc {
+			<-sem
+		}
+	}
+}
 
 // ---------- fork ----------
 
@@ -211,17 +264,29 @@ func (a *App) cmdFork(args []string) int {
 	}
 
 	topicsDir := filepath.Join(a.Cfg.PeerHome, "topics")
+	_ = os.MkdirAll(topicsDir, 0o755)
 	n := 1
 	var b, bdir string
 	for {
-		for brBranchNumUsed(topicsDir, rootFrom, n) {
+		unlockSeq := acquireForkSeqLock(pdir, a.Stderr)
+		reserved := false
+		for {
+			for brBranchNumUsed(topicsDir, rootFrom, n) {
+				n++
+			}
+			b = fmt.Sprintf("%s.b%d", rootFrom, n)
+			if name != "" {
+				b += "-" + name
+			}
+			bdir = a.topicDir(b)
+			if err := os.Mkdir(bdir, 0o755); err == nil {
+				reserved = true
+				break
+			}
 			n++
 		}
-		b = fmt.Sprintf("%s.b%d", rootFrom, n)
-		if name != "" {
-			b += "-" + name
-		}
-		bdir = a.topicDir(b)
+		unlockSeq()
+
 		arc := a.Cfg.Admit(a.LM, b, scope, false, a.Stderr)
 		if arc == 0 {
 			if brFileExists(filepath.Join(bdir, "parent")) || brFileExists(filepath.Join(bdir, "meta")) {
@@ -231,6 +296,9 @@ func (a *App) cmdFork(args []string) int {
 				continue
 			}
 			break
+		}
+		if reserved {
+			_ = os.Remove(bdir)
 		}
 		if arc == 1 {
 			n++

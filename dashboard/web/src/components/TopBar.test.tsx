@@ -69,6 +69,87 @@ describe("@partition topbar filters and telemetry", () => {
     expect(screen.queryByText(/→/)).not.toBeInTheDocument();
   });
 
+  it("shows the configured default_agent model route instead of hardcoded codex_model", () => {
+    const routedOverview = {
+      ...overview,
+      config: {
+        default_agent: "agy",
+        agy_model: "gemini-4-neon-high",
+        codex_model: "group/deepseek1214#max",
+      },
+    };
+    const { container } = render(
+      <TopBar
+        overview={routedOverview}
+        connection="live"
+        agentOptions={["agy", "codex"]}
+        repoOptions={["repo"]}
+        onGc={vi.fn()}
+        onToggleInspector={vi.fn()}
+        searchInputRef={React.createRef<HTMLInputElement>()}
+      />,
+    );
+    const modelPill = container.querySelector(
+      '[data-topbar-item="model"]',
+    ) as HTMLElement;
+    expect(modelPill).toHaveTextContent("agy · gemini-4-neon-high");
+    expect(modelPill.textContent).not.toContain("deepseek1214#max");
+    expect(modelPill).toHaveAttribute(
+      "title",
+      expect.stringContaining("agy_model: gemini-4-neon-high"),
+    );
+    expect(modelPill).toHaveAttribute(
+      "title",
+      expect.stringContaining("codex_model: group/deepseek1214#max"),
+    );
+  });
+
+  it("falls back to codex_model or the first configured *_model without default_agent", () => {
+    const codexFallbackOverview = {
+      ...overview,
+      config: {
+        codex_model: "codex/gpt-6.2-sol#high",
+        codex_fallback_model: "group/deepseek1214#max",
+      },
+    };
+    const first = render(
+      <TopBar
+        overview={codexFallbackOverview}
+        connection="live"
+        agentOptions={["codex"]}
+        repoOptions={["repo"]}
+        onGc={vi.fn()}
+        onToggleInspector={vi.fn()}
+        searchInputRef={React.createRef<HTMLInputElement>()}
+      />,
+    );
+    expect(
+      first.container.querySelector('[data-topbar-item="model"]'),
+    ).toHaveTextContent("gpt-6.2-sol#high → deepseek1214#max");
+    first.unmount();
+
+    const claudeOnlyOverview = {
+      ...overview,
+      config: {
+        claude_model: "claude-opus-5-5",
+        agy_model: "gemini-4-neon-high",
+      },
+    };
+    render(
+      <TopBar
+        overview={claudeOnlyOverview}
+        connection="live"
+        agentOptions={["claude", "agy"]}
+        repoOptions={["repo"]}
+        onGc={vi.fn()}
+        onToggleInspector={vi.fn()}
+        searchInputRef={React.createRef<HTMLInputElement>()}
+      />,
+    );
+    expect(screen.getByText("claude-opus-5-5")).toBeVisible();
+    expect(screen.queryByText(/gemini-4-neon-high/)).not.toBeInTheDocument();
+  });
+
   it("toggles between 含子Peer, 主任务, and 全部 scopes in Board view and keeps 含子Peer in Tree view", async () => {
     const user = userEvent.setup();
     const familyOverview = makeOverview([

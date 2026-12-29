@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 lucide-react、../lib/filters、../lib/hierarchy 与 ../store/use-dashboard-store
-// [OUTPUT]: 导出 TopBar 双层紧凑顶栏（品牌与实时连接态、Board/Tree/Canvas 视图切换、多维过滤条与并发/锁/模型遥测徽章）
+// [INPUT]: 依赖 lucide-react、../lib/filters、../lib/hierarchy、../lib/format 的 resolveDefaultModelRoute 与 ../store/use-dashboard-store
+// [OUTPUT]: 导出 TopBar 双层紧凑顶栏（品牌与实时连接态、Board/Tree/Canvas 视图切换、多维过滤条与并发/锁/按 default_agent 解析的模型遥测徽章）
 // [POS]: dashboard/web/src/components 的全局导航与筛选控制栏，固定挂载于 Dashboard 顶部
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -31,7 +31,7 @@ import {
   hasPeerCollaboration,
   matchRootFamily,
 } from "../lib/hierarchy";
-import { formatModelRoute } from "../lib/format";
+import { resolveDefaultModelRoute } from "../lib/format";
 import { cn } from "../lib/utils";
 import { useDashboardStore } from "../store/use-dashboard-store";
 import type { Overview } from "../types";
@@ -142,10 +142,7 @@ export function TopBar({
         : `${resource}: free`,
     )
     .join("\n");
-  const modelRoute = formatModelRoute(
-    overview?.config?.codex_model,
-    overview?.config?.codex_fallback_model,
-  );
+  const modelRoute = resolveDefaultModelRoute(overview?.config);
 
   return (
     <header className="topbar">

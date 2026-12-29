@@ -3,12 +3,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import zlib from "node:zlib";
 
 import {
   IncrementalLogParser,
   detectAgent,
   parseLogText,
 } from "../src/log-parser.mjs";
+import { readLogInitModel } from "../src/topic-collector.mjs";
 import { parseUsageEntries, readBoardSummaryFast } from "../src/board-reader.mjs";
 import {
   PeerStore,
@@ -497,7 +499,7 @@ test("overview reads config, scopes, resource locks, and quota totals", async (t
   const now = Date.now();
   await write(
     path.join(peerHome, "config"),
-    "codex_model=codex/x#high\ncodex_fallback_model=group/y#max\n",
+    "default_agent=agy\nagy_model=gemini-4-neon-high\nclaude_model=claude/sonnet\ncodex_model=codex/x#high\ncodex_fallback_model=group/y#max\n",
   );
   await write(path.join(peerHome, "current", "default", "codex"), "topic-a\n");
   await write(path.join(peerHome, "current", "default", ".last"), "codex\n");
@@ -526,6 +528,9 @@ test("overview reads config, scopes, resource locks, and quota totals", async (t
   const overview = await store.getOverview();
 
   assert.deepEqual(overview.config, {
+    default_agent: "agy",
+    agy_model: "gemini-4-neon-high",
+    claude_model: "claude/sonnet",
     codex_model: "codex/x#high",
     codex_fallback_model: "group/y#max",
   });
@@ -2764,4 +2769,272 @@ test("topic collector falls back to fork_meta.created when meta.created is absen
     new Date(Date.parse(forkCreated)).toISOString(),
   );
   assert.equal(byName["fallback-root.b2-meta"].created, "2026-12-01 10:00");
+});
+
+test("agy aliases and stream-json events map to RawEvents", () => {
+  assert.equal(detectAgent("001-agy.log"), "agy");
+  assert.equal(detectAgent("001-agy-cli.log.gz"), "agy");
+  assert.equal(detectAgent("001-antigravity.log"), "agy");
+  assert.equal(detectAgent("001-claude-code.log"), "claude");
+  assert.equal(detectAgent("001-claudecode.log"), "claude");
+
+  const sample = [
+    JSON.stringify({
+      event: "init",
+      conversation_id: "cid-1",
+      init: { model: "gemini-4-neon-high" },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: { step_type: "user_input", state: "DONE" },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_type: "thinking",
+        state: "ACTIVE",
+        thought_delta: "pondering",
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_type: "tool",
+        state: "ACTIVE",
+        tool_name: "read_file",
+        tool_info: { name: "read_file", parameters: { Path: "/tmp/a.py" } },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_type: "tool",
+        state: "DONE",
+        tool_name: "read_file",
+        duration_seconds: 1.5,
+        tool_info: { name: "read_file", output: "922 lines" },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_type: "agent_response",
+        state: "ACTIVE",
+        text_delta: "Linus",
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_type: "agent_response",
+        state: "DONE",
+        text_delta: "\n",
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          thinking_tokens: 2,
+          cache_read_tokens: 3,
+        },
+      },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: { step_type: "thinking", state: "DONE", error: "boom" },
+    }),
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_type: "tool",
+        state: "ERROR",
+        tool_name: "run_command",
+        error: "exit 1",
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: {
+        status: "SUCCESS",
+        duration_seconds: 3,
+        usage: { input_tokens: 20, output_tokens: 4 },
+      },
+    }),
+    JSON.stringify({
+      event: "result",
+      result: { status: "ERROR", error: "interrupted" },
+    }),
+  ].join("\n");
+
+  const events = parseLogText(`${sample}\n`, { agent: "agy" });
+  assert.deepEqual(
+    events.map((item) => item.kind),
+    [
+      "session",
+      "thinking",
+      "tool_use",
+      "tool_result",
+      "text",
+      "usage",
+      "error",
+      "error",
+      "status",
+      "error",
+    ],
+  );
+  assert.equal(events[0].title, "session init");
+  assert.match(events[0].detail, /gemini-4-neon-high · cid-1/);
+  assert.equal(events[2].title, "read_file");
+  assert.match(events[2].detail, /\/tmp\/a\.py/);
+  assert.match(events[3].detail, /duration=1\.50s/);
+  assert.match(events[3].detail, /922 lines/);
+  assert.equal(events[4].detail, "Linus");
+  assert.match(events[5].detail, /input=10 cached=3 output=5/);
+  assert.match(events[5].detail, /cached=3/);
+  assert.match(events[5].detail, /reasoning=2/);
+  assert.match(events[6].detail, /boom/);
+  assert.match(events[7].title, /run_command/);
+  assert.equal(events[8].title, "result");
+  assert.match(events[8].detail, /input=20 output=4/);
+  assert.match(events[9].detail, /interrupted/);
+});
+
+test("readLogInitModel extracts agy/claude init model from first 4KB including .log.gz", async (t) => {
+  const { peerHome } = await fixture(t);
+  const agyPath = path.join(peerHome, "raw", "001-agy.log");
+  await write(
+    agyPath,
+    `${JSON.stringify({ event: "init", init: { model: "gemini-4-neon-high" } })}\n${JSON.stringify({ event: "step_update", step_update: { step_type: "user_input" } })}\n`,
+  );
+  assert.equal(await readLogInitModel(agyPath, "agy"), "gemini-4-neon-high");
+
+  const claudePath = path.join(peerHome, "raw", "001-claude.log");
+  await write(
+    claudePath,
+    `${JSON.stringify({ type: "system", subtype: "hook_started" })}\n${JSON.stringify({ type: "system", subtype: "init", model: "group/deepseek1214[1m]" })}\n`,
+  );
+  assert.equal(
+    await readLogInitModel(claudePath, "claude"),
+    "group/deepseek1214[1m]",
+  );
+
+  const otherPath = path.join(peerHome, "raw", "001-other.log");
+  await write(otherPath, `${JSON.stringify({ model: "generic/model" })}\n`);
+  assert.equal(await readLogInitModel(otherPath, "other"), "generic/model");
+
+  const gzPath = path.join(peerHome, "raw", "002-agy.log.gz");
+  const gzBody = `${JSON.stringify({ event: "init", init: { model: "gemini-4-carbon-high" } })}\n${"x".repeat(20000)}\n`;
+  await write(gzPath, zlib.gzipSync(Buffer.from(gzBody)));
+  assert.equal(
+    await readLogInitModel(gzPath, "agy"),
+    "gemini-4-carbon-high",
+  );
+  assert.equal(await readLogInitModel(path.join(peerHome, "missing.log"), "agy"), null);
+});
+
+test("topic.model resolves usage > state.usage.model > log init.model > active config fallback only", async (t) => {
+  const { peerHome } = await fixture(t);
+  const now = Date.now();
+  const agyInit = `${JSON.stringify({ event: "init", init: { model: "gemini-4-neon-high" } })}\n`;
+  const agyNoInit = `${JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", state: "ACTIVE", text_delta: "hi" } })}\n`;
+
+  await write(
+    path.join(peerHome, "config"),
+    "default_agent=agy\nagy_model=gemini-4-neon-high\nclaude_model=claude/sonnet\n",
+  );
+
+  // 1) Historical topic: model comes from 001-agy.log init.model.
+  const doneDir = path.join(peerHome, "topics", "agy-done");
+  await write(path.join(doneDir, "meta"), "agent=agy\ncwd=/work/agy\n");
+  await write(path.join(doneDir, "raw", "001-agy.log"), agyInit);
+  await write(path.join(doneDir, "raw", "001-agy.log.answer"), "ok\n");
+  await write(
+    path.join(doneDir, "state.json"),
+    JSON.stringify({ status: "verified", last_rc: 0 }),
+  );
+
+  // 2) Historical topic without init model must NOT inherit current config.agy_model.
+  const noInitDir = path.join(peerHome, "topics", "agy-no-init-done");
+  await write(path.join(noInitDir, "meta"), "agent=agy\ncwd=/work/agy\n");
+  await write(path.join(noInitDir, "raw", "001-agy.log"), agyNoInit);
+  await write(path.join(noInitDir, "raw", "001-agy.log.answer"), "ok\n");
+  await write(
+    path.join(noInitDir, "state.json"),
+    JSON.stringify({ status: "verified", last_rc: 0 }),
+  );
+
+  // 3) Active topic without init model falls back to config.agy_model.
+  const runDir = path.join(peerHome, "topics", "agy-running");
+  await write(path.join(runDir, "meta"), "agent=agy\ncwd=/work/agy\n");
+  await write(path.join(runDir, "lock", "pid"), "7101\n");
+  await write(
+    path.join(runDir, "lock", "info"),
+    "agent=agy\ncwd=/work/agy\noutput_mode=stream\n",
+  );
+  await write(path.join(runDir, "raw", "001-agy.log"), agyNoInit);
+  await setMtime(path.join(runDir, "lock"), now - 5_000);
+
+  // 4) Active topic with init model prefers init model over current config.
+  const runInitDir = path.join(peerHome, "topics", "agy-running-init");
+  await write(path.join(runInitDir, "meta"), "agent=agy\ncwd=/work/agy\n");
+  await write(path.join(runInitDir, "lock", "pid"), "7102\n");
+  await write(
+    path.join(runInitDir, "lock", "info"),
+    "agent=agy\ncwd=/work/agy\noutput_mode=stream\n",
+  );
+  await write(path.join(runInitDir, "raw", "001-agy.log"), agyInit);
+  await setMtime(path.join(runInitDir, "lock"), now - 5_000);
+
+  // 5) usage.jsonl model wins over init.model.
+  const usageDir = path.join(peerHome, "topics", "agy-usage");
+  await write(path.join(usageDir, "meta"), "agent=agy\ncwd=/work/agy\n");
+  await write(path.join(usageDir, "raw", "001-agy.log"), agyInit);
+  await write(
+    path.join(usageDir, "usage.jsonl"),
+    `${JSON.stringify({ turn: 1, model: "gemini-4-carbon-max", input_tokens: 1, output_tokens: 1 })}\n`,
+  );
+
+  // 6) state.json usage.model wins over init.model when usage.jsonl absent.
+  const stateDir = path.join(peerHome, "topics", "agy-state-model");
+  await write(path.join(stateDir, "meta"), "agent=agy\ncwd=/work/agy\n");
+  await write(path.join(stateDir, "raw", "001-agy.log"), agyInit);
+  await write(
+    path.join(stateDir, "state.json"),
+    JSON.stringify({ usage: { turns: 1, model: "gemini-helium-preview" } }),
+  );
+
+  // 7) Compressed historical round (.log.gz) also yields init.model.
+  const gzDir = path.join(peerHome, "topics", "agy-gz");
+  await write(path.join(gzDir, "meta"), "agent=agy\ncwd=/work/agy\n");
+  await write(
+    path.join(gzDir, "raw", "001-agy.log.gz"),
+    zlib.gzipSync(Buffer.from(agyInit)),
+  );
+  await write(path.join(gzDir, "raw", "001-agy.log.answer"), "ok\n");
+  await write(
+    path.join(gzDir, "state.json"),
+    JSON.stringify({ status: "verified", last_rc: 0 }),
+  );
+
+  const store = new PeerStore({
+    peerHome,
+    now: () => new Date(now),
+    procInspector: inspectorFor({
+      processes: {
+        7101: runningProcess("bash /tmp/peer.sh ask agy-running --agent agy"),
+        7102: runningProcess("bash /tmp/peer.sh ask agy-running-init --agent agy"),
+      },
+    }),
+  });
+  const overview = await store.getOverview();
+  const byName = Object.fromEntries(
+    overview.topics.map((topic) => [topic.name, topic]),
+  );
+
+  assert.equal(byName["agy-done"].model, "gemini-4-neon-high");
+  assert.equal(byName["agy-no-init-done"].model, null);
+  assert.equal(byName["agy-running"].status, "running");
+  assert.equal(byName["agy-running"].model, "gemini-4-neon-high");
+  assert.equal(byName["agy-running-init"].model, "gemini-4-neon-high");
+  assert.equal(byName["agy-usage"].model, "gemini-4-carbon-max");
+  assert.equal(byName["agy-state-model"].model, "gemini-helium-preview");
+  assert.equal(byName["agy-gz"].model, "gemini-4-neon-high");
 });

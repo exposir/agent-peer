@@ -330,7 +330,7 @@ test("snapshot builder defensively drops injected ensemble topics, scopes and lo
   assert.deepEqual([...store._activeTopics], ["claude-20261224-100000"]);
 });
 
-test("disk index v10 cache is retired to v11 and never resurrects ensemble entries", async (t) => {
+test("disk index v10 cache is retired to v12 and never resurrects ensemble entries", async (t) => {
   const { peerHome } = await makeTempHome(t);
   const normalDir = await writeTopic(peerHome, "claude-20261224-100000", {
     status: "done",
@@ -393,14 +393,14 @@ test("disk index v10 cache is retired to v11 and never resurrects ensemble entri
   );
   assert.equal(store._diskIndexEntries["ens-run_old"], undefined);
 
-  // v11 cache that still contains an ensemble entry is filtered on load.
-  const v11Store = new PeerStore({ peerHome, watch: true });
-  t.after(() => v11Store.close());
+  // v12 cache that still contains an ensemble entry is filtered on load.
+  const v12Store = new PeerStore({ peerHome, watch: true });
+  t.after(() => v12Store.close());
   const ensStat2 = await fs.stat(ensDir);
   await write(
     path.join(peerHome, "cache", "overview-index-v2.json"),
     JSON.stringify({
-      version: 11,
+      version: 12,
       summariesDirMtimeMs: 0,
       entries: {
         "ens-run_sneaky": {
@@ -428,10 +428,10 @@ test("disk index v10 cache is retired to v11 and never resurrects ensemble entri
       },
     }),
   );
-  await v11Store._loadDiskIndexOnce();
-  assert.deepEqual(Object.keys(v11Store._diskIndexEntries), []);
+  await v12Store._loadDiskIndexOnce();
+  assert.deepEqual(Object.keys(v12Store._diskIndexEntries), []);
 
-  // Fresh cold scan writes version 11 cache without any ensemble entries.
+  // Fresh cold scan writes version 12 cache without any ensemble entries.
   const writer = new PeerStore({ peerHome, watch: true });
   t.after(() => writer.close());
   await writer.getOverviewSnapshot();
@@ -442,7 +442,7 @@ test("disk index v10 cache is retired to v11 and never resurrects ensemble entri
     try {
       const parsed = JSON.parse(await fs.readFile(cachePath, "utf8"));
       if (
-        parsed.version === 11 &&
+        parsed.version === 12 &&
         Object.hasOwn(parsed.entries, "claude-20261224-100000")
       ) {
         persisted = parsed;
@@ -453,8 +453,8 @@ test("disk index v10 cache is retired to v11 and never resurrects ensemble entri
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  assert.ok(persisted, "disk index v11 cache was not flushed");
-  assert.equal(persisted.version, 11);
+  assert.ok(persisted, "disk index v12 cache was not flushed");
+  assert.equal(persisted.version, 12);
   assert.equal(Object.hasOwn(persisted.entries, "ens-run_old"), false);
 });
 

@@ -1,4 +1,4 @@
-// [INPUT]: 依赖 internal/board、internal/store 与同包 common.go 校验器及 opsGitMainTop 仓库根解析器
+// [INPUT]: 依赖 internal/adapter、internal/board、internal/store 与同包 common.go 校验器及 opsGitMainTop 仓库根解析器
 // [OUTPUT]: 提供分支命令共享辅助、主锚点自动创建（brEnsureForkRoot）以及 fork/merge 提示词组装器
 // [POS]: internal/cmd 的分支拓扑公共支撑层，供 branch_fork_drop.go 与 branch_merge_wait.go 复用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
@@ -7,6 +7,7 @@ package cmd
 
 import (
 	"fmt"
+	"github.com/exposir/agent-peer/internal/adapter"
 	"github.com/exposir/agent-peer/internal/board"
 	"github.com/exposir/agent-peer/internal/store"
 	"os"
@@ -384,14 +385,10 @@ func brEnsureForkRoot(a *App, scope, agent, cwd string) (string, string, int) {
 
 		anchorAgent := agent
 		if anchorAgent == "" {
-			for _, cand := range store.AgentOrder {
-				if _, err := exec.LookPath(store.AgentCLI(cand)); err == nil {
-					anchorAgent = cand
-					break
-				}
-			}
-			if anchorAgent == "" {
-				rc = brFail(a, "没有可用的 agent 命令行（%s 都没装）", strings.Join(store.AgentOrder, " "))
+			var derr error
+			anchorAgent, derr = adapter.DefaultAgentFor(a.Cfg)
+			if derr != nil {
+				rc = brFail(a, "%s", derr.Error())
 				return false
 			}
 			a.errf("[peer] 未指定 agent，按优先顺序用 %s", anchorAgent)

@@ -10,7 +10,6 @@ import (
 	"github.com/exposir/agent-peer/internal/adapter"
 	"github.com/exposir/agent-peer/internal/store"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -206,14 +205,10 @@ func (a *App) cmdSayOrNew(mode string, args []string) int {
 		}
 	}
 	if agent == "" {
-		for _, cand := range store.AgentOrder {
-			if _, err := exec.LookPath(store.AgentCLI(cand)); err == nil {
-				agent = cand
-				break
-			}
-		}
-		if agent == "" {
-			a.errf("peer: 没有可用的 agent 命令行（%s 都没装）", strings.Join(store.AgentOrder, " "))
+		var derr error
+		agent, derr = adapter.DefaultAgentFor(a.Cfg)
+		if derr != nil {
+			a.errf("peer: %v", derr)
 			return 1
 		}
 		a.errf("[peer] 未指定 agent，按优先顺序用 %s", agent)

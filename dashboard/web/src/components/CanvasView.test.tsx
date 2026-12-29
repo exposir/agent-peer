@@ -831,6 +831,75 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
     expect(toggle.textContent).toContain("已藏 1 个已完成");
   });
 
+  it("shows topic model on canvas nodes and swimlane headers with full raw title", async () => {
+    const user = userEvent.setup();
+    const root = makeTopic("model-root", "running", {
+      agent: "agy",
+      model: "gemini-4-neon-high",
+      displayTitle: "模型主任务",
+      branches: ["model-root.b1"],
+    });
+    const child = makeTopic("model-root.b1", "running", {
+      parent: "model-root",
+      agent: "claude",
+      model: "group/claude-opus-5-5",
+      displayTitle: "模型子任务",
+    });
+    const { container } = render(
+      <CanvasView
+        topics={[root, child]}
+        latestEvents={{}}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    const rootCard = container.querySelector(
+      '[data-canvas-node="model-root"]',
+    ) as HTMLElement;
+    expect(
+      within(rootCard).getByText("agy · gemini-4-neon-high"),
+    ).toBeVisible();
+    expect(rootCard.querySelector(".canvas-node-agent")).toHaveAttribute(
+      "title",
+      "agy · gemini-4-neon-high",
+    );
+    const childCard = container.querySelector(
+      '[data-canvas-node="model-root.b1"]',
+    ) as HTMLElement;
+    expect(
+      within(childCard).getByText("claude · claude-opus-5-5"),
+    ).toBeVisible();
+    expect(childCard.querySelector(".canvas-node-agent")).toHaveAttribute(
+      "title",
+      "claude · group/claude-opus-5-5",
+    );
+
+    await user.click(screen.getByRole("button", { name: /时序泳道/ }));
+    const rootLane = container.querySelector(
+      '[data-canvas-swimlane-lane="lane:model-root:model-root"]',
+    ) as HTMLElement;
+    const rootLaneMeta = rootLane.querySelector(
+      ".canvas-swimlane-meta",
+    ) as HTMLElement;
+    expect(rootLaneMeta).toHaveTextContent("agy · gemini-4-neon-high");
+    expect(rootLaneMeta).toHaveAttribute("title", "agy · gemini-4-neon-high");
+    expect(rootLane.querySelector(".canvas-swimlane-title")).toHaveAttribute(
+      "title",
+      expect.stringContaining("agy · gemini-4-neon-high"),
+    );
+    const childLane = container.querySelector(
+      '[data-canvas-swimlane-lane="lane:model-root:model-root.b1"]',
+    ) as HTMLElement;
+    const childLaneMeta = childLane.querySelector(
+      ".canvas-swimlane-meta",
+    ) as HTMLElement;
+    expect(childLaneMeta).toHaveTextContent("claude · claude-opus-5-5");
+    expect(childLaneMeta).toHaveAttribute(
+      "title",
+      "claude · group/claude-opus-5-5",
+    );
+  });
+
   it("shows visible lane count and hidden branch count in the swimlane cluster header", () => {
     useDashboardStore.getState().setCanvasVisualMode("swimlane");
     const topics = [

@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:path 与 ./store-parsers.mjs 的聚合及磁盘辅助函数
-// [OUTPUT]: 导出 overviewSnapshotMethods（含 bootId 纪元、磁盘索引 v11 缓存（含 roundTimes 语义）、Ensemble 托管话题与作用域全链路排除、话题文件指纹比对、仅针对未合入/worktree 话题的探针失效重采、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
+// [OUTPUT]: 导出 overviewSnapshotMethods（含 bootId 纪元、磁盘索引 v12 缓存（含 topic.model 与 roundTimes 语义）、Ensemble 托管话题与作用域全链路排除、话题文件指纹比对、仅针对未合入/worktree 话题的探针失效重采、getPatchFramesSince 增量补丁环与 _buildOverviewSnapshot）
 // [POS]: dashboard/src 的全局概览快照与增量 SSE Patch 计算引擎，实现惰性 Buffer 序列化、O(变化量) 推送与存量话题指纹巡检
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -18,7 +18,7 @@ import {
   validTopicName,
 } from "./store-parsers.mjs";
 
-const DISK_INDEX_VERSION = 11;
+const DISK_INDEX_VERSION = 12;
 const APPEND_WATCH_FILES = Object.freeze([
   "state.json",
   "meta",

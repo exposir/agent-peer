@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -206,13 +205,9 @@ func (a *App) cmdVerify(args []string) int {
 	}
 
 	if doReview && revAgent == "" {
-		for _, cand := range store.AgentOrder {
-			if _, err := exec.LookPath(store.AgentCLI(cand)); err == nil {
-				revAgent = cand
-				break
-			}
-		}
-		if revAgent == "" {
+		var derr error
+		revAgent, derr = adapter.DefaultAgentFor(a.Cfg)
+		if derr != nil {
 			a.errf("peer: 没有可用的 agent 命令行执行 --review")
 			return 1
 		}

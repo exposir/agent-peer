@@ -1,6 +1,6 @@
-// [INPUT]: 依赖 @dnd-kit/sortable、lucide-react、../lib/format、../lib/hierarchy 与 ./ui/primitives
-// [OUTPUT]: 导出 memo 化的 TopicCard 话题卡片（展示 AI 标题摘要、主从聚合计数、needs_you 徽标、内联实时尾事件、子分支折叠列表与快捷操作）
-// [POS]: dashboard/web/src/components 的高频看板卡片单元，通过浅比较精细备忘避免无关话题更新触发重绘
+// [INPUT]: 依赖 @dnd-kit/sortable、lucide-react、../lib/format（含 shortModelName）、../lib/hierarchy 与 ./ui/primitives
+// [OUTPUT]: 导出 memo 化的 TopicCard 话题卡片（展示 AI 标题摘要、含 agent · model 的元信息芯片、主从聚合计数、needs_you 徽标、内联实时尾事件、子分支折叠列表与快捷操作）
+// [POS]: dashboard/web/src/components 的高频看板卡片单元，通过包含 topic.model 的浅比较精细备忘避免无关话题更新触发重绘
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import { useSortable } from "@dnd-kit/sortable";
@@ -34,6 +34,7 @@ import type { BoardColumnId } from "../lib/board";
 import {
   formatDuration,
   formatRelativeTime,
+  shortModelName,
   statusLabel,
   statusTone,
   topicStatusLabel,
@@ -412,9 +413,20 @@ export const TopicCard = memo(function TopicCard({
             {truncateMiddle(topic.name, 22)}
           </span>
         ) : null}
-        <span className="meta-chip" title={topic.agent || "agent 未记录"}>
-          <Bot className="h-3 w-3" />
-          {topic.agent || "agent?"}
+        <span
+          className="meta-chip max-w-[220px]"
+          title={
+            topic.model
+              ? `${topic.agent || "?"} · ${topic.model}`
+              : topic.agent || "agent 未记录"
+          }
+        >
+          <Bot className="h-3 w-3 shrink-0" />
+          <span className="min-w-0 truncate">
+            {topic.model
+              ? `${topic.agent || "?"} · ${shortModelName(topic.model)}`
+              : topic.agent || "agent?"}
+          </span>
         </span>
         <span
           className="meta-chip"
@@ -599,4 +611,23 @@ export const TopicCard = memo(function TopicCard({
       </div>
     </article>
   );
-});
+}, topicCardPropsEqual);
+
+function topicCardPropsEqual(prev: TopicCardProps, next: TopicCardProps) {
+  if (prev === next) return true;
+  const prevKeys = Object.keys(prev) as Array<keyof TopicCardProps>;
+  const nextKeys = Object.keys(next) as Array<keyof TopicCardProps>;
+  if (prevKeys.length !== nextKeys.length) return false;
+  for (const key of prevKeys) {
+    if (key === "topic") continue;
+    if (!Object.is(prev[key], next[key])) return false;
+  }
+  const prevTopic = prev.topic;
+  const nextTopic = next.topic;
+  if (Object.is(prevTopic, nextTopic)) return true;
+  const prevTopicKeys = Object.keys(prevTopic) as Array<keyof TopicSummary>;
+  const nextTopicKeys = Object.keys(nextTopic) as Array<keyof TopicSummary>;
+  if (prevTopicKeys.length !== nextTopicKeys.length) return false;
+  // 浅比较含 model 在内的全部话题字段，模型从 null 变为真实值时必须重绘
+  return prevTopicKeys.every((key) => Object.is(prevTopic[key], nextTopic[key]));
+}

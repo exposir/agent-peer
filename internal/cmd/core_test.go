@@ -883,3 +883,31 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-cli-sess","sta
 		t.Fatalf("topic agent = %q, want agy", got)
 	}
 }
+
+func TestSayOmittedAgentUsesConfiguredDefaultAgyAndModel(t *testing.T) {
+	e := newCoreTestEnv(t)
+	t.Setenv("PEER_DEFAULT_AGENT", "")
+	t.Setenv("PEER_AGY_MODEL", "")
+	fakeAgy := `#!/bin/sh
+echo "agy $*" >> "$CALLS"
+printf '%s\n' '{"event":"init","conversation_id":"agy-def-1","init":{"model":"gemini-4-neon-high"}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-def-1","status":"SUCCESS","response":"agy 默认回答"}}'
+`
+	if err := os.WriteFile(filepath.Join(e.bin, "agy"), []byte(fakeAgy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgText := "default_agent=agy\nagy_model=gemini-4-neon-high\n"
+	if err := os.WriteFile(filepath.Join(e.home, "config"), []byte(cfgText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rc, out, errS := e.run([]string{"say", "--scope", "s-def-agy"}, "hello")
+	if rc != 0 || strings.TrimSpace(out) != "agy 默认回答" {
+		t.Fatalf("say with default_agent=agy failed: rc=%d out=%q err=%q", rc, out, errS)
+	}
+	callsRaw, _ := os.ReadFile(e.calls)
+	calls := string(callsRaw)
+	if !strings.Contains(calls, "agy ") || !strings.Contains(calls, "--model gemini-4-neon-high") {
+		t.Fatalf("expected agy with --model gemini-4-neon-high, got calls:\n%s", calls)
+	}
+}

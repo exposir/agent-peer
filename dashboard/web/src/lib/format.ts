@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ../../../src/formatters.mjs 共享字节与时长格式化器及 ../types 状态枚举
-// [OUTPUT]: 重导出基础格式化函数，并导出 CST 感知的 parsePeerTimestampMs/parseTimestamp/formatRelativeTime/formatDateTime、STATUS_META、topicStatusLabel、topicStatusTone、eventCategory 与 truncateMiddle
+// [OUTPUT]: 重导出基础格式化函数，并导出 CST 感知的 parsePeerTimestampMs/parseTimestamp/formatRelativeTime/formatDateTime、STATUS_META、topicStatusLabel、topicStatusTone、eventCategory、truncateMiddle、shortModelName（剥离 group//codex//magpie: 前缀）、formatModelRoute 与 resolveDefaultModelRoute（按 default_agent 别名与 *_model 配置解析默认模型路由）
 // [POS]: dashboard/web/src/lib 的前端文案与语义色调映射中心，精确区分超时（琥珀）、中断、限流与错误（红）
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -185,7 +185,7 @@ export function truncateMiddle(value: string, max = 42) {
 export function shortModelName(value: string | null | undefined) {
   const text = String(value || "").trim();
   if (!text) return "未配置";
-  return text.replace(/^(?:group|codex)\//, "");
+  return text.replace(/^(?:group\/|codex\/|magpie:)+/, "");
 }
 
 export function formatModelRoute(
@@ -221,5 +221,104 @@ export function formatModelRoute(
     label: `${primary} → ${fallback}`,
     fullTitle: `${mainFull} → ${fallbackFull}`,
     same: false,
+  };
+}
+
+const AGENT_ALIASES: Record<string, string> = {
+  agy: "agy",
+  antigravity: "agy",
+  "agy-cli": "agy",
+  claude: "claude",
+  "claude-code": "claude",
+  codex: "codex",
+  "codex-cli": "codex",
+  qoder: "qoder",
+  qodercli: "qoder",
+  dst: "dst",
+  dsh: "dst",
+  opencode: "opencode",
+  oc: "opencode",
+  pi: "pi",
+};
+
+function normalizeAgentKey(value: unknown): string | null {
+  const key = String(value ?? "").trim().toLowerCase();
+  if (!key) return null;
+  return AGENT_ALIASES[key] || key;
+}
+
+function configuredModelEntries(
+  config: Record<string, string> | null | undefined,
+): Array<readonly [string, string]> {
+  if (!config) return [];
+  return Object.entries(config)
+    .map(([key, value]) => [key, String(value ?? "").trim()] as const)
+    .filter(([key, value]) => value.length > 0 && key.endsWith("_model"));
+}
+
+function withConfiguredModelEntries(
+  routeTitle: string,
+  entries: ReadonlyArray<readonly [string, string]>,
+) {
+  if (entries.length === 0) return routeTitle;
+  const lines = entries.map(([key, value]) => `${key}: ${value}`);
+  return `${routeTitle}\n已配置模型：\n${lines.join("\n")}`;
+}
+
+export function resolveDefaultModelRoute(
+  config: Record<string, string> | null | undefined,
+) {
+  const entries = configuredModelEntries(config);
+  const explicitAgent = normalizeAgentKey(config?.default_agent);
+  if (explicitAgent) {
+    const mainFull = String(config?.[`${explicitAgent}_model`] ?? "").trim();
+    const fallbackFull =
+      explicitAgent === "codex"
+        ? String(config?.codex_fallback_model ?? "").trim()
+        : "";
+    const route = formatModelRoute(mainFull, fallbackFull);
+    const routeTitle = mainFull
+      ? `默认路由：${explicitAgent} · ${mainFull}${fallbackFull ? ` → ${fallbackFull}` : ""}`
+      : fallbackFull
+        ? `默认路由：${explicitAgent} → ${fallbackFull}`
+        : `默认路由：${explicitAgent}（未配置 ${explicitAgent}_model）`;
+    return {
+      agent: explicitAgent,
+      primary: route.primary,
+      fallback: route.fallback,
+      label: mainFull ? `${explicitAgent} · ${route.label}` : explicitAgent,
+      fullTitle: withConfiguredModelEntries(routeTitle, entries),
+      same: route.same,
+    };
+  }
+
+  const codexMain = String(config?.codex_model ?? "").trim();
+  if (codexMain) {
+    const route = formatModelRoute(codexMain, config?.codex_fallback_model);
+    return {
+      agent: "codex",
+      ...route,
+      fullTitle: withConfiguredModelEntries(`默认路由：${route.fullTitle}`, entries),
+    };
+  }
+
+  const firstModel = entries.find(
+    ([key]) => !key.endsWith("_fallback_model"),
+  );
+  if (firstModel) {
+    const [key, value] = firstModel;
+    const route = formatModelRoute(value, "");
+    return {
+      agent: normalizeAgentKey(key.slice(0, -"_model".length)),
+      ...route,
+      fullTitle: withConfiguredModelEntries(`默认路由：${route.fullTitle}`, entries),
+    };
+  }
+
+  const emptyRoute = formatModelRoute("", "");
+  return {
+    agent: null,
+    ...emptyRoute,
+    fullTitle: withConfiguredModelEntries(emptyRoute.fullTitle, entries),
   };
 }

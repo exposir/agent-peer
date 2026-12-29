@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 图元类型与执行态势判定、../lib/canvas-dag 任务状态色调、../lib/format 状态格式化、./CanvasDagOverlays 的边层/域框/任务卡/芯片与 ./ui/primitives 的 Badge
-// [OUTPUT]: 导出 CanvasWorld（GPU 世界层簇框、可见节点与已藏分支标题栏、阶段与沙盒域背景、SVG 贝塞尔/互评弧边层、任务池节点卡与 SHARED BOARD 三态徽标）、CanvasMinimap 与 CanvasHud 视口控件
+// [INPUT]: 依赖 lucide-react 图标、../lib/canvas-layout 图元类型与执行态势判定、../lib/canvas-dag 任务状态色调、../lib/format 状态与模型名格式化、./CanvasDagOverlays 的边层/域框/任务卡/芯片与 ./ui/primitives 的 Badge
+// [OUTPUT]: 导出 CanvasWorld（GPU 世界层簇框、可见节点与已藏分支标题栏、含 agent · model 标签的节点卡、阶段与沙盒域背景、SVG 贝塞尔/互评弧边层、任务池节点卡与 SHARED BOARD 三态徽标）、CanvasMinimap 与 CanvasHud 视口控件
 // [POS]: dashboard/web/src/components 的无限画布空间拓扑渲染视图层，由 CanvasView 注入裁剪后的可见图元与拖拽回调
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -36,6 +36,7 @@ import {
 import {
   formatDuration,
   formatRelativeTime,
+  shortModelName,
   statusLabel,
   statusTone,
   topicStatusLabel,
@@ -429,9 +430,20 @@ export function CanvasWorld({
                     ) : null}
                     <CanvasTopicChips topic={topic} includeMode={!isRoot} />
                   </div>
-                  <span className="canvas-node-agent font-mono">
-                    <Bot className="h-3 w-3" />
-                    {topic.agent || "?"}
+                  <span
+                    className="canvas-node-agent min-w-0 max-w-[58%] truncate font-mono"
+                    title={
+                      topic.model
+                        ? `${topic.agent || "?"} · ${topic.model}`
+                        : topic.agent || undefined
+                    }
+                  >
+                    <Bot className="h-3 w-3 shrink-0" />
+                    <span className="min-w-0 truncate">
+                      {topic.model
+                        ? `${topic.agent || "?"} · ${shortModelName(topic.model)}`
+                        : topic.agent || "?"}
+                    </span>
                   </span>
                 </div>
 

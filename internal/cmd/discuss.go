@@ -387,7 +387,7 @@ func (a *App) cmdDiscuss(args []string) int {
 	ag := singleAgent
 	if ag == "" {
 		var err error
-		ag, err = adapter.DefaultAgent()
+		ag, err = adapter.DefaultAgentFor(a.Cfg)
 		if err != nil {
 			a.errf("peer: %s", err)
 			return 1

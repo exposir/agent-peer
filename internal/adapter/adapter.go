@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 internal/proc 子进程监管器/有界尾读、internal/store 状态/用量落盘器与同包各 Agent 适配器
-// [OUTPUT]: 提供 CheckCLI、Dispatch 统一调度入口、timeoutGracePolicy 软超时重检策略、forEachLogLine 流式逐行日志迭代及日志/用量提取公共辅助
+// [OUTPUT]: 提供 CheckCLI、DefaultAgentFor/DefaultAgent、Dispatch 统一调度入口、timeoutGracePolicy 软超时重检策略、forEachLogLine 流式逐行日志迭代及日志/用量提取公共辅助
 // [POS]: internal/adapter 的多 Agent 适配中枢，屏蔽底层 CLI 参数、流式输出与用量格式差异，避免多 MB 日志整文件读入内存
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -36,14 +36,24 @@ func CheckCLI(agent string) error {
 	return nil
 }
 
-// DefaultAgent picks the first installed CLI following store.AgentOrder.
-func DefaultAgent() (string, error) {
-	for _, ag := range store.AgentOrder {
+// DefaultAgentFor picks the first installed CLI following cfg.AgentPriority()
+// (PEER_DEFAULT_AGENT > ~/.peer/config default_agent > store.AgentOrder).
+func DefaultAgentFor(cfg *store.Config) (string, error) {
+	order := store.AgentOrder
+	if cfg != nil {
+		order = cfg.AgentPriority()
+	}
+	for _, ag := range order {
 		if _, err := exec.LookPath(store.AgentCLI(ag)); err == nil {
 			return ag, nil
 		}
 	}
-	return "", fmt.Errorf("没有可用的 agent 命令行（%s 都没装）", strings.Join(store.AgentOrder, " "))
+	return "", fmt.Errorf("没有可用的 agent 命令行（%s 都没装）", strings.Join(order, " "))
+}
+
+// DefaultAgent picks the first installed CLI using LoadConfig().AgentPriority().
+func DefaultAgent() (string, error) {
+	return DefaultAgentFor(store.LoadConfig())
 }
 
 // Run dispatches one agent turn, mirroring peer.sh call_<agent>.

@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 lucide-react、../lib/api 摘要触发、../lib/format、../lib/orchestration、../store/use-dashboard-store 置顶状态、../store/use-toast-store 通知与 ./ui/primitives
-// [OUTPUT]: 导出 InspectorHeader 顶栏组件，承载面包屑、标题摘要、状态徽章、摘要/置顶/停轮/清锁动作、元信息网格与用量条
+// [INPUT]: 依赖 lucide-react、../lib/api 摘要触发、../lib/format（含 shortModelName）、../lib/orchestration、../store/use-dashboard-store 置顶状态、../store/use-toast-store 通知与 ./ui/primitives
+// [OUTPUT]: 导出 InspectorHeader 顶栏组件，承载面包屑、标题摘要、状态徽章、摘要/置顶/停轮/清锁动作、含 agent/model 元信息网格与用量条
 // [POS]: dashboard/web/src/components 的详情抽屉头部独立视图，由 Inspector 注入话题、宿主归属、家族进度与关闭回调
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -21,6 +21,7 @@ import { ensureTopicSummaries } from "../lib/api";
 import {
   displayValue,
   formatRelativeTime,
+  shortModelName,
   statusLabel,
   statusTone,
   topicStatusLabel,
@@ -229,6 +230,15 @@ export function InspectorHeader({
 
       <div className="inspector-meta-grid">
         <span><MicroLabel>agent</MicroLabel>{displayValue(topic.agent, "—")}</span>
+        <span
+          data-inspector-model={topic.model || ""}
+          title={topic.model || undefined}
+        >
+          <MicroLabel>model</MicroLabel>
+          <span className="min-w-0 truncate">
+            {topic.model ? shortModelName(topic.model) : "—"}
+          </span>
+        </span>
         <span><MicroLabel>repo</MicroLabel>{displayValue(topic.repoName, "—")}</span>
         <span><MicroLabel>session</MicroLabel>{displayValue(topic.session, "—")}</span>
         <span><MicroLabel>updated</MicroLabel>{formatRelativeTime(topic.updatedAt)}</span>

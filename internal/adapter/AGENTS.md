@@ -2,7 +2,7 @@ module: internal/adapter/
 level: L2
 parent: ../AGENTS.md
 members:
-  adapter.go: 多 Agent 统一调度中枢，封装 CLI 存在性检查、软超时重检策略、流式逐行日志迭代与日志/用量提取
+  adapter.go: 多 Agent 统一调度中枢，封装 CLI 存在性检查、default_agent 优先解析、软超时重检策略、流式逐行日志迭代与日志/用量提取
   agy.go: Antigravity CLI 适配器，驱动 stream-json 流式解析、按 step_update 增量累计用量与会话续接校验
   claude.go: Claude Code CLI 适配器，驱动 stream-json 交互、只读开关与逐行流式会话/用量解析
   codex.go: Codex CLI 适配器，驱动 JSONL 流式解析、流式备份与配额限流备选模型自动降级

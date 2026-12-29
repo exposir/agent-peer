@@ -1,5 +1,5 @@
 // [INPUT]: 依赖标准库 os/filepath/regexp/strconv 与 ~/.peer/config 键值文件
-// [OUTPUT]: 提供 AgentOrder 优先级真源、Config 运行时配置加载器、Agent 别名归一化与根话题追溯方法
+// [OUTPUT]: 提供 AgentOrder 优先级真源、Config 运行时配置加载器（含 default_agent 优先级解析）、Agent 别名归一化与根话题追溯方法
 // [POS]: internal/store 的全局配置与路径命名规范底座，被全部业务包引用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -173,6 +173,30 @@ func AgentCLI(agent string) string {
 	default:
 		return agent
 	}
+}
+
+// AgentPriority resolves agent fallback priority, placing PEER_DEFAULT_AGENT
+// or ~/.peer/config default_agent ahead of AgentOrder when valid.
+func (c *Config) AgentPriority() []string {
+	raw := strings.TrimSpace(os.Getenv("PEER_DEFAULT_AGENT"))
+	if raw == "" && c != nil {
+		raw = strings.TrimSpace(c.ConfigGet("default_agent"))
+	}
+	if raw != "" {
+		if preferred, err := NormalizeAgent(raw); err == nil {
+			out := make([]string, 0, len(AgentOrder))
+			out = append(out, preferred)
+			for _, ag := range AgentOrder {
+				if ag != preferred {
+					out = append(out, ag)
+				}
+			}
+			return out
+		}
+	}
+	out := make([]string, len(AgentOrder))
+	copy(out, AgentOrder)
+	return out
 }
 
 // ModelForAgent resolves model override priority:

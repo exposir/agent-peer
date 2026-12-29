@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、本地 Magpie 网关接口、./store-parsers.mjs 的 Ensemble 托管话题判定与话题 meta/task/transcript/state 文件
-// [OUTPUT]: 导出 TopicSummarizer、extractFallbackSummary、buildSummaryFingerprint 与缓存文件读写辅助（摘要队列排除 Ensemble 托管话题）
+// [OUTPUT]: 导出 TopicSummarizer、extractFallbackSummary、buildSummaryFingerprint、isDirectAntigravityModel 与缓存文件读写辅助（摘要队列排除 Ensemble 托管话题，agy 直连模型回退到 Magpie 可用模型）
 // [POS]: dashboard/src 的话题双层语义摘要引擎，提供零延迟本地规则兜底摘要与后台指纹驱动的 AI 标题/摘要生成
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -158,32 +158,56 @@ export function normalizeModelForMagpie(model) {
   return trimmed.replace(/#[a-z0-9_-]+$/i, "").trim() || null;
 }
 
+// Antigravity direct models (agy CLI) are not served by local Magpie.
+export function isDirectAntigravityModel(model) {
+  const normalized = normalizeModelForMagpie(model);
+  if (!normalized) return false;
+  return /^(?:gemini-(?:4-(?:neon|carbon)|helium|hydrogen))(?:$|[-_.:/])/i.test(
+    normalized,
+  );
+}
+
 export function resolveAgentModel({
   agent = null,
   topicModel = null,
   peerConfig = {},
   env = process.env,
 } = {}) {
-  const fromTopic = normalizeModelForMagpie(topicModel);
-  if (fromTopic) return fromTopic;
-
   const lowerAgent = String(agent || "").toLowerCase();
+  const fromTopic = normalizeModelForMagpie(topicModel);
+  const magpieFallback = () =>
+    normalizeModelForMagpie(env.CLAUDE_MAGPIE_MODEL) ||
+    normalizeModelForMagpie(peerConfig.claude_model) ||
+    normalizeModelForMagpie(peerConfig.codex_model) ||
+    DEFAULT_CLAUDE_MODEL;
+
+  if (
+    lowerAgent === "agy" ||
+    lowerAgent === "agy-cli" ||
+    lowerAgent === "antigravity"
+  ) {
+    return magpieFallback();
+  }
+  if (fromTopic) {
+    if (!isDirectAntigravityModel(fromTopic)) return fromTopic;
+    return magpieFallback();
+  }
+
   if (lowerAgent === "codex") {
     const codexModel = normalizeModelForMagpie(
       peerConfig.codex_model || env.PEER_CODEX_MODEL,
     );
-    if (codexModel) return codexModel;
+    if (codexModel && !isDirectAntigravityModel(codexModel)) return codexModel;
   }
   if (lowerAgent === "claude") {
     return (
-      normalizeModelForMagpie(env.CLAUDE_MAGPIE_MODEL) || DEFAULT_CLAUDE_MODEL
+      normalizeModelForMagpie(peerConfig.claude_model) ||
+      normalizeModelForMagpie(env.PEER_CLAUDE_MODEL) ||
+      normalizeModelForMagpie(env.CLAUDE_MAGPIE_MODEL) ||
+      DEFAULT_CLAUDE_MODEL
     );
   }
-  return (
-    normalizeModelForMagpie(peerConfig.codex_model) ||
-    normalizeModelForMagpie(env.CLAUDE_MAGPIE_MODEL) ||
-    DEFAULT_CLAUDE_MODEL
-  );
+  return magpieFallback();
 }
 
 async function readHeadText(filePath, maxBytes = 2400) {

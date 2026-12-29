@@ -1,5 +1,5 @@
-// [INPUT]: 无外部依赖，内置 Claude/Codex/OpenCode/Dst/Pi/Qoder 多协议流式事件解析状态机
-// [OUTPUT]: 导出 IncrementalLogParser、detectAgent、completePrefixLength 与 parseLogChunk 原始日志结构化解析器
+// [INPUT]: 无外部依赖，内置 Claude/Codex/OpenCode/Dst/Pi/Qoder/Agy 多协议流式事件解析状态机
+// [OUTPUT]: 导出 IncrementalLogParser、detectAgent（含 agy-cli/antigravity/claude-code 等别名）、completePrefixLength 与 parseLogChunk 原始日志结构化解析器（覆盖 agy stream-json init/step_update/result）
 // [POS]: dashboard/src 的异构 Agent 原始日志归一化层，将 NDJSON 与纯文本统一映射为 RawEvent 序列
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -15,9 +15,20 @@ const AGENT_ALIASES = new Map([
   ["oc", "opencode"],
   ["dsh", "dst"],
   ["dsh-tui", "dst"],
+  ["agy-cli", "agy"],
+  ["antigravity", "agy"],
+  ["claude-code", "claude"],
+  ["claudecode", "claude"],
 ]);
 
-export const NDJSON_AGENTS = new Set(["claude", "codex", "dst", "opencode", "pi"]);
+export const NDJSON_AGENTS = new Set([
+  "claude",
+  "codex",
+  "dst",
+  "opencode",
+  "pi",
+  "agy",
+]);
 
 export function detectAgent(fileName = "") {
   const match = String(fileName).match(/^\d+-([^.]+)(?:\.|$)/);
@@ -75,10 +86,10 @@ function usageDetail(usage) {
   if (!usage || typeof usage !== "object") return stringify(usage);
   const fields = [
     ["input", usage.input_tokens],
-    ["cached", usage.cached_input_tokens],
-    ["cache_write", usage.cache_write_input_tokens],
+    ["cached", usage.cached_input_tokens ?? usage.cache_read_tokens],
+    ["cache_write", usage.cache_write_input_tokens ?? usage.cache_write_tokens],
     ["output", usage.output_tokens],
-    ["reasoning", usage.reasoning_output_tokens],
+    ["reasoning", usage.reasoning_output_tokens ?? usage.thinking_tokens],
   ].filter(([, value]) => value !== undefined && value !== null);
   return fields.length
     ? fields.map(([key, value]) => `${key}=${value}`).join(" ")
@@ -401,12 +412,94 @@ function parseClaude(payload) {
   return [event("raw", type || "event", stringify(payload))];
 }
 
+function parseAgyTool(step, state) {
+  const toolInfo = step.tool_info || {};
+  const name = step.tool_name || toolInfo.name || "tool";
+  if (state === "ACTIVE") {
+    return [event("tool_use", name, oneLine(step.arguments ?? toolInfo.parameters ?? toolInfo, 400))];
+  }
+  if (state !== "DONE" && state !== "ERROR") return [];
+  const duration =
+    typeof step.duration_seconds === "number"
+      ? `duration=${step.duration_seconds.toFixed(2)}s`
+      : "";
+  const errText = step.error ? oneLine(step.error?.message || step.error, 300) : "";
+  const output = toolInfo.output ?? step.output ?? "";
+  const detail = [name, duration, errText, output ? oneLine(output, 500) : ""]
+    .filter(Boolean)
+    .join(" ");
+  if (state === "ERROR") return [event("error", `${name} failed`, detail)];
+  return [event("tool_result", `${name} result`, detail)];
+}
+
+function parseAgy(payload) {
+  const type = payload.event;
+  if (type === "init") {
+    const init = payload.init || {};
+    const cid = payload.conversation_id || init.conversation_id || "";
+    return [event("session", "session init", [init.model, cid].filter(Boolean).join(" · "))];
+  }
+  if (type === "step_update") {
+    const step =
+      payload.step_update && typeof payload.step_update === "object"
+        ? payload.step_update
+        : payload;
+    const stepType = step.step_type;
+    if (stepType === "user_input") return [];
+    const state = step.state;
+    const events = [];
+    if (stepType === "tool") {
+      events.push(...parseAgyTool(step, state));
+    } else if (stepType === "thinking" || typeof step.thought_delta === "string") {
+      const text = step.thought_delta ?? step.text ?? step.thinking ?? "";
+      if (typeof text === "string" && text.trim()) {
+        events.push(event("thinking", "thinking", text));
+      }
+    } else if (stepType === "agent_response") {
+      if (typeof step.text_delta === "string" && step.text_delta.trim()) {
+        events.push(event("text", "assistant", step.text_delta));
+      }
+      if (state === "DONE" && step.usage) {
+        events.push(event("usage", "step completed", usageDetail(step.usage)));
+      }
+    }
+    if (step.error && !events.some((item) => item.kind === "error")) {
+      events.push(event("error", "error", step.error?.message || stringify(step.error)));
+    }
+    return events;
+  }
+  if (type === "result") {
+    const result =
+      payload.result && typeof payload.result === "object" ? payload.result : payload;
+    if (result.status === "SUCCESS" && !result.error) {
+      const duration =
+        typeof result.duration_seconds === "number"
+          ? `duration=${result.duration_seconds.toFixed(2)}s`
+          : "";
+      const detail = [usageDetail(result.usage), duration].filter(Boolean).join(" ");
+      return [event("status", "result", detail)];
+    }
+    return [
+      event(
+        "error",
+        "result failed",
+        result.error?.message || result.error || result.response || stringify(result),
+      ),
+    ];
+  }
+  if (payload.error) {
+    return [event("error", "error", payload.error?.message || stringify(payload.error))];
+  }
+  return [event("raw", type || "event", stringify(payload))];
+}
+
 function parseNdjsonPayload(agent, payload) {
   if (agent === "claude") return parseClaude(payload);
   if (agent === "codex") return parseCodex(payload);
   if (agent === "opencode") return parseOpencode(payload);
   if (agent === "pi") return parsePi(payload);
   if (agent === "dst") return parseDst(payload);
+  if (agent === "agy") return parseAgy(payload);
 
   if (payload.type === "error") {
     return [event("error", "error", payload.message || payload.error || stringify(payload))];
