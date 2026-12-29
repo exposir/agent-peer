@@ -159,9 +159,7 @@ export function CanvasWorld({
                   </span>
                   <span className="canvas-cluster-meta font-mono tabular">
                     {cluster.isSyntheticHost
-                      ? cluster.root.agent === "ensemble"
-                        ? `${visibleBranches} 路队员`
-                        : `主 + ${visibleBranches} 子任务`
+                      ? `主 + ${visibleBranches} 子任务`
                       : cluster.rollup.counts.total > 0
                         ? `${visibleBranches + 1} 节点`
                         : "单节点"}
@@ -235,9 +233,7 @@ export function CanvasWorld({
                   <div className="canvas-node-head">
                     <span className="canvas-host-tag font-mono">
                       <Waypoints className="h-3 w-3" />
-                      {hostTopic.agent === "ensemble"
-                        ? "ENSEMBLE"
-                        : "HOST AGENT"}
+                      HOST AGENT
                     </span>
                     <Badge
                       tone={node.rollup.counts.running > 0 ? "green" : tone}

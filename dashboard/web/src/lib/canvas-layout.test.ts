@@ -103,11 +103,11 @@ describe("@partition canvas-layout DAG engine", () => {
           parent: "fork-20261224-165757",
           updatedAt: updatedTimes.b3,
         }),
-        makeTopic("ens-run-a", "running", {
+        makeTopic("solo-a", "running", {
           created: "2026-12-24T16:50:00Z",
           updatedAt: updatedTimes.a,
         }),
-        makeTopic("ens-run-b", "running", {
+        makeTopic("solo-b", "running", {
           created: "2026-12-24T16:55:00Z",
           updatedAt: updatedTimes.b,
         }),
@@ -267,19 +267,6 @@ describe("@partition canvas-layout DAG engine", () => {
         created: "2026-12-24T16:59:18Z",
         updatedAt: "2026-12-24T17:20:04Z",
       }),
-      // Two ensemble workers sharing one worktree
-      makeTopic("ens-run_aaa", "running", {
-        cwd: "/Users/expo/.ensemble/worktrees/run_9ccf15a3",
-        repoName: "run_9ccf15a3",
-        created: "2026-12-24T17:15:00Z",
-        updatedAt: "2026-12-24T17:20:05Z",
-      }),
-      makeTopic("ens-run_bbb", "running", {
-        cwd: "/Users/expo/.ensemble/worktrees/run_9ccf15a3",
-        repoName: "run_9ccf15a3",
-        created: "2026-12-24T17:15:30Z",
-        updatedAt: "2026-12-24T17:20:06Z",
-      }),
     ];
 
     const scopes = [
@@ -305,26 +292,22 @@ describe("@partition canvas-layout DAG engine", () => {
     ];
 
     // Active mode + orchestrated scope keeps executing solo cloudflare-page visible,
-    // alongside the synthesized multi-peer host cluster (4 meego-all) and ensemble cluster (2 workers)
+    // alongside the synthesized multi-peer host cluster (4 meego-all)
     const activeOrch = buildCanvasGraph(topics, EMPTY_FILTERS, {
       mode: "active",
       boardScope: "orchestrated",
       scopes,
     });
-    expect(activeOrch.clusters).toHaveLength(3);
+    expect(activeOrch.clusters).toHaveLength(2);
     const hostCluster = activeOrch.clusters.find((c) =>
       c.id.includes("agy-10de8786"),
     )!;
     expect(hostCluster.isSyntheticHost).toBe(true);
     expect(hostCluster.rollup.counts.total).toBe(4);
-    const ensCluster = activeOrch.clusters.find((c) =>
-      c.id.includes("ensemble:run_9ccf15a3"),
-    )!;
-    expect(ensCluster.root.displayTitle).toBe("Ensemble · run_9ccf15a3");
     expect(
       activeOrch.clusters.some((c) => c.id.includes("agy-other")),
     ).toBe(true);
-    expect(activeOrch.counts.runningNodes).toBe(7);
+    expect(activeOrch.counts.runningNodes).toBe(5);
     expect(
       activeOrch.nodes.some((n) => n.kind === "board"),
     ).toBe(false);
@@ -336,7 +319,7 @@ describe("@partition canvas-layout DAG engine", () => {
       boardScope: "roots",
       scopes,
     });
-    expect(activeRoots.clusters).toHaveLength(3);
+    expect(activeRoots.clusters).toHaveLength(2);
     const singlePeerCluster = activeRoots.clusters.find((c) =>
       c.id.includes("agy-other"),
     )!;

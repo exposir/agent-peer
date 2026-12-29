@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:http、./peer-store.mjs、./topic-summarizer.mjs、./ops.mjs、./ops-control.mjs 与 ./sse-static.mjs 传输层
-// [OUTPUT]: 导出 createServer 本地回环绑定 HTTP 服务工厂，校验 Host/Origin 与全量 POST CSRF，路由 /api/* 查询、交互控制面动作、运维 POST 后探针失效与强制对账、ops-error 广播与前端静态资产
+// [OUTPUT]: 导出 createServer 本地回环绑定 HTTP 服务工厂，校验 Host/Origin 与全量 POST CSRF，路由 /api/* 查询、交互控制面动作、运维 POST 后探针失效与强制对账、ops-error 广播（拒绝 Ensemble 托管话题摘要入队）与前端静态资产
 // [POS]: dashboard/src 的 HTTP API 网关与生命周期入口，被 CLI（bin/peer-dashboard.mjs）与 Electron 主进程嵌入调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -25,6 +25,7 @@ import {
   DEFAULT_PEER_HOME,
   PeerStore,
   PeerStoreError,
+  isEnsembleManagedTopicName,
   validRawFileName,
   validTopicName,
 } from "./peer-store.mjs";
@@ -342,7 +343,10 @@ async function handleApi(req, res, requestUrl, context) {
     assertPost(req);
     const body = await readJsonBody(req);
     const rawTopics = Array.isArray(body?.topics) ? body.topics : [];
-    const valid = rawTopics.filter((name) => validTopicName(String(name || "")));
+    const valid = rawTopics.filter((name) => {
+      const value = String(name || "");
+      return validTopicName(value) && !isEnsembleManagedTopicName(value);
+    });
     const force = Boolean(body?.force);
     const queued = context.summarizer
       ? context.summarizer.enqueue(valid.slice(0, 30), { force })

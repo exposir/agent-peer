@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 ./store-parsers.mjs、./proc-inspector.mjs、./board-reader.mjs、./log-parser.mjs、./topic-summarizer.mjs 与 PeerStore 注入的 worktree 物理探针
-// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，结合物理探针区分 pending/branch-only/orphaned/unknown，按语义时间源计算 updatedAt，解析 fork_meta 输出 inheritFrom/readonly/sandboxMode 并在 meta.created 缺失时回落 fork_meta.created，兼容 .log.gz 压缩轮次并导出每轮 mtimeMs 精简数组 roundTimes）
+// [OUTPUT]: 导出 topicCollectorMethods（getScopes、getResourceLocks 与 _collectTopic 单话题状态合成器，排除 Ensemble 托管话题与作用域，结合物理探针区分 pending/branch-only/orphaned/unknown，按语义时间源计算 updatedAt，解析 fork_meta 输出 inheritFrom/readonly/sandboxMode 并在 meta.created 缺失时回落 fork_meta.created，兼容 .log.gz 压缩轮次并导出每轮 mtimeMs 精简数组 roundTimes）
 // [POS]: dashboard/src 的单话题元数据、死锁/超时/失败分类、AI 摘要指纹与轮次归档采集层
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -21,6 +21,10 @@ import {
   assertTopicName,
   compactPreview,
   integerOrNull,
+  isEnsembleManagedCwd,
+  isEnsembleManagedScope,
+  isEnsembleManagedTopic,
+  isEnsembleManagedTopicName,
   isoOrNull,
   nonEmptyLines,
   numberOrNull,
@@ -57,6 +61,7 @@ export const topicCollectorMethods = {
     const entries = await readdirOrEmpty(root);
     const scopes = [];
     for (const entry of entries.filter((item) => item.isDirectory())) {
+      if (isEnsembleManagedScope(entry.name)) continue;
       const dir = path.join(root, entry.name);
       const files = await readdirOrEmpty(dir);
       const current = {};
@@ -100,11 +105,13 @@ export const topicCollectorMethods = {
           process = null;
         }
       }
+      const topic = trimOrNull(await readText(path.join(dir, "topic")));
+      if (isEnsembleManagedTopicName(topic)) continue;
       locks.push({
         resource: entry.name,
         pid,
         alive: Boolean(process && !process.zombie),
-        topic: trimOrNull(await readText(path.join(dir, "topic"))),
+        topic,
       });
     }
     return locks.sort((left, right) => left.resource.localeCompare(right.resource));
@@ -112,6 +119,9 @@ export const topicCollectorMethods = {
 
   async _collectTopic(topic, options = {}) {
     assertTopicName(topic);
+    if (isEnsembleManagedTopicName(topic)) {
+      throw new PeerStoreError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
+    }
     const dir = this.topicDir(topic);
     const dirStat = await statOrNull(dir);
     if (!dirStat || !dirStat.isDirectory()) {
@@ -200,6 +210,17 @@ export const topicCollectorMethods = {
       trimOrNull(info.agent) ||
       (rawAgent && rawAgent !== "unknown" ? rawAgent : null);
     const cwd = trimOrNull(meta.cwd) || trimOrNull(info.cwd);
+    const stateCwd = trimOrNull(topicState?.cwd);
+    const stateWorktree = trimOrNull(topicState?.worktree);
+    if (
+      isEnsembleManagedCwd(cwd) ||
+      isEnsembleManagedCwd(stateCwd) ||
+      isEnsembleManagedCwd(trimOrNull(worktreeKv.path)) ||
+      isEnsembleManagedCwd(stateWorktree) ||
+      isEnsembleManagedTopic(topic, cwd || stateCwd)
+    ) {
+      throw new PeerStoreError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
+    }
     const session = trimOrNull(meta.session);
     const created = trimOrNull(meta.created) || trimOrNull(forkKv.created);
     const repoName = cwd

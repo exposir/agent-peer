@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:child_process、node:fs/promises、./peer-store.mjs 的 PeerStore 与 isPeerScriptCommand
-// [OUTPUT]: 导出 OpsError、detectPeerSh、clearDeadlock、clearDeadlocks、stopRound、killChild、runGcPreview 与 runGcExecute
+// [OUTPUT]: 导出 OpsError、detectPeerSh、clearDeadlock、clearDeadlocks（排除 Ensemble 托管话题）、stopRound、killChild、runGcPreview 与 runGcExecute
 // [POS]: dashboard/src 的受控运维写操作执行层，在校验锁归属与进程命令行指纹后执行解锁、停轮次、杀子进程与 GC
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -12,6 +12,7 @@ import path from "node:path";
 
 import {
   PeerStore,
+  isEnsembleManagedTopicName,
   isPeerScriptCommand,
   validTopicName,
 } from "./peer-store.mjs";
@@ -226,6 +227,9 @@ export async function stopRound(options = {}) {
   if (!validTopicName(topic)) {
     throw new OpsError("invalid topic", 400, "INVALID_TOPIC");
   }
+  if (isEnsembleManagedTopicName(topic)) {
+    throw new OpsError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
+  }
   const store =
     options.store ||
     new PeerStore({
@@ -260,6 +264,9 @@ export async function killChild(options = {}) {
   const pid = positivePid(options.pid);
   if (!validTopicName(topic)) {
     throw new OpsError("invalid topic", 400, "INVALID_TOPIC");
+  }
+  if (isEnsembleManagedTopicName(topic)) {
+    throw new OpsError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
   }
   if (!pid) {
     throw new OpsError("pid must be a positive integer", 400, "INVALID_PID");
@@ -378,6 +385,9 @@ export async function clearDeadlock(options = {}) {
   const topic = options.topic;
   if (!validTopicName(topic)) {
     throw new OpsError("invalid topic", 400, "INVALID_TOPIC");
+  }
+  if (isEnsembleManagedTopicName(topic)) {
+    throw new OpsError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
   }
   const store =
     options.store ||
@@ -603,7 +613,11 @@ export async function clearDeadlocks(options = {}) {
   } else if (options.all === true) {
     const overview = await store.getOverview();
     topics = overview.topics
-      .filter((topic) => topic.status === "deadlock")
+      .filter(
+        (topic) =>
+          topic.status === "deadlock" &&
+          !isEnsembleManagedTopicName(topic.name),
+      )
       .map((topic) => topic.name);
   } else {
     throw new OpsError(

@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:crypto、./store-parsers.mjs、./proc-inspector.mjs、./worktree-prober.mjs 及 topic-collector/raw-tail/overview-snapshot/orchestration-* 方法簇
-// [OUTPUT]: 导出 PeerStore 核心状态引擎（含实例级 bootId 重启纪元、worktree 物理探针、强制核验与快照超时保护）及全部公共解析器、进程探针与常量重导出契约
+// [OUTPUT]: 导出 PeerStore 核心状态引擎（含实例级 bootId 重启纪元、worktree 物理探针、强制核验、快照超时保护与 Ensemble 托管话题访问拦截）及全部公共解析器、进程探针与常量重导出契约
 // [POS]: dashboard/src 的存储门面与 fs.watch 自愈事件总线枢纽，聚合话题采集、增量快照、日志流与编排图能力
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -31,6 +31,10 @@ import {
   assertRawFileName,
   assertTopicName,
   integerOrNull,
+  isEnsembleManagedCwd,
+  isEnsembleManagedScope,
+  isEnsembleManagedTopic,
+  isEnsembleManagedTopicName,
   parseKeyValue,
   parsePlanMarkdown,
   parseTimestampMs,
@@ -52,6 +56,10 @@ export {
   RAW_TAIL_CHARS,
   STALLED_THRESHOLD_SEC,
   createProcInspector,
+  isEnsembleManagedCwd,
+  isEnsembleManagedScope,
+  isEnsembleManagedTopic,
+  isEnsembleManagedTopicName,
   isPeerScriptCommand,
   normalizeProcInspector,
   parsePlanMarkdown,
@@ -196,6 +204,7 @@ export class PeerStore {
       const base = path.basename(rel);
       const topic = base.endsWith(".json") ? base.slice(0, -5) : "";
       if (topic && validTopicName(topic)) {
+        if (isEnsembleManagedTopicName(topic)) return;
         this._dirtyTopics.add(topic);
         this._scheduleNotify();
         return;
@@ -205,6 +214,7 @@ export class PeerStore {
       const rest = rel.slice("topics/".length);
       const firstSep = rest.indexOf("/");
       const topic = firstSep >= 0 ? rest.slice(0, firstSep) : rest;
+      if (topic && isEnsembleManagedTopicName(topic)) return;
       if (topic && validTopicName(topic)) {
         this._dirtyTopics.add(topic);
         for (const [key, cached] of this._orchCache.entries()) {
@@ -218,6 +228,11 @@ export class PeerStore {
       } else {
         this._topicsDirDirty = true;
       }
+    } else if (rel === "current" || rel.startsWith("current/")) {
+      const rest = rel.slice("current/".length);
+      const scope = rest.split("/")[0];
+      if (scope && isEnsembleManagedScope(scope)) return;
+      this._metaDirty = true;
     } else {
       this._metaDirty = true;
     }
@@ -355,7 +370,11 @@ export class PeerStore {
   }
 
   rawDir(topic) {
-    return path.join(this.topicDir(topic), "raw");
+    const dir = path.join(this.topicDir(topic), "raw");
+    if (isEnsembleManagedTopicName(topic)) {
+      throw new PeerStoreError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
+    }
+    return dir;
   }
 
   rawFile(topic, file) {
@@ -465,7 +484,14 @@ export class PeerStore {
       const parent = trimOrNull(
         await readText(path.join(this.topicDir(current), "parent")),
       );
-      if (!parent || !validTopicName(parent) || visited.has(parent)) break;
+      if (
+        !parent ||
+        !validTopicName(parent) ||
+        isEnsembleManagedTopicName(parent) ||
+        visited.has(parent)
+      ) {
+        break;
+      }
       const parentStat = await statOrNull(this.topicDir(parent));
       if (!parentStat?.isDirectory()) break;
       visited.add(parent);

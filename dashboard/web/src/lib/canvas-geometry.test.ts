@@ -12,7 +12,7 @@ import {
 } from "./canvas-geometry";
 
 describe("canvas-geometry", () => {
-  it("synthesizes host and ensemble families with accurate status precedence and usage rollup", () => {
+  it("synthesizes host families with accurate status precedence and usage rollup", () => {
     const w1 = makeTopic("codex-20261224-100000", "idle", {
       updatedAt: "2026-12-24T10:05:00.000Z",
       usage: {
@@ -59,18 +59,18 @@ describe("canvas-geometry", () => {
     expect(host.rollup.usage?.totalTokens).toBe(2100);
     expect(host.rollup.usage?.costUsd).toBe(0.2);
 
-    const ensemble = synthesizeHostFamily(
+    const single = synthesizeHostFamily(
       {
-        key: "ensemble-run1",
-        hostAgent: "ensemble",
-        label: "Ensemble · run1",
-        shortLabel: "ensemble",
+        key: "claude-sess1",
+        hostAgent: "claude",
+        label: "主 Agent · claude",
+        shortLabel: "claude",
         repoLabel: null,
       },
       [makeTopic("w-fail", "failed")],
     );
-    expect(ensemble.root.displaySummary).toBe("同 worktree 运行 1 路队员");
-    expect(ensemble.rollup.effectiveStatus).toBe("failed");
+    expect(single.root.displaySummary).toBe("主会话派发 1 路子 peer");
+    expect(single.rollup.effectiveStatus).toBe("failed");
   });
 
   it("sorts branch children deterministically by numeric .bN sequence before timestamps", () => {

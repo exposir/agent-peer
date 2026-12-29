@@ -1,11 +1,10 @@
 // [INPUT]: 依赖 ../types 的 ScopeState 与 TopicSummary
-// [OUTPUT]: 导出 buildScopeLookup 与 resolveTopicHost，从作用域映射、worktree 路径识别宿主主会话（Claude/Codex/AGY/Ensemble 等）
+// [OUTPUT]: 导出 buildScopeLookup 与 resolveTopicHost，从作用域映射识别宿主主会话（Claude/Codex/AGY/Qoder/DST/Pi/OpenCode）
 // [POS]: dashboard/web/src/lib 的宿主 Agent 归属推断器，驱动 Canvas 宿主簇合成与 Inspector 宿主来源展示
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import type { ScopeState, TopicSummary } from "../types";
 
-const ENSEMBLE_WT_RE = /\/\.ensemble\/worktrees\/([^/]+)$/;
 const UUID_PREFIX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
 
 export interface HostCoordinatorSpec {
@@ -23,7 +22,6 @@ export function buildScopeLookup(
   if (!scopes) return map;
   for (const sc of scopes) {
     if (!sc?.scope || sc.scope === "default") continue;
-    if (sc.scope.startsWith("ensemble-run_")) continue;
     for (const name of sc.topics || []) {
       if (name && !map.has(name)) map.set(name, sc.scope);
     }
@@ -87,19 +85,6 @@ export function resolveTopicHost(
       shortLabel,
       repoLabel: topic.repoName || null,
     };
-  }
-  if (topic.name.startsWith("ens-run_") && topic.cwd) {
-    const match = ENSEMBLE_WT_RE.exec(topic.cwd.replace(/[\\/]+$/, ""));
-    if (match) {
-      const runId = match[1];
-      return {
-        key: `ensemble:${runId}`,
-        hostAgent: "ensemble",
-        label: `Ensemble · ${runId}`,
-        shortLabel: `ensemble · ${runId}`,
-        repoLabel: runId,
-      };
-    }
   }
   return null;
 }

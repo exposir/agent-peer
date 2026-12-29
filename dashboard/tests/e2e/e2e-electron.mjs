@@ -141,27 +141,7 @@ async function createFixturePeerHome() {
     `${agyTopics[2][0]}\n`,
   );
 
-  // 3) 2 Ensemble workers sharing /Users/expo/.ensemble/worktrees/run_9ccf15a3
-  for (const [name, goal] of [
-    ["ens-run_aaa111", "采集系统可升级工具链"],
-    ["ens-run_bbb222", "对抗核验升级建议"],
-  ]) {
-    await writeFile(
-      path.join(peerHome, "topics", name, "meta"),
-      `agent=claude\nsession=s-${name}\ncwd=/Users/expo/.ensemble/worktrees/run_9ccf15a3\ncreated=2026-12-24 17:15:00 CST\n`,
-    );
-    await writeFile(
-      path.join(peerHome, "topics", name, "state.json"),
-      JSON.stringify({ topic: name, agent: "claude", cwd: "/Users/expo/.ensemble/worktrees/run_9ccf15a3", status: "running", goal }),
-    );
-    await writeFile(
-      path.join(peerHome, "topics", name, "raw", "001-claude.log"),
-      `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: goal }] } })}\n`,
-    );
-    await mkRunningLock(name, "claude", "/Users/expo/.ensemble/worktrees/run_9ccf15a3");
-  }
-
-  // 4) Single-peer host-dispatched running topic (Claude Code UUID scope, like `黑客与画家`)
+  // 3) Single-peer host-dispatched running topic (Claude Code UUID scope, like `黑客与画家`)
   await writeFile(
     path.join(peerHome, "topics", "claude-20261224-165918", "meta"),
     `agent=claude\nsession=s-solo\ncwd=/tmp/repos/cloudflare-page\ncreated=2026-12-24 16:59:18 CST\n`,
@@ -805,13 +785,13 @@ async function run() {
       await waitUntil(win, `Boolean(document.querySelector('[data-peer-canvas]'))`, 5000, "CanvasView mounted");
       await sleep(220);
 
-      // P2-04: Ensemble title has zero duplication
+      // P2-04: Cluster titles have zero run_* duplication
       const clusterTitles = await win.webContents.executeJavaScript(
         `[...document.querySelectorAll('.canvas-cluster-title')].map((el) => el.textContent?.trim())`,
       );
       assert(
-        !clusterTitles.some((t) => t && t.includes("run_9ccf15a3 · run_9ccf15a3")),
-        `Duplicate ensemble title: ${JSON.stringify(clusterTitles)}`,
+        !clusterTitles.some((t) => t && /(run_[0-9a-f]+)(?: · \1)/.test(t)),
+        `Duplicate cluster title: ${JSON.stringify(clusterTitles)}`,
       );
 
       // Worker 1 click + Turn-1 running hides `meta 缺失`
@@ -980,7 +960,7 @@ async function run() {
           ])
         `);
       const before = await snap();
-      for (const topic of ["claude-20261224-171301", "claude-20261224-171258", "ens-run_bbb222"]) {
+      for (const topic of ["claude-20261224-171301", "claude-20261224-171258"]) {
         await fs.appendFile(
           path.join(peerHome, "topics", topic, "raw", "001-claude.log"),
           `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "tick" }] } })}\n`,
@@ -995,13 +975,13 @@ async function run() {
     // P1-04: TopBar search (/ shortcut, filter-status reset, Escape clear, Canvas empty state, 含子Peer)
     // =========================================================================
     await recordCase("P1-04:topbar-filters-shortcuts-and-canvas-empty", async () => {
-      // Active mode + 含子Peer keeps executing solo cloudflare-page visible (4 active clusters);
+      // Active mode + 含子Peer keeps executing solo cloudflare-page visible (3 active clusters);
       // Recent mode + 含子Peer hides non-orchestrated solo topics compared with 主任务.
       await clickPoint(win, await getRect(win, '[data-board-scope="orchestrated"]'));
       await sleep(100);
       assert(
-        (await win.webContents.executeJavaScript(`Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`)) === 4,
-        "Canvas active + 含子Peer expected 4 executing clusters",
+        (await win.webContents.executeJavaScript(`Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`)) === 3,
+        "Canvas active + 含子Peer expected 3 executing clusters",
       );
       await clickPoint(win, await getRect(win, '[data-canvas-mode-btn="recent"]'));
       await sleep(100);
@@ -1020,8 +1000,8 @@ async function run() {
       await clickPoint(win, await getRect(win, '[data-canvas-mode-btn="active"]'));
       await sleep(100);
       assert(
-        (await win.webContents.executeJavaScript(`Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`)) === 4,
-        "Canvas 主任务 expected 4 clusters",
+        (await win.webContents.executeJavaScript(`Number(document.querySelector('[data-peer-canvas]')?.getAttribute('data-canvas-clusters'))`)) === 3,
+        "Canvas 主任务 expected 3 clusters",
       );
 
       // `/` focuses search input; unmatched query triggers Canvas empty state; Escape clears query

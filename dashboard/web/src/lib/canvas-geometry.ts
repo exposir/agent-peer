@@ -336,13 +336,9 @@ export function synthesizeHostFamily(
       ? `${spec.label} · ${spec.repoLabel}`
       : spec.label;
   const displaySummary =
-    spec.hostAgent === "ensemble"
-      ? ordered.length === 1
-        ? "同 worktree 运行 1 路队员"
-        : `同 worktree 并发运行 ${ordered.length} 路队员`
-      : ordered.length === 1
-        ? "主会话派发 1 路子 peer"
-        : `主会话并发派发 ${ordered.length} 路子 peer`;
+    ordered.length === 1
+      ? "主会话派发 1 路子 peer"
+      : `主会话并发派发 ${ordered.length} 路子 peer`;
   const primaryWorker =
     ordered.find((w) => isActiveFamilyStatus(w.status)) || ordered[ordered.length - 1];
 

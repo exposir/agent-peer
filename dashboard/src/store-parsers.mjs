@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:fs/promises、node:os、node:path 标准库
-// [OUTPUT]: 导出话题/日志名校验、PeerStoreError、KV/State/Usage/Transcript/Plan/Timestamp 解析器、压缩日志基名助手与磁盘容错读取辅助
+// [OUTPUT]: 导出话题/日志名校验、PeerStoreError、Ensemble 托管话题与作用域唯一真源判定谓词、KV/State/Usage/Transcript/Plan/Timestamp 解析器、压缩日志基名助手与磁盘容错读取辅助
 // [POS]: dashboard/src 的纯函数解析与基础常量层，无有状态依赖，供全部存储与编排子模块复用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -16,6 +16,35 @@ export const TOPIC_RE = /^[A-Za-z0-9._-]+$/;
 export const LOG_RE = /^\d+-[A-Za-z0-9._-]+\.log(?:\.gz)?$/;
 export const ANSI_RE = /\x1B\[[0-9;?]*[ -/]*[@-~]/g;
 export const PEER_STATES = new Set(["waiting", "needs_you", "verified", "merged", "closed"]);
+export const ENSEMBLE_TOPIC_PREFIX = "ens-run_";
+export const ENSEMBLE_SCOPE_PREFIXES = Object.freeze([
+  "ensemble-run_",
+  "ensemble-",
+]);
+export const ENSEMBLE_WORKTREE_MARKER = "/.ensemble/worktrees/";
+
+// Single source of truth for Agent Ensemble managed objects. Every dashboard
+// scan, aggregation, cache, route and control-plane path consults these so
+// mirrored /peer topics and scopes never surface in the pure peer dashboard.
+export function isEnsembleManagedTopicName(name) {
+  return typeof name === "string" && name.startsWith(ENSEMBLE_TOPIC_PREFIX);
+}
+
+export function isEnsembleManagedCwd(cwd) {
+  if (typeof cwd !== "string" || !cwd.trim()) return false;
+  return cwd.replace(/\\/g, "/").includes(ENSEMBLE_WORKTREE_MARKER);
+}
+
+export function isEnsembleManagedScope(scope) {
+  return (
+    typeof scope === "string" &&
+    ENSEMBLE_SCOPE_PREFIXES.some((prefix) => scope.startsWith(prefix))
+  );
+}
+
+export function isEnsembleManagedTopic(name, cwd = null) {
+  return isEnsembleManagedTopicName(name) || isEnsembleManagedCwd(cwd);
+}
 
 export function stripGzipSuffix(name) {
   const text = String(name ?? "");

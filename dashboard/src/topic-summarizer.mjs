@@ -1,11 +1,13 @@
-// [INPUT]: 依赖 node:fs/promises、本地 Magpie 网关接口与话题 meta/task/transcript/state 文件
-// [OUTPUT]: 导出 TopicSummarizer、extractFallbackSummary、buildSummaryFingerprint 与缓存文件读写辅助
+// [INPUT]: 依赖 node:fs/promises、本地 Magpie 网关接口、./store-parsers.mjs 的 Ensemble 托管话题判定与话题 meta/task/transcript/state 文件
+// [OUTPUT]: 导出 TopicSummarizer、extractFallbackSummary、buildSummaryFingerprint 与缓存文件读写辅助（摘要队列排除 Ensemble 托管话题）
 // [POS]: dashboard/src 的话题双层语义摘要引擎，提供零延迟本地规则兜底摘要与后台指纹驱动的 AI 标题/摘要生成
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+
+import { isEnsembleManagedTopicName } from "./store-parsers.mjs";
 
 const DEFAULT_MAGPIE_BASE_URL = "http://127.0.0.1:3426";
 const DEFAULT_CLAUDE_MODEL = "group/deepseek1214[1m]";
@@ -370,6 +372,7 @@ export class TopicSummarizer {
     for (const raw of topics) {
       const name = String(raw || "").trim();
       if (!name) continue;
+      if (isEnsembleManagedTopicName(name)) continue;
       if (this._inFlight.has(name)) continue;
       if (!force) {
         if (this._queuedSet.has(name)) continue;

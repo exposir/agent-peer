@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 node:path、./board-reader.mjs 的 parseUsageEntries 与 ./store-parsers.mjs 解析辅助
-// [OUTPUT]: 导出编排常量/并发峰值统计器及 orchestrationNodeMethods（collectFamilyNames 与 _collectOrchestrationNode，.log.gz 轮次沿用去压缩后缀的 .answer/.err/.quota 旁路文件）
+// [INPUT]: 依赖 node:path、./board-reader.mjs 的 parseUsageEntries 与 ./store-parsers.mjs 解析辅助及 Ensemble 托管话题判定
+// [OUTPUT]: 导出编排常量/并发峰值统计器及 orchestrationNodeMethods（collectFamilyNames 排除 Ensemble 托管成员，_collectOrchestrationNode 采集单节点轮次时间跨度，.log.gz 轮次沿用去压缩后缀的 .answer/.err/.quota 旁路文件）
 // [POS]: dashboard/src 的编排家族拓扑发现与单节点轮次时间跨度采集层，供 orchestration-flow.mjs 组装全局编排图
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { parseUsageEntries } from "./board-reader.mjs";
 import {
+  isEnsembleManagedTopicName,
   isoOrNull,
   parseTimestampMs,
   parseTranscript,
@@ -106,8 +107,13 @@ export const orchestrationNodeMethods = {
 
     // O(1)-syscall fast path: reuse in-memory _topicSummaries when populated & clean!
     if (this._topicSummaries.size > 0 && !this._topicsDirDirty) {
-      nameSet = new Set(this._topicSummaries.keys());
+      nameSet = new Set(
+        [...this._topicSummaries.keys()].filter(
+          (name) => !isEnsembleManagedTopicName(name),
+        ),
+      );
       for (const [name, item] of this._topicSummaries.entries()) {
+        if (isEnsembleManagedTopicName(name)) continue;
         if (name === rootTopic) {
           parentByName.set(name, null);
         } else {
@@ -119,7 +125,12 @@ export const orchestrationNodeMethods = {
       const topicsRoot = path.join(this.peerHome, "topics");
       const entries = await readdirOrEmpty(topicsRoot);
       const names = entries
-        .filter((entry) => entry.isDirectory() && validTopicName(entry.name))
+        .filter(
+          (entry) =>
+            entry.isDirectory() &&
+            validTopicName(entry.name) &&
+            !isEnsembleManagedTopicName(entry.name),
+        )
         .map((entry) => entry.name);
       nameSet = new Set(names);
       await Promise.all(
@@ -145,6 +156,7 @@ export const orchestrationNodeMethods = {
       if (parent) addChild(parent, name);
     }
     for (const branch of rootSummary.branches || []) {
+      if (isEnsembleManagedTopicName(branch)) continue;
       if (nameSet.has(branch)) addChild(rootTopic, branch);
     }
     const family = new Set([rootTopic]);

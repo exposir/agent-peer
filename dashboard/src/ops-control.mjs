@@ -1,5 +1,5 @@
 // [INPUT]: 依赖 node:child_process、node:fs、node:os、node:path 与 ./ops.mjs 的 OpsError/detectPeerSh 及 ./peer-store.mjs
-// [OUTPUT]: 导出 askTopic（按话题 scope 受并发约束地异步派发续聊并回推异步失败）、mergeTopic（单支/全量未合入归档与着陆）及 dropTopic（安全丢弃分支）
+// [OUTPUT]: 导出 askTopic（按话题 scope 受并发约束地异步派发续聊并回推异步失败）、mergeTopic（单支/全量未合入归档与着陆）及 dropTopic（安全丢弃分支），只读门面统一拒绝 Ensemble 托管话题
 // [POS]: dashboard/src 的交互控制面执行层，打通看板从只读观测到直接调度续聊、合入与回收分支的产品闭环
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -9,7 +9,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { OpsError, detectPeerSh } from "./ops.mjs";
-import { PeerStore, validTopicName } from "./peer-store.mjs";
+import {
+  PeerStore,
+  isEnsembleManagedTopicName,
+  validTopicName,
+} from "./peer-store.mjs";
 
 const MAX_MESSAGE_CHARS = 32 * 1024;
 const SAFE_MODEL_RE = /^[A-Za-z0-9._:/#[\]@-]+$/;
@@ -135,6 +139,9 @@ export async function askTopic(options = {}) {
   const topic = String(options.topic ?? "").trim();
   if (!validTopicName(topic)) {
     throw new OpsError("invalid topic name", 400, "INVALID_TOPIC");
+  }
+  if (isEnsembleManagedTopicName(topic)) {
+    throw new OpsError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
   }
   const message = typeof options.message === "string" ? options.message : "";
   if (!message.trim()) {
@@ -281,6 +288,9 @@ export async function mergeTopic(options = {}) {
   if (!validTopicName(topic)) {
     throw new OpsError("invalid topic name", 400, "INVALID_TOPIC");
   }
+  if (isEnsembleManagedTopicName(topic)) {
+    throw new OpsError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
+  }
   const { store, peerHome, peerSh } = resolveRuntime(options);
   const detail = await store.getTopic(topic);
   const unmerged = options.unmerged === true;
@@ -327,6 +337,9 @@ export async function dropTopic(options = {}) {
   const topic = String(options.topic ?? "").trim();
   if (!validTopicName(topic)) {
     throw new OpsError("invalid topic name", 400, "INVALID_TOPIC");
+  }
+  if (isEnsembleManagedTopicName(topic)) {
+    throw new OpsError(`topic not found: ${topic}`, 404, "TOPIC_NOT_FOUND");
   }
   const { store, peerHome, peerSh } = resolveRuntime(options);
   const detail = await store.getTopic(topic);

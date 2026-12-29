@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 node:path、./board-reader.mjs、./store-parsers.mjs 与 ./orchestration-node.mjs 的并发/构件辅助
-// [OUTPUT]: 导出 orchestrationFlowMethods（getOrchestration 多轮次波次/边/死锁/阶段合成器与 getOrchestrationSnapshot 缓存，透传 convergeState 三态与节点家族 effectiveStatus）
+// [INPUT]: 依赖 node:path、./board-reader.mjs、./store-parsers.mjs（含 Ensemble 托管话题判定）与 ./orchestration-node.mjs 的并发/构件辅助
+// [OUTPUT]: 导出 orchestrationFlowMethods（getOrchestration 多轮次波次/边/死锁/阶段合成器与 getOrchestrationSnapshot 缓存，透传 convergeState 三态与节点家族 effectiveStatus，排除 Ensemble 托管话题）
 // [POS]: dashboard/src 的编排全链路 DAG/波次/黑板证据合成引擎，驱动前端 Flow 编排视图与主任务实时进展推导
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -18,6 +18,8 @@ import {
   aggregateUsage,
   assertTopicName,
   compactPreview,
+  isEnsembleManagedTopic,
+  isEnsembleManagedTopicName,
   parsePlanMarkdown,
   parseTimestampMs,
   readText,
@@ -79,7 +81,9 @@ export const orchestrationFlowMethods = {
     const rootRecord =
       rootTopic === topic ? requestedRecord : await this._collectTopic(rootTopic);
     const rootSummary = rootRecord.summary;
-    const familyNames = await this.collectFamilyNames(rootTopic, rootSummary);
+    const familyNames = (await this.collectFamilyNames(rootTopic, rootSummary)).filter(
+      (name) => !isEnsembleManagedTopicName(name),
+    );
     if (!familyNames.includes(topic)) familyNames.push(topic);
 
     const records = await Promise.all(
@@ -93,7 +97,12 @@ export const orchestrationFlowMethods = {
         }
       }),
     );
-    const validRecords = records.filter(Boolean);
+    const validRecords = records
+      .filter(Boolean)
+      .filter(
+        (record) =>
+          !isEnsembleManagedTopic(record.summary.name, record.summary.cwd),
+      );
 
     const rootDir = rootRecord.dir;
     const [planText, board, artifacts] = await Promise.all([
