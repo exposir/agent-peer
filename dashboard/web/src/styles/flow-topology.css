@@ -263,6 +263,7 @@
 .flow-node-status-main {
   display: inline-flex;
   min-width: 0;
+  overflow: hidden;
   align-items: center;
   gap: 4px;
 }

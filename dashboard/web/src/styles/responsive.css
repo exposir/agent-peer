@@ -103,7 +103,10 @@
     display: none;
   }
 
-  .flow-lane {
-    grid-template-columns: 112px minmax(0, 1fr);
+  .flow-lane-label,
+  .flow-ruler-label {
+    width: 112px;
+    min-width: 112px;
+    flex-basis: 112px;
   }
 }

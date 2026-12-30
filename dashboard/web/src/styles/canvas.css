@@ -359,7 +359,8 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
+  overflow: hidden;
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
   border-radius: 10px;
@@ -455,18 +456,22 @@
 
 .canvas-node-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px 6px;
 }
 
 .canvas-node-agent {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 4px;
-  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
   color: var(--subtle-foreground);
   font-size: 10px;
+  line-height: 1.25;
 }
 
 .canvas-node-title {
@@ -523,6 +528,10 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

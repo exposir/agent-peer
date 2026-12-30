@@ -185,9 +185,9 @@ export interface RawClusterLayout {
 }
 
 export const ROOT_W = 286;
-export const ROOT_H = 134;
+export const ROOT_H = 148;
 export const CHILD_W = 264;
-export const CHILD_H = 104;
+export const CHILD_H = 118;
 export const BOARD_W = 212;
 export const BOARD_H = 114;
 export const TASK_W = 208;
@@ -211,9 +211,9 @@ export const ZONE_PAD_TOP = 6;
 export const ZONE_PAD_BOTTOM = 8;
 
 export const SWIMLANE_HEADER_W = 204;
-export const SWIMLANE_NODE_W = 204;
-export const SWIMLANE_NODE_H = 78;
-export const SWIMLANE_LANE_H = 104;
+export const SWIMLANE_NODE_W = 228;
+export const SWIMLANE_NODE_H = 124;
+export const SWIMLANE_LANE_H = 148;
 export const SWIMLANE_LANE_GAP = 12;
 export const SWIMLANE_COL_GAP = 44;
 export const SWIMLANE_TRACK_OFFSET = 24;

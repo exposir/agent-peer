@@ -856,13 +856,16 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
     const rootCard = container.querySelector(
       '[data-canvas-node="model-root"]',
     ) as HTMLElement;
+    const rootAgentEl = rootCard.querySelector(".canvas-node-agent");
     expect(
       within(rootCard).getByText("agy · gemini-4-neon-high"),
     ).toBeVisible();
-    expect(rootCard.querySelector(".canvas-node-agent")).toHaveAttribute(
+    expect(rootAgentEl).toHaveAttribute(
       "title",
       "agy · gemini-4-neon-high",
     );
+    // Dedicated identity row outside .canvas-node-head prevents overlapping mode/round chips
+    expect(rootCard.querySelector(".canvas-node-head .canvas-node-agent")).toBeNull();
     const childCard = container.querySelector(
       '[data-canvas-node="model-root.b1"]',
     ) as HTMLElement;
@@ -873,8 +876,15 @@ describe("@partition CanvasView infinite orchestration whiteboard", () => {
       "title",
       "claude · group/claude-opus-5-5",
     );
+    expect(childCard.querySelector(".canvas-node-head .canvas-node-agent")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: /时序泳道/ }));
+    const swimlaneNodes = container.querySelectorAll("[data-canvas-swimlane-node]");
+    expect(swimlaneNodes.length).toBeGreaterThan(0);
+    for (const nodeEl of swimlaneNodes) {
+      expect(nodeEl.querySelector(".canvas-node-agent")).not.toBeNull();
+      expect(nodeEl.querySelector(".canvas-node-head .canvas-node-agent")).toBeNull();
+    }
     const rootLane = container.querySelector(
       '[data-canvas-swimlane-lane="lane:model-root:model-root"]',
     ) as HTMLElement;

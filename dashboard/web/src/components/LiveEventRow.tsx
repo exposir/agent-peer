@@ -46,9 +46,9 @@ export function LiveEventRow({
       data-long-event={detailMetrics.long ? "true" : "false"}
       data-expanded={detailMetrics.long ? String(expanded) : "true"}
     >
-      <span className="log-event-kind">
-        <Icon className="h-3 w-3" />
-        {event.kind || "event"}
+      <span className="log-event-kind" title={event.kind || "event"}>
+        <Icon className="h-3 w-3 shrink-0" />
+        <span className="min-w-0 truncate">{event.kind || "event"}</span>
       </span>
       <div className="min-w-0 flex-1">
         {event.title && <div className="log-event-title">{event.title}</div>}

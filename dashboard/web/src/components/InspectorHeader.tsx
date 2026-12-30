@@ -162,10 +162,13 @@ export function InspectorHeader({
                 <Badge
                   tone="blue"
                   mono
+                  className="max-w-full overflow-hidden"
                   title={topic.worktreePath || topic.worktreeBranch}
                 >
-                  <GitBranch className="h-3 w-3" />
-                  worktree {topic.worktreeBranch}
+                  <GitBranch className="h-3 w-3 shrink-0" />
+                  <span className="min-w-0 truncate">
+                    worktree {topic.worktreeBranch}
+                  </span>
                 </Badge>
               )}
             </div>

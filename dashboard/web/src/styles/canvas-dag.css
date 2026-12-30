@@ -286,7 +286,7 @@
   flex-direction: column;
   justify-content: center;
   gap: 3px;
-  width: 192px;
+  width: 204px;
   height: 100%;
   padding: 0 12px;
   border-right: 1px dashed color-mix(in srgb, var(--border-strong) 76%, transparent);

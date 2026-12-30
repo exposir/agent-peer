@@ -123,8 +123,8 @@ export function FlowNodeCard({
           {primaryLabel}
         </span>
         <span className="flow-node-agent">
-          <Bot className="h-2.5 w-2.5" />
-          {node.agent || "agent?"}
+          <Bot className="h-2.5 w-2.5 shrink-0" />
+          <span className="min-w-0 truncate">{node.agent || "agent?"}</span>
         </span>
       </span>
       {displayTitle ? (

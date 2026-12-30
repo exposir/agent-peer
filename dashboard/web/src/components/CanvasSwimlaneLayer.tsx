@@ -277,22 +277,25 @@ export function CanvasSwimlaneLayer({
                       ? statusLabel(node.rollup.effectiveStatus)
                       : topicStatusLabel(topic)}
                 </Badge>
-                {chips}
               </div>
-              <span
-                className="canvas-node-agent min-w-0 max-w-[58%] truncate font-mono"
-                title={
-                  topic.model
-                    ? `${topic.agent || "?"} · ${topic.model}`
-                    : topic.agent || undefined
-                }
-              >
-                <Bot className="h-3 w-3 shrink-0" />
-                <span className="min-w-0 truncate">
-                  {topic.model
-                    ? `${topic.agent || "?"} · ${shortModelName(topic.model)}`
-                    : topic.agent || "?"}
-                </span>
+              {chips ? (
+                <div className="flex shrink-0 items-center gap-1">{chips}</div>
+              ) : null}
+            </div>
+
+            <div
+              className="canvas-node-agent font-mono"
+              title={
+                topic.model
+                  ? `${topic.agent || "?"} · ${topic.model}`
+                  : topic.agent || undefined
+              }
+            >
+              <Bot className="h-3 w-3 shrink-0" />
+              <span className="min-w-0 truncate">
+                {topic.model
+                  ? `${topic.agent || "?"} · ${shortModelName(topic.model)}`
+                  : topic.agent || "?"}
               </span>
             </div>
 
@@ -315,8 +318,10 @@ export function CanvasSwimlaneLayer({
                 {nodeTimeText(topic)}
               </span>
               {topic.worktreeBranch ? (
-                <span className="foot-chip">
-                  {shortChildLabel(topic.worktreeBranch, topic.name)}
+                <span className="foot-chip" title={topic.worktreeBranch}>
+                  <span className="min-w-0 truncate">
+                    {shortChildLabel(topic.worktreeBranch, topic.name)}
+                  </span>
                 </span>
               ) : null}
             </div>
