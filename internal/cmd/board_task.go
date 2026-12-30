@@ -74,10 +74,11 @@ func (a *App) cmdTask(args []string) int {
 	case "add":
 		vcwd := ""
 		afterRaw := ""
+		assignee := ""
 		for i := 0; i < len(args); {
 			f := args[i]
 			switch f {
-			case "--topic", "--scope", "--from", "--author", "--parent", "--after", "--depends-on", "--verify-cmd", "--verify-cwd", "--cwd", "--title":
+			case "--topic", "--scope", "--from", "--author", "--parent", "--after", "--depends-on", "--assignee", "--verify-cmd", "--verify-cwd", "--cwd", "--title":
 				if i+1 >= len(args) {
 					a.errf("peer: %s 需要参数", f)
 					return 1
@@ -99,6 +100,8 @@ func (a *App) cmdTask(args []string) int {
 					} else {
 						afterRaw = v
 					}
+				case "--assignee":
+					assignee = v
 				case "--verify-cmd":
 					verifyCmd = v
 				case "--verify-cwd", "--cwd":
@@ -182,7 +185,7 @@ func (a *App) cmdTask(args []string) int {
 			}
 		}
 		body := strings.Trim(a.readStdinIfNotTTY(), "\n")
-		newID, err := board.TaskAddDeps(a.topicDir(root), title, body, parentPtr, dependsOn, verifyCmd, vcwd, owner, bcTopicArg(a, root), false)
+		newID, err := board.TaskAddAssigned(a.topicDir(root), title, body, parentPtr, dependsOn, assignee, verifyCmd, vcwd, owner, bcTopicArg(a, root), false)
 		if err != nil {
 			return bcBoardErr(a, err)
 		}
@@ -191,10 +194,11 @@ func (a *App) cmdTask(args []string) int {
 		return 0
 
 	case "claim":
+		claimTag := ""
 		for i := 0; i < len(args); {
 			f := args[i]
 			switch f {
-			case "--topic", "--scope", "--owner", "--from":
+			case "--topic", "--scope", "--owner", "--from", "--tag":
 				if i+1 >= len(args) {
 					a.errf("peer: %s 需要参数", f)
 					return 1
@@ -208,6 +212,8 @@ func (a *App) cmdTask(args []string) int {
 					scope = v
 				case "--owner", "--from":
 					owner = v
+				case "--tag":
+					claimTag = v
 				}
 			case "--json":
 				asJSON = true
@@ -249,12 +255,15 @@ func (a *App) cmdTask(args []string) int {
 				owner = bcPeerFrom()
 			}
 		}
+		if claimTag == "" {
+			claimTag = os.Getenv("PEER_TAG")
+		}
 		var taskIDPtr *int
 		if tid != "" {
 			n, _ := strconv.Atoi(tid)
 			taskIDPtr = &n
 		}
-		task, err := board.TaskClaim(a.topicDir(root), owner, bcTopicArg(a, root), taskIDPtr)
+		task, err := board.TaskClaimFor(a.topicDir(root), owner, claimTag, bcTopicArg(a, root), taskIDPtr)
 		if err != nil {
 			return bcBoardErr(a, err)
 		}

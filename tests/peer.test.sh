@@ -1766,5 +1766,190 @@ M49C="$m49c" S49_1="$s49_1" PEER_BIN="$PEER" PEER_DISCUSS_STAGGER=0 \
 mv "$BIN/qodercli.bak49c" "$BIN/qodercli"
 expect '[[ $rc_49c -eq 0 ]] && ! grep -q "UNEXPECTED_LEAD" "$CALLS" && "$PEER" task list "$m49c" --status refuted | grep -q "T#${s49_2}"' "peercore --async --mode swarm：0 组长合成且上游 refute 自动传播下游 T#${s49_2}（rc=$rc_49c）"
 
+echo "--- 50. 声明式 DAG 图编排（assignee 亲和 + 混合沙盒 + 上游 worktree 直注 + 负面校验）---"
+# 50a. task add --assignee @impl 规范化、文本视图渲染与 --tag / PEER_TAG 亲和抢单
+"$PEER" new qoder --scope S50a --cwd "$R49" <<<"建亲和主话题" >/dev/null 2>&1
+m50a="$(cat "$PEER_HOME/current/S50a/qoder")"
+t50_a="$("$PEER" task add --topic "$m50a" --assignee "@impl" --title "Assigned Impl" <<<"只给 impl" | grep -oE 'T#[0-9]+' | head -n1 | tr -d 'T#')"
+expect '"$PEER" task list "$m50a" | grep -q -- "->@impl" && "$PEER" task show "$t50_a" --topic "$m50a" | grep -q "assignee: @impl"' "task list/show 文本视图渲染规范化后的 assignee（剥除前导 @）"
+"$PEER" task claim "$t50_a" --topic "$m50a" --owner w-rev --tag rev >/dev/null 2>&1; rc_50wrong=$?
+expect '[[ $rc_50wrong -eq 10 ]]' "非指派角色显式抢单被拒绝（rc=$rc_50wrong）"
+PEER_TAG=impl "$PEER" task claim --topic "$m50a" --owner w-impl >/dev/null 2>&1; rc_50ok=$?
+expect '[[ $rc_50ok -eq 0 ]] && "$PEER" task list "$m50a" --status claimed | grep -q "T#${t50_a}"' "匹配 PEER_TAG=impl 的成员成功认领指派任务（rc=$rc_50ok）"
+
+# 50b. 声明式混合沙盒 DAG（无需 --async，自动切事件驱动；末位 @lead + 节点 verify + 上游 worktree 直注）
+R50="$T/repo50"
+mkdir -p "$R50"
+git -C "$R50" init -q
+git -C "$R50" config user.email "test@example.com"
+git -C "$R50" config user.name "Tester"
+printf 'init\n' > "$R50/app.txt"
+git -C "$R50" add app.txt && git -C "$R50" commit -q -m "init"
+
+cp "$BIN/qodercli" "$BIN/qodercli.bak50"
+cat > "$BIN/qodercli" <<'EOF'
+#!/usr/bin/env bash
+msg=""
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-p" ]]; then msg="$a"; fi
+  prev="$a"
+done
+echo "EXEC:${PEER_TAG:-none}" >> "$CALLS"
+if [[ "${PEER_TAG:-}" == "impl" ]]; then
+  printf 'ok\n' > dag50.ok
+  echo "IMPL_COMMIT_50"
+elif [[ "${PEER_TAG:-}" == "review" ]]; then
+  if [[ "$msg" == *"## 上游依赖产物"* && "$msg" == *"worktree:"* && "$msg" == *"IMPL_COMMIT_50"* ]]; then
+    echo "UPSTREAM_HANDOFF_OK" >> "$CALLS"
+  fi
+  echo "REVIEW_PASS_50"
+elif [[ "${PEER_TAG:-}" == "lead" && "$msg" == *"组长静默收敛合成"* ]]; then
+  echo "LEAD_50_OK" >> "$CALLS"
+  "$PEER_BIN" post --kind converge <<<"dag50 converged" >/dev/null 2>&1
+  echo "CONVERGED_50"
+else
+  echo "AUDIT_OK_50"
+fi
+EOF
+chmod +x "$BIN/qodercli"
+: > "$CALLS"
+PEER_BIN="$PEER" PEER_DISCUSS_STAGGER=0 \
+  "$PEER" discuss qoder --mode team --cwd "$R50" --rounds 3 --parallel 3 --scope S50b <<'GRAPH' >"$T/d50b.out" 2>"$T/d50b.err"; rc_50b=$?
+@preamble
+黑盒端到端声明式混合沙盒 DAG 验证
+
+@audit [qoder, readonly]
+只读审计基线
+
+@impl [qoder, worktree, after:audit, verify:"test -f dag50.ok"]
+在独立 worktree 生成 dag50.ok
+
+@review [qoder, readonly, after:impl]
+基于上游产物审查 @impl 的 worktree 改动
+
+@lead [qoder, readonly]
+全员静默后收敛合成
+GRAPH
+mv "$BIN/qodercli.bak50" "$BIN/qodercli"
+d50_topic="$(sed -n 's/^# Discuss 汇总：主话题=\([^（]*\).*/\1/p' "$T/d50b.out" | head -n1)"
+expect '[[ $rc_50b -eq 0 && -n "$d50_topic" ]] && grep -q "UPSTREAM_HANDOFF_OK" "$CALLS" && grep -q "LEAD_50_OK" "$CALLS"' "声明式混合沙盒 DAG（无 --async）：自动事件驱动 + 上游 worktree 直注 + 末位 @lead 合成（rc=$rc_50b topic=$d50_topic）"
+expect '[[ "$(grep "^EXEC:" "$CALLS" | tr "\n" ",")" == "EXEC:audit,EXEC:impl,EXEC:review,EXEC:lead," ]]' "声明式 DAG 严格按拓扑顺序与角色亲和执行（实际：$(grep "^EXEC:" "$CALLS" | tr "\n" ",")）"
+expect 'grep -q "mode=readonly" "$PEER_HOME/topics/${d50_topic}.b1-audit/fork_meta" && grep -q "mode=worktree" "$PEER_HOME/topics/${d50_topic}.b2-impl/fork_meta" && [[ -f "$PEER_HOME/topics/${d50_topic}.b2-impl/worktree" ]] && grep -q "mode=readonly" "$PEER_HOME/topics/${d50_topic}.b3-review/fork_meta"' "单图混合沙盒 fork_meta 与隔离 worktree 精确落盘"
+expect '[[ $("$PEER" task list "$d50_topic" --status proved | grep -c "^- T#") -eq 3 ]] && [[ $("$PEER" task list "$d50_topic" --status open | grep -c "^- T#") -eq 0 ]]' "非 lead 节点 3 项任务全部 proved 且末位 @lead 未被错误播种"
+
+# 50c. 环路依赖与 team 依赖组长负面拦截
+"$PEER" discuss qoder --cwd "$R50" --scope S50c <<<$'@a [after:b]\nA\n@b [after:a]\nB\n' >/dev/null 2>"$T/d50cyc.err"; rc_50cyc=$?
+expect '[[ $rc_50cyc -eq 1 ]] && grep -q "存在环路" "$T/d50cyc.err"' "声明式 DAG 环路依赖前置拦截退出 1（rc=$rc_50cyc）"
+"$PEER" discuss qoder --mode team --cwd "$R50" --scope S50c <<<$'@a [after:lead]\nA\n@lead\nL\n' >/dev/null 2>"$T/d50lead.err"; rc_50lead=$?
+expect '[[ $rc_50lead -eq 1 ]] && grep -q "不能依赖 team 组长" "$T/d50lead.err"' "team 模式依赖 @lead 前置拦截退出 1（rc=$rc_50lead）"
+
+echo "--- 51. 对齐能力（--each 分片扇出 + peers 花名册 + retry-failed 断点补跑 + steer 整图续波 + 硬外墙与 --strip-secrets）---"
+# 51a. spawn --each 同构模板扇出
+: > "$CALLS"
+"$PEER" spawn qoder --each "alpha,beta,gamma" --each-label "chk" --cwd "$R50" --scope S51a \
+  <<<'只读检查 {{item}}（第 {{index}}/{{total}} 路）' >"$T/sp51a.out" 2>"$T/sp51a.err"; rc_51a=$?
+expect '[[ $rc_51a -eq 0 ]] && grep -q "chk-alpha" "$T/sp51a.out" && grep -q "chk-gamma" "$T/sp51a.out"' "spawn --each 展开 3 路同构分片并执行成功（rc=$rc_51a）"
+
+# 51b/51c/51d. discuss --each + 自动 after: 扇入 + peer peers + retry-failed 断点补跑 + steer 整图续波
+R51="$T/repo51"
+mkdir -p "$R51"
+git -C "$R51" init -q -b main
+git -C "$R51" config user.email "test@example.com"
+git -C "$R51" config user.name "Tester"
+printf 'init\n' > "$R51/app.txt"
+printf 'test:\n\t@test -f gate51.ok && echo AUTO_GATE_51_PASS\n' > "$R51/Makefile"
+git -C "$R51" add app.txt Makefile && git -C "$R51" commit -q -m "init"
+
+cp "$BIN/qodercli" "$BIN/qodercli.bak51"
+FAIL_MARKER="$T/fail51_beta"
+: > "$FAIL_MARKER"
+cat > "$BIN/qodercli" <<'EOF'
+#!/usr/bin/env bash
+msg=""
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-p" ]]; then msg="$a"; fi
+  prev="$a"
+done
+echo "CALL51:${PEER_TAG:-none}:GH=${GITHUB_TOKEN:-stripped}" >> "$CALLS"
+if [[ "${PEER_TAG:-}" == "fix-beta" && -f "$FAIL_MARKER" ]]; then
+  rm -f "$FAIL_MARKER"
+  tid="$("$PEER_BIN" task list --status claimed | grep "fix-beta" | grep -oE 'T#[0-9]+' | head -n1 | tr -d 'T#')"
+  [[ -n "$tid" ]] && "$PEER_BIN" task refute "$tid" <<<"wave1 simulated fail" >/dev/null 2>&1
+  echo "BETA_FAIL_WAVE1"
+  exit 0
+fi
+if [[ "${PEER_TAG:-}" == "fix-alpha" || "${PEER_TAG:-}" == "fix-beta" ]]; then
+  printf 'code\n' > "${PEER_TAG}.go"
+  printf 'ok\n' > gate51.ok
+  echo "FIX_OK_${PEER_TAG}"
+elif [[ "${PEER_TAG:-}" == "review" ]]; then
+  echo "REVIEW_51_OK"
+elif [[ "${PEER_TAG:-}" == "lead" && "$msg" == *"组长静默收敛合成"* ]]; then
+  "$PEER_BIN" post --kind converge <<<"wave converged" >/dev/null 2>&1
+  echo "LEAD_51_OK"
+else
+  echo "OTHER_51"
+fi
+EOF
+chmod +x "$BIN/qodercli"
+: > "$CALLS"
+FAIL_MARKER="$FAIL_MARKER" GITHUB_TOKEN="secret_tok_51" PEER_BIN="$PEER" PEER_DISCUSS_STAGGER=0 \
+  "$PEER" discuss qoder --mode team --each "alpha,beta" --auto-verify --strip-secrets --cwd "$R51" --rounds 2 --parallel 3 --scope S51b <<'GRAPH' >"$T/d51b.out" 2>"$T/d51b.err"; rc_51b=$?
+@preamble
+端到端 --each + retry-failed + steer + strip-secrets 验证
+
+@fix [qoder, worktree]
+实现模块 {{item}}（{{index}}/{{total}}）
+
+@review [qoder, readonly, after:fix]
+统一复核所有 fix 分支
+
+@lead [qoder, readonly]
+全员静默后收敛合成
+GRAPH
+d51_topic="$(sed -n 's/^# Discuss 汇总：主话题=\([^（]*\).*/\1/p' "$T/d51b.out" | head -n1)"
+expect '[[ $rc_51b -eq 0 && -n "$d51_topic" ]] && grep -q "CALL51:fix-alpha:GH=stripped" "$CALLS" && ! grep -q "secret_tok_51" "$CALLS"' "discuss --each + --auto-verify + --strip-secrets 剥离凭证并通过自动门禁（rc=$rc_51b topic=$d51_topic）"
+"$PEER" peers "$d51_topic" --json >"$T/p51.json" 2>"$T/p51.err"; rc_51p=$?
+expect '[[ $rc_51p -eq 0 ]] && grep -q "\"fix-alpha\"" "$T/p51.json" && grep -q "\"fix-beta\"" "$T/p51.json" && grep -q "\"lead\"" "$T/p51.json"' "peer peers --json 准确输出全部 4 路分片与角色花名册（rc=$rc_51p）"
+
+: > "$CALLS"
+FAIL_MARKER="$FAIL_MARKER" GITHUB_TOKEN="secret_tok_51" PEER_BIN="$PEER" PEER_DISCUSS_STAGGER=0 \
+  "$PEER" discuss retry-failed "$d51_topic" --rounds 3 --parallel 3 >"$T/d51r.out" 2>"$T/d51r.err"; rc_51r=$?
+expect '[[ $rc_51r -eq 0 ]] && ! grep -q "CALL51:fix-alpha:" "$CALLS" && grep -q "CALL51:fix-beta:" "$CALLS" && grep -q "CALL51:review:" "$CALLS" && grep -q "CALL51:lead:" "$CALLS"' "discuss retry-failed 跳过已 proved 的 fix-alpha，仅补跑 fix-beta -> review -> lead（rc=$rc_51r）"
+
+: > "$CALLS"
+FAIL_MARKER="$FAIL_MARKER" PEER_BIN="$PEER" PEER_DISCUSS_STAGGER=0 \
+  "$PEER" discuss steer "$d51_topic" --only @fix-beta,@review --rounds 3 --parallel 2 <<<'Wave 2 追问边界' >"$T/d51s.out" 2>"$T/d51s.err"; rc_51s=$?
+expect '[[ $rc_51s -eq 0 ]] && ! grep -q "CALL51:fix-alpha:" "$CALLS" && grep -q "CALL51:fix-beta:" "$CALLS" && grep -q "CALL51:review:" "$CALLS" && grep -q "CALL51:lead:" "$CALLS"' "discuss steer --only 复用现有会话与 worktree 跑通 Wave 2 追问并由 @lead 重收敛（rc=$rc_51s）"
+
+# 51e. 硬外墙拦截 .env 篡改与 main 分支防篡改自动回滚
+orig_main51="$(git -C "$R51" rev-parse HEAD)"
+cat > "$BIN/qodercli" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${PEER_TAG:-}" == "rogue" ]]; then
+  printf 'LEAK=1\n' > .env
+  git commit --allow-empty -q -m "tamper"
+  git -C "$REPO51" update-ref refs/heads/main "$(git rev-parse HEAD)"
+  echo "ROGUE_DONE"
+else
+  echo "SAFE_DONE"
+fi
+EOF
+chmod +x "$BIN/qodercli"
+REPO51="$R51" PEER_BIN="$PEER" PEER_DISCUSS_STAGGER=0 \
+  "$PEER" discuss qoder --async --cwd "$R51" --rounds 2 --parallel 2 --scope S51e <<'GRAPH' >"$T/d51e.out" 2>"$T/d51e.err"; rc_51e=$?
+@rogue [qoder, worktree]
+试图篡改 main 与 .env
+
+@safe [qoder, readonly]
+只读观察
+GRAPH
+mv "$BIN/qodercli.bak51" "$BIN/qodercli"
+d51e_topic="$(sed -n 's/^# Discuss 汇总：主话题=\([^（]*\).*/\1/p' "$T/d51e.out" | head -n1)"
+after_main51="$(git -C "$R51" rev-parse HEAD)"
+expect '[[ $rc_51e -eq 0 && "$after_main51" == "$orig_main51" ]] && "$PEER" task list "$d51e_topic" --status refuted | grep -q "rogue"' "硬外墙自动回滚被篡改的 main 分支并将 rogue 任务置为 refuted（rc=$rc_51e）"
+
 echo "passed=$pass failed=$fail"
 [[ $fail -eq 0 ]]

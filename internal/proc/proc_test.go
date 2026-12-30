@@ -191,6 +191,16 @@ func TestStripANSIAndOfflineEnv(t *testing.T) {
 	if stubErr != nil || !strings.Contains(string(stubOut), "skips host paseo-progress") {
 		t.Fatalf("paseo-progress host-guard stub failed: err=%v out=%q", stubErr, string(stubOut))
 	}
+
+	// PEER_TAG must be explicitly cleared when opts.Tag == "" so nested peer calls never inherit parent tag.
+	envCleared := BuildChildEnv([]string{"PATH=/usr/bin", "PEER_TAG=stale-parent"}, EnvOpts{
+		Bin: "/bin/peer", RootTopic: "r1", Topic: "t2", Tag: "",
+	})
+	for _, kv := range envCleared {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == "PEER_TAG" && v != "" {
+			t.Fatalf("expected PEER_TAG cleared when opts.Tag empty, got %q", v)
+		}
+	}
 	if m["HTTP_PROXY"] != "http://127.0.0.1:1" || m["NO_PROXY"] != "127.0.0.1,localhost" {
 		t.Fatalf("unexpected proxy env: %v", m)
 	}

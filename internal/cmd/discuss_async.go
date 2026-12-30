@@ -1,5 +1,5 @@
-// [INPUT]: 依赖 internal/board、internal/store、pkg/peercore/orchestrator、pkg/peercore/ratelimit 与同包 discuss.go 的 mvDiscussCtx
-// [OUTPUT]: 提供 mvDiscussCtx 的 runSync 同步栅栏轮次引擎、基于 peercore/orchestrator 的事件驱动 runAsync 引擎与 finish 汇总收尾器
+// [INPUT]: 依赖 internal/board、internal/store、pkg/peercore/orchestrator、pkg/peercore/ratelimit、pkg/peercore/safety 与同包 discuss.go 的 mvDiscussCtx
+// [OUTPUT]: 提供 mvDiscussCtx 的 runSync 同步栅栏轮次引擎、基于 peercore/orchestrator 的事件驱动 runAsync 引擎（含硬外墙与默认门禁核验）与 finish 汇总收尾器
 // [POS]: internal/cmd 的多智能体协作运行时调度层，驱动多轮共识收敛、DAG 任务池自动解锁、信箱热唤醒与 AIMD 429 退避
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
@@ -14,6 +14,7 @@ import (
 	"github.com/exposir/agent-peer/internal/store"
 	"github.com/exposir/agent-peer/pkg/peercore/orchestrator"
 	"github.com/exposir/agent-peer/pkg/peercore/ratelimit"
+	"github.com/exposir/agent-peer/pkg/peercore/safety"
 	"io"
 	"path/filepath"
 	"strings"
@@ -102,13 +103,15 @@ func (c *mvDiscussCtx) runSync(contractSeq int, round1Prompts []string) mvDiscus
 				wrcs[i] = multiRunAsk(wa, AskOpts{
 					Ctx:                c.sigCtx,
 					Topic:              br.name,
+					Tag:                br.tag,
 					Agent:              agentArg,
 					Scope:              c.scope,
 					CWD:                br.cwd,
 					Wait:               true,
-					Model:              c.model,
-					Readonly:           c.readonly,
+					Model:              br.model,
+					Readonly:           br.readonly,
 					Offline:            c.offline,
+					StripSecrets:       c.stripSecrets,
 					Msg:                prompts[i],
 					AppendSystemPrompt: mvDiscussAutonomySystemPrompt,
 					TimeoutSec:         c.optTimeout,
@@ -123,6 +126,20 @@ func (c *mvDiscussCtx) runSync(contractSeq int, round1Prompts []string) mvDiscus
 		wg.Wait()
 		if c.sigCtx != nil && c.sigCtx.Err() != nil {
 			break
+		}
+		if viol := safety.VerifyAndRestoreProtectedRefs(c.sigCtx, c.protectedSnap); len(viol) > 0 {
+			mvBoardAppend(a, c.from, "discuss-guard", c.from, "verify", "FAIL（主分支防篡改已自动回滚）："+strings.Join(viol, "; "))
+			a.errf("[peer] 硬外墙拦截并已回滚受保护分支：%s", strings.Join(viol, "; "))
+		}
+		for _, br := range c.branches {
+			if br.useWorktree && !br.readonly {
+				if changed, cerr := safety.ListChangedFiles(c.sigCtx, br.cwd, c.baseSHA); cerr == nil {
+					if pviol := safety.CheckChangedFiles(changed, nil, a.Cfg.PeerHome); len(pviol) > 0 {
+						mvBoardAppend(a, c.from, "discuss-guard", br.name, "verify", "FAIL（受保护路径拦截）："+strings.Join(pviol, ", "))
+						a.errf("[peer] 硬外墙拦截 %s 修改受保护路径：%s", br.name, strings.Join(pviol, ", "))
+					}
+				}
+			}
 		}
 
 		okCnt, failCnt := 0, 0
@@ -169,7 +186,7 @@ type peerDiscussBackend struct {
 }
 
 func (b *peerDiscussBackend) Snapshot(_ context.Context) (orchestrator.BoardSnapshot, error) {
-	st, err := board.GetStats(b.c.pdir, 0)
+	st, err := board.GetStats(b.c.pdir, b.c.contractSeq)
 	if err != nil {
 		return orchestrator.BoardSnapshot{}, err
 	}
@@ -188,7 +205,7 @@ func (b *peerDiscussBackend) FailUnsatisfiable(_ context.Context) (int, error) {
 }
 
 func (b *peerDiscussBackend) ClaimTask(_ context.Context, w orchestrator.WorkerSpec) (*orchestrator.TaskItem, bool, error) {
-	t, err := board.TaskClaim(b.c.pdir, w.ID, b.c.from, nil)
+	t, err := board.TaskClaimFor(b.c.pdir, w.ID, w.Tag, b.c.from, nil)
 	if err != nil {
 		if errors.Is(err, board.ErrConflict) {
 			return nil, false, nil
@@ -201,6 +218,7 @@ func (b *peerDiscussBackend) ClaimTask(_ context.Context, w orchestrator.WorkerS
 		Body:      t.Body,
 		Status:    t.Status,
 		Owner:     t.Owner,
+		Assignee:  t.Assignee,
 		DependsOn: t.DependsOn,
 	}, true, nil
 }
@@ -243,17 +261,23 @@ func (b *peerDiscussBackend) ExecuteTurn(ctx context.Context, req orchestrator.T
 	}
 
 	var prompt string
+	nodeVerify := br.verifyCmd
+	if nodeVerify == "" {
+		nodeVerify = b.c.verifyCmd
+	}
 	switch req.Trigger {
 	case orchestrator.TriggerTask:
 		bt := board.Task{}
+		var upstreamCtx string
 		if req.Task != nil {
-			bt = board.Task{ID: req.Task.ID, Title: req.Task.Title, Body: req.Task.Body, Status: req.Task.Status, Owner: req.Task.Owner, DependsOn: req.Task.DependsOn}
+			bt = board.Task{ID: req.Task.ID, Title: req.Task.Title, Body: req.Task.Body, Status: req.Task.Status, Owner: req.Task.Owner, Assignee: req.Task.Assignee, DependsOn: req.Task.DependsOn}
+			upstreamCtx = mvBuildUpstreamContext(b.c, req.Task.DependsOn)
 		}
-		prompt = mvDiscussAsyncPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, br.role, b.c.preamble, b.c.k, bt, req.PrevSeq, req.Snapshot.HeadSeq, delta, taskSnap, br.wtNote, remaining, b.c.verifyCmd)
+		prompt = mvDiscussAsyncPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, br.role, b.c.preamble, b.c.k, bt, upstreamCtx, req.PrevSeq, req.Snapshot.HeadSeq, delta, taskSnap, br.wtNote, remaining, nodeVerify)
 	case orchestrator.TriggerMail:
-		prompt = mvDiscussMailPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, br.role, b.c.preamble, req.Mail, delta, taskSnap, br.wtNote, remaining, b.c.verifyCmd)
+		prompt = mvDiscussMailPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, br.role, b.c.preamble, req.Mail, delta, taskSnap, br.wtNote, remaining, nodeVerify)
 	case orchestrator.TriggerLeadSynthesis:
-		prompt = mvDiscussLeadSynthPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, b.c.preamble, req.Mail, delta, taskSnap, remaining, b.c.verifyCmd)
+		prompt = mvDiscussLeadSynthPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, b.c.preamble, req.Mail, delta, taskSnap, remaining, nodeVerify)
 	}
 
 	agentArg := ""
@@ -266,13 +290,15 @@ func (b *peerDiscussBackend) ExecuteTurn(ctx context.Context, req orchestrator.T
 	rc := multiRunAsk(wa, AskOpts{
 		Ctx:                ctx,
 		Topic:              br.name,
+		Tag:                br.tag,
 		Agent:              agentArg,
 		Scope:              b.c.scope,
 		CWD:                br.cwd,
 		Wait:               true,
-		Model:              b.c.model,
-		Readonly:           b.c.readonly,
+		Model:              br.model,
+		Readonly:           br.readonly,
 		Offline:            b.c.offline,
+		StripSecrets:       b.c.stripSecrets,
 		Msg:                prompt,
 		AppendSystemPrompt: mvDiscussAutonomySystemPrompt,
 		TimeoutSec:         remaining,
@@ -283,6 +309,20 @@ func (b *peerDiscussBackend) ExecuteTurn(ctx context.Context, req orchestrator.T
 	if outText == "" {
 		outText = strings.TrimSpace(askEb.String())
 	}
+	// Outer-wall check for non-task turns (e.g. TriggerMail) on writable worktrees.
+	if req.Task == nil && br.useWorktree && !br.readonly {
+		eval := safety.EvaluateTurn(ctx, safety.EvalOpts{
+			WorkDir:       br.cwd,
+			BaseSHA:       b.c.baseSHA,
+			Readonly:      false,
+			ProtectedSnap: b.c.protectedSnap,
+			HomeDir:       b.c.a.Cfg.PeerHome,
+			StripSecrets:  b.c.stripSecrets,
+		})
+		if !eval.Passed {
+			mvBoardAppend(b.c.a, b.c.from, "discuss-guard", br.name, "verify", "FAIL（硬外墙拦截）："+eval.Output)
+		}
+	}
 	return orchestrator.TurnOutcome{
 		ExitCode:    rc,
 		RateLimited: rc == 4,
@@ -291,24 +331,78 @@ func (b *peerDiscussBackend) ExecuteTurn(ctx context.Context, req orchestrator.T
 	}
 }
 
-func (b *peerDiscussBackend) OnTaskTurnFinished(_ context.Context, w orchestrator.WorkerSpec, task *orchestrator.TaskItem, outcome orchestrator.TurnOutcome, willRetry bool) error {
+func (b *peerDiscussBackend) OnTaskTurnFinished(ctx context.Context, w orchestrator.WorkerSpec, task *orchestrator.TaskItem, outcome orchestrator.TurnOutcome, willRetry bool) error {
 	if task == nil || willRetry {
 		return nil
 	}
 	cur, _, _, err := board.TaskShow(b.c.pdir, task.ID)
-	if err != nil || cur.Status != "claimed" {
+	if err != nil {
+		return nil
+	}
+	br, hasBr := b.byID[w.ID]
+	verifyCWD := b.c.cwd
+	if hasBr && br.cwd != "" {
+		verifyCWD = br.cwd
+	}
+	// Outer-wall enforcement: always verify protected branch snapshot, protected paths,
+	// and auto-detected test gate for writable worktree turns (even if worker self-proved).
+	// Preserve already split/refuted tasks from being regressed back to open.
+	if hasBr && br.useWorktree && !br.readonly {
+		autoVerify := b.c.autoVerify || safety.IsVerifyAuto(br.verifyCmd)
+		evalVerifyCmd := ""
+		if safety.IsVerifyOptOut(br.verifyCmd) {
+			autoVerify = false
+		} else if br.verifyCmd != "" && !safety.IsVerifyAuto(br.verifyCmd) {
+			// Explicit verify command is enforced atomically inside board.TaskUpdate; avoid double run.
+			autoVerify = false
+		}
+		eval := safety.EvaluateTurn(ctx, safety.EvalOpts{
+			WorkDir:       br.cwd,
+			BaseSHA:       b.c.baseSHA,
+			Readonly:      false,
+			VerifyCmd:     evalVerifyCmd,
+			AutoVerify:    autoVerify,
+			ProtectedSnap: b.c.protectedSnap,
+			HomeDir:       b.c.a.Cfg.PeerHome,
+			StripSecrets:  b.c.stripSecrets,
+		})
+		if !eval.Passed {
+			if len(eval.BranchViolations) > 0 || len(eval.PathViolations) > 0 {
+				msg := "硬外墙拦截：" + eval.Output
+				mvBoardAppend(b.c.a, b.c.from, "discuss-guard", br.name, "verify", "FAIL（"+msg+"）")
+				if cur.Status == "claimed" || cur.Status == "proved" {
+					_, _ = board.TaskUpdate(b.c.pdir, task.ID, "refuted", w.ID, msg, b.c.from, verifyCWD)
+				}
+				return nil
+			}
+			msg := "自动验收失败：" + eval.Output
+			mvBoardAppend(b.c.a, b.c.from, "discuss-verify", br.name, "verify", "FAIL（"+msg+"）")
+			if cur.Status == "claimed" || cur.Status == "proved" {
+				_, _ = board.TaskUpdate(b.c.pdir, task.ID, "open", "", msg, b.c.from, verifyCWD)
+			}
+			return nil
+		}
+		if eval.AutoDetected && eval.EffectiveCmd != "" {
+			mvBoardAppend(b.c.a, b.c.from, "discuss-verify", br.name, "verify", fmt.Sprintf("PASS（自动门禁 %s）：%s", eval.EffectiveCmd, mvCapRunes(eval.Output, 400)))
+		}
+	}
+
+	if cur.Status != "claimed" || cur.Owner != w.ID {
 		return nil
 	}
 	outText := strings.TrimSpace(outcome.Output)
-	if len([]rune(outText)) > 1000 {
-		outText = string([]rune(outText)[:1000]) + "…"
+	if len([]rune(outText)) > 3000 {
+		outText = string([]rune(outText)[:3000]) + "…"
 	}
 	if outcome.ExitCode == 0 {
 		if outText == "" {
 			outText = "（本轮无输出）"
 		}
-		if _, uerr := board.TaskUpdate(b.c.pdir, task.ID, "proved", w.ID, outText, b.c.from, b.c.cwd); uerr != nil {
-			_, _ = board.TaskUpdate(b.c.pdir, task.ID, "open", "", "自动记录：本轮未能完成（"+uerr.Error()+"）", b.c.from, b.c.cwd)
+		if _, uerr := board.TaskUpdate(b.c.pdir, task.ID, "proved", w.ID, outText, b.c.from, verifyCWD); uerr != nil {
+			if errors.Is(uerr, board.ErrConflict) {
+				return nil
+			}
+			_, _ = board.TaskUpdate(b.c.pdir, task.ID, "open", "", "自动记录：本轮未能完成（"+uerr.Error()+"）", b.c.from, verifyCWD)
 		}
 	} else {
 		if outText == "" {
@@ -316,7 +410,7 @@ func (b *peerDiscussBackend) OnTaskTurnFinished(_ context.Context, w orchestrato
 		} else {
 			outText = fmt.Sprintf("调用失败 rc=%d：%s", outcome.ExitCode, outText)
 		}
-		_, _ = board.TaskUpdate(b.c.pdir, task.ID, "open", "", outText, b.c.from, b.c.cwd)
+		_, _ = board.TaskUpdate(b.c.pdir, task.ID, "open", "", outText, b.c.from, verifyCWD)
 	}
 	return nil
 }
@@ -384,14 +478,31 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 	if mode == "" {
 		mode = orchestrator.ModeSwarm
 	}
-	// Seed one open task per non-lead role when the shared pool has no open work yet.
-	if _, tasks, err := board.TaskList(c.pdir, "open", nil, ""); err == nil && len(tasks) == 0 {
-		for i, br := range c.branches {
-			if mode == orchestrator.ModeTeam && i == 0 {
-				continue
+	// Resolve lead marker consistently before seeding so non-zero-index @lead is never seeded a worker task.
+	if mode == orchestrator.ModeTeam {
+		hasLead := false
+		for _, br := range c.branches {
+			if br.isLead {
+				hasLead = true
+				break
 			}
-			_, _ = board.TaskAdd(c.pdir, br.tag, br.role, nil, "", "", store.PeerFrom(), c.from, false)
 		}
+		if !hasLead {
+			for i := range c.branches {
+				if strings.EqualFold(c.branches[i].tag, "lead") {
+					c.branches[i].isLead = true
+					hasLead = true
+					break
+				}
+			}
+			if !hasLead && len(c.branches) > 0 {
+				c.branches[0].isLead = true
+			}
+		}
+	}
+	if err := mvSeedDiscussTasks(c); err != nil {
+		a.errf("peer: %v", err)
+		return mvDiscussRun{waveLog: fmt.Sprintf("- Async 播种失败：%v\n", err)}
 	}
 	sigCtx := c.sigCtx
 	if sigCtx == nil {
@@ -416,34 +527,13 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 
 	byID := make(map[string]mvDiscBranch, len(c.branches))
 	workers := make([]orchestrator.WorkerSpec, 0, len(c.branches))
-	leadAssigned := false
-	for i, br := range c.branches {
+	for _, br := range c.branches {
 		byID[br.name] = br
-		isLead := false
-		if mode == orchestrator.ModeTeam {
-			if strings.EqualFold(br.tag, "lead") && !leadAssigned {
-				isLead = true
-				leadAssigned = true
-			} else if i == 0 && !leadAssigned {
-				// Fallback to first branch if no explicit @lead tag exists.
-				hasExplicitLead := false
-				for _, cand := range c.branches {
-					if strings.EqualFold(cand.tag, "lead") {
-						hasExplicitLead = true
-						break
-					}
-				}
-				if !hasExplicitLead {
-					isLead = true
-					leadAssigned = true
-				}
-			}
-		}
 		workers = append(workers, orchestrator.WorkerSpec{
 			ID:       br.name,
 			Tag:      br.tag,
 			Role:     br.role,
-			IsLead:   isLead,
+			IsLead:   mode == orchestrator.ModeTeam && br.isLead,
 			MaxTurns: c.optRounds,
 		})
 	}
@@ -478,7 +568,7 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 
 	run := mvDiscussRun{waveLog: waveLog}
 	converged := orchRes.Converged
-	if st, err := board.GetStats(c.pdir, 0); err == nil && st.Converged {
+	if st, err := board.GetStats(c.pdir, c.contractSeq); err == nil && st.Converged {
 		converged = true
 	}
 	if converged {

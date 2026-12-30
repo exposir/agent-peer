@@ -1,6 +1,6 @@
-// [INPUT]: 依赖同包 openBoard/openBoardReadOnly、withTx、insertPost、mirrorTasksJSON、nextUpdatedAt 及 internal/proc 的 VerifyEnv/RunShell
-// [OUTPUT]: 提供 TaskAdd、TaskAddDeps、TaskClaim、TaskUpdate（进程组隔离验证门禁）、FailUnsatisfiableTasks（只读快路径探测）与递归 split DAG 依赖就绪判定器
-// [POS]: internal/board 的任务池状态机与验证门禁执行层，守护原子认领、split 子树依赖解锁、零写锁证伪传播与纳秒级 TOCTOU 防护
+// [INPUT]: 依赖同包 openBoard/openBoardReadOnly、tasks_dag.go、withTx、insertPost、mirrorTasksJSON、nextUpdatedAt 及 internal/proc 的 VerifyEnv/RunShell
+// [OUTPUT]: 提供 TaskAdd、TaskAddDeps、TaskAddAssigned、TaskClaim、TaskClaimFor、TaskUpdate（进程组隔离验证门禁）与 FailUnsatisfiableTasks（只读快路径探测）
+// [POS]: internal/board 的任务池状态机与验证门禁执行层，守护原子亲和认领、零写锁证伪传播与纳秒级 TOCTOU 防护
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package board
@@ -12,215 +12,20 @@ import (
 	"fmt"
 	"github.com/exposir/agent-peer/internal/proc"
 	"os"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
 
-const taskCols = "id, parent_id, depends_on, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at"
-
-func parseDependsOn(raw string) []int {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	seen := map[int]bool{}
-	var out []int
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		part = strings.TrimPrefix(part, "T#")
-		part = strings.TrimPrefix(part, "#")
-		if part == "" {
-			continue
-		}
-		n, err := strconv.Atoi(part)
-		if err != nil || n <= 0 || seen[n] {
-			continue
-		}
-		seen[n] = true
-		out = append(out, n)
-	}
-	sort.Ints(out)
-	return out
-}
-
-func formatDependsOn(ids []int) string {
-	if len(ids) == 0 {
-		return ""
-	}
-	seen := map[int]bool{}
-	clean := make([]int, 0, len(ids))
-	for _, n := range ids {
-		if n > 0 && !seen[n] {
-			seen[n] = true
-			clean = append(clean, n)
-		}
-	}
-	sort.Ints(clean)
-	parts := make([]string, len(clean))
-	for i, n := range clean {
-		parts[i] = strconv.Itoa(n)
-	}
-	return strings.Join(parts, ",")
-}
-
-func formatDepRefs(ids []int) string {
-	if len(ids) == 0 {
-		return ""
-	}
-	parts := make([]string, len(ids))
-	for i, n := range ids {
-		parts[i] = fmt.Sprintf("#%d", n)
-	}
-	return strings.Join(parts, ",")
-}
-
-type taskQuerier interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-type depState int
-
 const (
-	depPending depState = iota
-	depProved
-	depRefuted
+	taskCols       = "id, parent_id, depends_on, title, body, status, owner, assignee, result, verify_cmd, verify_cwd, created_at, updated_at"
+	taskColsLegacy = "id, parent_id, depends_on, title, body, status, owner, '' AS assignee, result, verify_cmd, verify_cwd, created_at, updated_at"
 )
-
-// depVerdict resolves one dependency task recursively. A split task is ready
-// only when it has children and every child is proved; any refuted descendant
-// classifies it refuted; otherwise it stays pending.
-func depVerdict(ctx context.Context, q taskQuerier, id int, seen map[int]bool) (depState, error) {
-	if seen[id] {
-		return depPending, nil
-	}
-	seen[id] = true
-	var st string
-	err := q.QueryRowContext(ctx, "SELECT status FROM tasks WHERE id=?", id).Scan(&st)
-	if err == sql.ErrNoRows {
-		return depPending, nil
-	}
-	if err != nil {
-		return depPending, err
-	}
-	switch st {
-	case "proved":
-		return depProved, nil
-	case "refuted":
-		return depRefuted, nil
-	case "split":
-		return splitChildrenVerdict(ctx, q, id, seen)
-	default:
-		return depPending, nil
-	}
-}
-
-func splitChildrenVerdict(ctx context.Context, q taskQuerier, parentID int, seen map[int]bool) (depState, error) {
-	rows, err := q.QueryContext(ctx, "SELECT id FROM tasks WHERE parent_id=? ORDER BY id ASC", parentID)
-	if err != nil {
-		return depPending, err
-	}
-	var children []int
-	for rows.Next() {
-		var cid int
-		if err := rows.Scan(&cid); err != nil {
-			rows.Close()
-			return depPending, err
-		}
-		children = append(children, cid)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return depPending, err
-	}
-	rows.Close()
-	if len(children) == 0 {
-		return depPending, nil
-	}
-	anyPending, anyRefuted := false, false
-	for _, cid := range children {
-		v, err := depVerdict(ctx, q, cid, seen)
-		if err != nil {
-			return depPending, err
-		}
-		switch v {
-		case depRefuted:
-			anyRefuted = true
-		case depPending:
-			anyPending = true
-		}
-	}
-	if anyRefuted {
-		return depRefuted, nil
-	}
-	if anyPending {
-		return depPending, nil
-	}
-	return depProved, nil
-}
-
-func taskDepsReady(ctx context.Context, q taskQuerier, deps []int) (ready bool, pending []int, refuted []int, err error) {
-	if len(deps) == 0 {
-		return true, nil, nil, nil
-	}
-	ph := make([]string, len(deps))
-	args := make([]any, len(deps))
-	for i, id := range deps {
-		ph[i] = "?"
-		args[i] = id
-	}
-	rows, err := q.QueryContext(ctx, "SELECT id, status FROM tasks WHERE id IN ("+strings.Join(ph, ",")+")", args...)
-	if err != nil {
-		return false, nil, nil, err
-	}
-	statusByID := make(map[int]string, len(deps))
-	for rows.Next() {
-		var id int
-		var st string
-		if err := rows.Scan(&id, &st); err != nil {
-			rows.Close()
-			return false, nil, nil, err
-		}
-		statusByID[id] = st
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return false, nil, nil, err
-	}
-	rows.Close()
-	for _, id := range deps {
-		switch st := statusByID[id]; st {
-		case "proved":
-			continue
-		case "refuted":
-			refuted = append(refuted, id)
-		case "split":
-			verdict, derr := splitChildrenVerdict(ctx, q, id, map[int]bool{id: true})
-			if derr != nil {
-				return false, nil, nil, derr
-			}
-			switch verdict {
-			case depProved:
-				continue
-			case depRefuted:
-				refuted = append(refuted, id)
-			default:
-				pending = append(pending, id)
-			}
-		default:
-			pending = append(pending, id)
-		}
-	}
-	return len(pending) == 0 && len(refuted) == 0, pending, refuted, nil
-}
 
 func scanTaskRow(sc interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	var parent sql.NullInt64
 	var dependsRaw string
-	err := sc.Scan(&t.ID, &parent, &dependsRaw, &t.Title, &t.Body, &t.Status, &t.Owner, &t.Result, &t.VerifyCmd, &t.VerifyCWD, &t.CreatedAt, &t.UpdatedAt)
+	err := sc.Scan(&t.ID, &parent, &dependsRaw, &t.Title, &t.Body, &t.Status, &t.Owner, &t.Assignee, &t.Result, &t.VerifyCmd, &t.VerifyCWD, &t.CreatedAt, &t.UpdatedAt)
 	if parent.Valid {
 		v := int(parent.Int64)
 		t.ParentID = &v
@@ -254,14 +59,25 @@ func getTask(ctx context.Context, q interface {
 	return scanTaskRow(q.QueryRowContext(ctx, "SELECT "+taskCols+" FROM tasks WHERE id=?", id))
 }
 
+func getTaskRO(ctx context.Context, q taskQuerier, id int) (Task, error) {
+	cols := taskSelectCols(ctx, q)
+	return scanTaskRow(q.QueryRowContext(ctx, "SELECT "+cols+" FROM tasks WHERE id=?", id))
+}
+
 // TaskAdd mirrors board.py task-add without explicit DAG dependencies.
 func TaskAdd(rootDir, title, body string, parentID *int, verifyCmd, verifyCWD, author, topic string, noPost bool) (int, error) {
-	return TaskAddDeps(rootDir, title, body, parentID, nil, verifyCmd, verifyCWD, author, topic, noPost)
+	return TaskAddAssigned(rootDir, title, body, parentID, nil, "", verifyCmd, verifyCWD, author, topic, noPost)
 }
 
 // TaskAddDeps adds a task with optional DAG dependency IDs (all must exist; guaranteed acyclic by autoincrement order).
 func TaskAddDeps(rootDir, title, body string, parentID *int, dependsOn []int, verifyCmd, verifyCWD, author, topic string, noPost bool) (int, error) {
+	return TaskAddAssigned(rootDir, title, body, parentID, dependsOn, "", verifyCmd, verifyCWD, author, topic, noPost)
+}
+
+// TaskAddAssigned adds a task with optional DAG dependency IDs and role/worker assignee affinity.
+func TaskAddAssigned(rootDir, title, body string, parentID *int, dependsOn []int, assignee, verifyCmd, verifyCWD, author, topic string, noPost bool) (int, error) {
 	title = strings.TrimSpace(title)
+	assignee = strings.TrimLeft(strings.TrimSpace(assignee), "@")
 	if title == "" {
 		return 0, errf("task add 需要标题")
 	}
@@ -302,7 +118,7 @@ func TaskAddDeps(rootDir, title, body string, parentID *int, dependsOn []int, ve
 				return 0, err
 			}
 		}
-		res, err := c.ExecContext(ctx, "INSERT INTO tasks(parent_id, depends_on, title, body, status, owner, result, verify_cmd, verify_cwd, created_at, updated_at) VALUES(?,?,?,?,'open','','',?,?,?,?)", nullInt(parentID), depCSV, title, body, verifyCmd, verifyCWD, createdAt, updatedAt)
+		res, err := c.ExecContext(ctx, "INSERT INTO tasks(parent_id, depends_on, title, body, status, owner, assignee, result, verify_cmd, verify_cwd, created_at, updated_at) VALUES(?,?,?,?,'open','',?,'',?,?,?,?)", nullInt(parentID), depCSV, title, body, assignee, verifyCmd, verifyCWD, createdAt, updatedAt)
 		if err != nil {
 			return 0, err
 		}
@@ -319,6 +135,9 @@ func TaskAddDeps(rootDir, title, body string, parentID *int, dependsOn []int, ve
 		}
 		if len(depNorm) > 0 {
 			metaParts = append(metaParts, fmt.Sprintf("after=%s", formatDepRefs(depNorm)))
+		}
+		if assignee != "" {
+			metaParts = append(metaParts, fmt.Sprintf("assignee=%s", assignee))
 		}
 		pnote := ""
 		if len(metaParts) > 0 {
@@ -340,7 +159,15 @@ func TaskAddDeps(rootDir, title, body string, parentID *int, dependsOn []int, ve
 
 // TaskClaim mirrors board.py task-claim, enforcing DAG depends_on readiness atomically.
 func TaskClaim(rootDir, owner, topic string, taskID *int) (Task, error) {
+	return TaskClaimFor(rootDir, owner, "", topic, taskID)
+}
+
+// TaskClaimFor atomically claims an open DAG-ready task honoring assignee affinity:
+// tasks with a non-empty assignee may only be claimed by a matching owner or tag,
+// and automatic claims prefer tasks assigned to this worker before unassigned tasks.
+func TaskClaimFor(rootDir, owner, tag, topic string, taskID *int) (Task, error) {
 	owner = strings.TrimSpace(owner)
+	tag = strings.TrimSpace(tag)
 	if owner == "" {
 		return Task{}, errf("task claim 需要 --owner")
 	}
@@ -371,6 +198,9 @@ func TaskClaim(rootDir, owner, topic string, taskID *int) (Task, error) {
 			if cur.Status != "open" {
 				return claimRes{found: false}, nil
 			}
+			if !assigneeMatches(cur.Assignee, owner, tag) {
+				return claimRes{found: false, blockMsg: fmt.Sprintf("任务 #%d 已指派给 @%s，当前成员 %s 无权认领", *taskID, cur.Assignee, owner)}, nil
+			}
 			ready, pending, refuted, derr := taskDepsReady(ctx, c, cur.DependsOn)
 			if derr != nil {
 				return claimRes{}, derr
@@ -399,7 +229,9 @@ func TaskClaim(rootDir, owner, topic string, taskID *int) (Task, error) {
 			}
 			return claimRes{task: t, found: true}, nil
 		}
-		openTasks, qerr := queryTasks(ctx, c, "SELECT "+taskCols+" FROM tasks WHERE status='open' ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END DESC, id ASC")
+		openTasks, qerr := queryTasks(ctx, c,
+			"SELECT "+taskCols+" FROM tasks WHERE status='open' AND (assignee='' OR assignee=? OR (? != '' AND lower(assignee)=lower(?))) ORDER BY CASE WHEN assignee != '' THEN 0 ELSE 1 END ASC, CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END DESC, id ASC",
+			owner, tag, tag)
 		if qerr != nil {
 			return claimRes{}, qerr
 		}

@@ -598,25 +598,25 @@ func TestDiscussSyncFinalVerifyAndReusedTopicIgnoresOldConverge(t *testing.T) {
 func TestDiscussParseAndValidation(t *testing.T) {
 	makeFakeBins(t, "claude", "codex", "qodercli", "dsh", "opencode", "pi")
 
-	pre, roles, err := mvParseDiscussInput("公共背景\n@a\n角色A\n@b [codex]\n角色B\n", 0)
+	pre, roles, _, err := mvParseDiscussInput("公共背景\n@a\n角色A\n@b [codex]\n角色B\n", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pre != "公共背景" || len(roles) != 2 || roles[0].safeTag != "a" || roles[1].pinAg != "codex" {
 		t.Fatalf("unexpected parse: pre=%q roles=%+v", pre, roles)
 	}
-	pre, roles, err = mvParseDiscussInput("@only\n角色一\n", 2)
+	pre, roles, _, err = mvParseDiscussInput("@only\n角色一\n", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(roles) != 2 || roles[1].tag != "p02" || roles[1].body != "第 2/2 号独立成员。" || pre != "" {
 		t.Fatalf("auto-fill mismatch: pre=%q roles=%+v", pre, roles)
 	}
-	_, _, err = mvParseDiscussInput("@a\nx\n@b\ny\n@c\nz\n", 2)
+	_, _, _, err = mvParseDiscussInput("@a\nx\n@b\ny\n@c\nz\n", 2)
 	if err == nil || !strings.Contains(err.Error(), "指定了 -n 2，但输入包含 3 个 @角色块") {
 		t.Fatalf("expected too-many-roles error, got %v", err)
 	}
-	_, _, err = mvParseDiscussInput("@a\nx\n", 1)
+	_, _, _, err = mvParseDiscussInput("@a\nx\n", 1)
 	if err == nil {
 		t.Fatal("expected validation error for <2 roles")
 	}

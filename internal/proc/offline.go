@@ -1,6 +1,6 @@
-// [INPUT]: 依赖标准库 os/filepath/strings 与同包 setEnv 环境变量写入辅助
+// [INPUT]: 依赖标准库 os/filepath/strings、pkg/peercore/safety 外发凭证键表与同包 setEnv 环境变量写入辅助
 // [OUTPUT]: 提供 EnvOpts、EnsureOfflineBin、EnsureHostGuardBin、BuildChildEnv 与 VerifyEnv 子进程环境构造器
-// [POS]: internal/proc 的子进程环境变量、宿主进度看板隔离与离线网络隔离层，被 internal/cmd 与 internal/board 调用
+// [POS]: internal/proc 的子进程环境变量、宿主进度看板隔离、外发凭证剥离与离线网络隔离层，被 internal/cmd 与 internal/board 调用
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package proc
@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/exposir/agent-peer/pkg/peercore/safety"
 )
 
 var offlineStubCMDs = []string{"curl", "wget", "search-router", "fetch", "ssh", "nc"}
@@ -19,8 +21,10 @@ type EnvOpts struct {
 	Bin          string // PEER_BIN
 	RootTopic    string // PEER_ROOT_TOPIC
 	Topic        string // PEER_TOPIC
+	Tag          string // PEER_TAG (optional worker role tag for task affinity)
 	Readonly     bool   // PEER_READONLY=1 when true, empty otherwise
 	Offline      bool
+	StripSecrets bool   // strip git-push/cloud credentials via peercore/safety
 	OfflineBin   string // directory from EnsureOfflineBin
 	HostGuardBin string // directory from EnsureHostGuardBin
 	PeerHome     string // fallback to derive $PeerHome/offline-bin when OfflineBin empty
@@ -108,6 +112,9 @@ func BuildChildEnv(base []string, opts EnvOpts) []string {
 	env := make([]string, 0, len(base)+14)
 	env = append(env, base...)
 	env = unsetEnvKeys(env, "PASEO_AGENT_ID", "PASEO_WORKSPACE_ID", "PASEO_AGENT_CWD", "PASEO_PROGRESS_PLUGIN_DIR")
+	if opts.StripSecrets {
+		env = safety.StripEnv(env)
+	}
 
 	prependPath := func(dir string) {
 		if dir == "" {
@@ -144,12 +151,17 @@ func BuildChildEnv(base []string, opts EnvOpts) []string {
 	env = setEnv(env, "PEER_BIN", opts.Bin)
 	env = setEnv(env, "PEER_ROOT_TOPIC", opts.RootTopic)
 	env = setEnv(env, "PEER_TOPIC", opts.Topic)
+	env = setEnv(env, "PEER_TAG", opts.Tag)
 	env = setEnv(env, "PEER_READONLY", readonly)
 	return env
 }
 
 // VerifyEnv builds a clean subprocess environment for verify commands, suppressing
-// Python bytecode artifacts so git worktree dirty checks stay deterministic.
+// Python bytecode artifacts and stripping secrets when PEER_STRIP_SECRETS is set.
 func VerifyEnv() []string {
-	return setEnv(os.Environ(), "PYTHONDONTWRITEBYTECODE", "1")
+	env := os.Environ()
+	if os.Getenv("PEER_STRIP_SECRETS") != "" {
+		env = safety.StripEnv(env)
+	}
+	return setEnv(env, "PYTHONDONTWRITEBYTECODE", "1")
 }

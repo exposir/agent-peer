@@ -720,3 +720,84 @@ func TestCheckpointWALTruncatesIdleWAL(t *testing.T) {
 		t.Fatalf("WAL not truncated: %d bytes", wi2.Size())
 	}
 }
+
+func TestBoardAssigneeAffinityAndPriorityClaim(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "affinity")
+	tOpen, err := TaskAddAssigned(dir, "Open pool task", "anyone", nil, nil, "", "", "", "lead", "root", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tImpl, err := TaskAddAssigned(dir, "Impl task", "write code", nil, nil, "@impl", "", "", "lead", "root", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tRev, err := TaskAddAssigned(dir, "Review task", "audit", nil, []int{tImpl}, "review", "", "", "lead", "root", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong worker cannot claim @impl explicitly.
+	if _, err := TaskClaimFor(dir, "root.b2-review", "review", "root", &tImpl); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "@impl") {
+		t.Fatalf("expected conflict for wrong assignee explicit claim, got %v", err)
+	}
+	// @impl auto-claim MUST prioritize its own assigned task BEFORE earlier unassigned open task.
+	gotImpl, err := TaskClaimFor(dir, "root.b1-impl", "impl", "root", nil)
+	if err != nil || gotImpl.ID != tImpl || gotImpl.Assignee != "impl" {
+		t.Fatalf("expected @impl to prioritize T#%d over open pool T#%d, got %+v err=%v", tImpl, tOpen, gotImpl, err)
+	}
+	// @review auto-claim gets the unassigned open pool task (since T#review is still blocked on T#impl).
+	gotOpen, err := TaskClaimFor(dir, "root.b2-review", "review", "root", nil)
+	if err != nil || gotOpen.ID != tOpen {
+		t.Fatalf("expected @review to fall back to open pool T#%d, got %+v err=%v", tOpen, gotOpen, err)
+	}
+	// Prove T#impl -> T#review unlocks ONLY for @review.
+	if _, err := TaskUpdate(dir, tImpl, "proved", "root.b1-impl", "done", "root", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TaskClaimFor(dir, "root.b1-impl", "impl", "root", nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected @impl unable to steal @review task, got %v", err)
+	}
+	gotRev, err := TaskClaimFor(dir, "root.b2-review", "review", "root", nil)
+	if err != nil || gotRev.ID != tRev {
+		t.Fatalf("expected @review to claim unlocked T#%d, got %+v err=%v", tRev, gotRev, err)
+	}
+}
+
+func TestBoardReadOnlySafeOnLegacyV1WithoutAssigneeColumn(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "v1legacy")
+	h, err := openHandle(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, err = h.conn.ExecContext(ctx, `
+		CREATE TABLE posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, author TEXT NOT NULL, topic TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'post', reply_to INTEGER, task_id INTEGER, body TEXT NOT NULL);
+		CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', owner TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', verify_cmd TEXT NOT NULL DEFAULT '', verify_cwd TEXT NOT NULL DEFAULT '', depends_on TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+		INSERT INTO tasks(title, body, status, owner, result, verify_cmd, verify_cwd, depends_on, created_at, updated_at) VALUES('legacy-t1', 'b', 'open', '', '', '', '', '', '2026-01-01', '2026-01-01');
+		PRAGMA user_version = 1;
+	`)
+	h.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Read-only TaskList and TaskShow must succeed cleanly on v1 schema without assignee column.
+	counts, list, err := TaskList(dir, "", nil, "")
+	if err != nil || counts["open"] != 1 || len(list) != 1 || list[0].Title != "legacy-t1" {
+		t.Fatalf("v1 read-only TaskList failed: counts=%v list=%+v err=%v", counts, list, err)
+	}
+	shown, _, _, err := TaskShow(dir, list[0].ID)
+	if err != nil || shown.Title != "legacy-t1" || shown.Assignee != "" {
+		t.Fatalf("v1 read-only TaskShow failed: %+v err=%v", shown, err)
+	}
+
+	// Write path transparently migrates v1 -> v2 adding assignee column.
+	t2, err := TaskAddAssigned(dir, "new-v2", "body", nil, nil, "audit", "", "", "coord", "v1legacy", false)
+	if err != nil {
+		t.Fatalf("v1->v2 migration TaskAddAssigned failed: %v", err)
+	}
+	shown2, _, _, err := TaskShow(dir, t2)
+	if err != nil || shown2.Assignee != "audit" {
+		t.Fatalf("post-migration TaskShow = %+v err=%v", shown2, err)
+	}
+}

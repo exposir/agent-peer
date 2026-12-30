@@ -31,8 +31,10 @@ const usageBanner = `peer：和其他 AI agent（claude / codex / qoder / dst / 
                                                            # --model：本轮手动指定模型，优先于 PEER_*_MODEL 和 ~/.peer/config；say / new / fork / ask / merge 可用
                                                            # 并发上限：作用域里同时跑的轮次（say / new / fork / merge / ask --scope 都算）不超过 PEER_MAX_PARALLEL（默认 32），满了排队
   peer.sh fork  [agent] [--scope S] [--from 话题] [--inherit 话题|分支] [--name 标签] [--cwd 目录] [--worktree [--base 引用]] [--readonly] [--model 模型] <<'MSG'  # 分出并行分支（支持至多 PEER_MAX_DEPTH=3 层嵌套、--inherit 暖继承与 --worktree 自动隔离）
-  peer.sh spawn [agent] [--mix 配比] [-n 路数] [--parallel N] [--timeout 秒] [--scope S] [--from 话题] [--cwd 目录] [--model 模型] <<'TASKS'  # 按 @标签 批量并发只读探路（默认 claude:15 + deepseek1214）
-  peer.sh discuss [agent] [-n 路数] [--rounds 轮数] [--async] [--parallel N] [--timeout 秒] [--scope S] [--from 话题] [--cwd 目录] [--readonly] [--offline] [--worktree [--base 引用]] [--verify 命令] [--model 模型] <<'MSG'  # 多路持久化 Agent 通过共享 SQLite 看板多轮协作讨论与收敛（--async 支持 DAG 依赖任务池协程并发）
+  peer.sh spawn [agent] [--mix 配比] [-n 路数] [--each a,b,c] [--parallel N] [--timeout 秒] [--scope S] [--from 话题] [--cwd 目录] [--model 模型] <<'TASKS'  # 按 @标签 或 --each {{item}} 模板批量并发只读探路（默认 claude:15 + deepseek1214）
+  peer.sh discuss [agent] [-n 路数] [--rounds 轮数] [--mode team|swarm] [--each a,b,c] [--async] [--parallel N] [--timeout 秒] [--scope S] [--from 话题] [--cwd 目录] [--readonly] [--offline] [--strip-secrets] [--worktree [--base 引用]] [--verify 命令|--auto-verify] [--model 模型] <<'MSG'  # 声明式 DAG 混合沙盒多智能体黑板编排与硬外墙验收
+  peer.sh discuss retry-failed|steer <主话题> [--only @a,@b] [--rounds N] [--parallel N] [--timeout 秒]  # 失败分片断点补跑 / 整图续波追问（复用现有会话与 worktree）
+  peer.sh peers [主话题] [--scope S] [--json]  # 查看协作队伍实时花名册、状态、认领任务与 worktree 坐标
   peer.sh verify <话题|分支> [--cmd 命令] [--protect 路径,...] [--review [agent]] [--rubric 细则|@文件] [--model 模型] [--fix 轮数] [--scope S]  # 确定性命令+防篡改保护+独立只读复核验证（可选失败自动打回原持久化会话修复）
   peer.sh post  [--topic 话题|分支] [--scope S] [--from 来源] [--kind 类型] [--reply-to N] [--task N] <<'MSG'  # 往共享看板（SQLite WAL + board.jsonl）发帖并分配 #seq
   peer.sh read  [话题|分支] [--scope S] [--seq N] [--since N] [--tail N] [--kind 类型] [--task N] [--compact] [--max-chars C] [--json]  # 增量或按过滤条件读取共享看板
@@ -76,14 +78,16 @@ func (a *App) ctx() context.Context {
 type AskOpts struct {
 	Ctx        context.Context
 	Topic      string
+	Tag        string
 	Agent      string
 	Scope      string
 	CWD        string
 	Wait       bool
 	Uses       string
 	Model      string
-	Readonly   bool
-	Offline    bool
+	Readonly           bool
+	Offline            bool
+	StripSecrets       bool
 	Msg                string
 	GoalHint           string
 	AppendSystemPrompt string
@@ -156,6 +160,8 @@ func (a *App) Dispatch(args []string) int {
 		return a.cmdSpawn(rest)
 	case "discuss":
 		return a.cmdDiscuss(rest)
+	case "peers":
+		return a.cmdPeers(rest)
 	case "verify":
 		return a.cmdVerify(rest)
 	case "post":

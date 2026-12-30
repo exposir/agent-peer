@@ -33,6 +33,7 @@ type Task struct {
 	Body      string `json:"body"`
 	Status    string `json:"status"`
 	Owner     string `json:"owner"`
+	Assignee  string `json:"assignee,omitempty"`
 	Result    string `json:"result"`
 	VerifyCmd string `json:"verify_cmd"`
 	VerifyCWD string `json:"verify_cwd"`

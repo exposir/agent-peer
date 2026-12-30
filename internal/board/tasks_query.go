@@ -186,7 +186,8 @@ func TaskList(rootDir, statusFilter string, parentID *int, owner string) (map[st
 		where = append(where, "owner = ?")
 		params = append(params, owner)
 	}
-	sqlStr := "SELECT " + taskCols + " FROM tasks"
+	cols := taskSelectCols(ctx, h.conn)
+	sqlStr := "SELECT " + cols + " FROM tasks"
 	if len(where) > 0 {
 		sqlStr += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -245,6 +246,10 @@ func FormatTaskList(topic string, counts map[string]int, tasks []Task) string {
 		if len(t.DependsOn) > 0 {
 			afterS = " after=" + formatDepRefs(t.DependsOn)
 		}
+		assigneeS := ""
+		if t.Assignee != "" {
+			assigneeS = " ->@" + t.Assignee
+		}
 		ownerS := ""
 		if t.Owner != "" {
 			ownerS = " @" + t.Owner
@@ -253,7 +258,7 @@ func FormatTaskList(topic string, counts map[string]int, tasks []Task) string {
 		if t.Result != "" {
 			resS = " | " + compactText(t.Result, 140)
 		}
-		sb.WriteString(fmt.Sprintf("- T#%d [%s]%s%s%s: %s%s\n", t.ID, t.Status, ownerS, parentS, afterS, t.Title, resS))
+		sb.WriteString(fmt.Sprintf("- T#%d [%s]%s%s%s%s: %s%s\n", t.ID, t.Status, assigneeS, ownerS, parentS, afterS, t.Title, resS))
 	}
 	return sb.String()
 }
@@ -322,7 +327,7 @@ func TaskShow(rootDir string, taskID int) (Task, []Task, []Post, error) {
 	}
 	defer h.Close()
 	ctx := context.Background()
-	t, err := getTask(ctx, h.conn, taskID)
+	t, err := getTaskRO(ctx, h.conn, taskID)
 	if err == sql.ErrNoRows {
 		return Task{}, nil, nil, errf("任务 #%d 不存在", taskID)
 	}
@@ -373,6 +378,9 @@ func FormatTaskShow(t Task, children []Task, posts []Post) string {
 	lines := []string{fmt.Sprintf("# T#%d [%s] %s", t.ID, t.Status, t.Title)}
 	if t.ParentID != nil {
 		lines = append(lines, fmt.Sprintf("parent: T#%d", *t.ParentID))
+	}
+	if t.Assignee != "" {
+		lines = append(lines, "assignee: @"+t.Assignee)
 	}
 	if t.Owner != "" {
 		lines = append(lines, "owner: "+t.Owner)

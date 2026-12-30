@@ -24,8 +24,10 @@ type RunOpts struct {
 	LockDir   string
 	Topic     string
 	RootTopic string
+	Tag       string
 	Readonly           bool
 	Offline            bool
+	StripSecrets       bool
 	Model              string
 	AppendSystemPrompt string
 	Stderr             io.Writer

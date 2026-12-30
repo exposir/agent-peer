@@ -1,6 +1,6 @@
-// [INPUT]: 依赖 internal/board、internal/gitwt、internal/store、pkg/peercore/orchestrator 与同包 multi_common.go 及 discuss_async.go
-// [OUTPUT]: 提供 mvDiscussCtx 编排上下文、角色输入解析器、轮次提示词构造器与 cmdDiscuss 入口控制器（含 --mode swarm|team 与分支 fork_meta RFC3339 created 落盘）
-// [POS]: internal/cmd 的黑板多角色协作编排入口，负责分支初始化、工作树隔离与同步/异步模式分发
+// [INPUT]: 依赖 internal/board、internal/gitwt、internal/store、pkg/peercore/orchestrator、pkg/peercore/safety 与同包 multi_common.go、shards.go、discuss_graph.go、discuss_ops.go 及 discuss_async.go
+// [OUTPUT]: 提供 mvRoleSpec、mvDiscussCtx、轮次提示词构造器与 cmdDiscuss 入口控制器（含声明式 DAG 混合沙盒、--each 模板扇出、硬外墙快照与 discuss_manifest 持久化）
+// [POS]: internal/cmd 的黑板多角色协作编排入口，负责分支初始化、工作树隔离与同步/异步及运维子命令分发
 // [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 package cmd
@@ -13,6 +13,7 @@ import (
 	"github.com/exposir/agent-peer/internal/gitwt"
 	"github.com/exposir/agent-peer/internal/store"
 	"github.com/exposir/agent-peer/pkg/peercore/orchestrator"
+	"github.com/exposir/agent-peer/pkg/peercore/safety"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,11 +24,15 @@ import (
 // ---------- discuss ----------
 
 type mvRoleSpec struct {
-	tag     string
-	pinAg   string
-	body    string
-	safeTag string
-	agent   string
+	tag       string
+	pinAg     string
+	model     string
+	sandbox   string // "", "readonly", "worktree", "shared"
+	afterTags []string
+	verifyCmd string
+	body      string
+	safeTag   string
+	agent     string
 }
 
 type mvDiscussCtx struct {
@@ -38,28 +43,43 @@ type mvDiscussCtx struct {
 	from           string
 	pdir           string
 	cwd            string
+	repoRoot       string
+	baseRef        string
+	baseSHA        string
 	scope          string
 	preamble       string
+	contractSeq    int
 	k              int
 	optRounds      int
 	optTimeout     int
 	effParallel    int
 	verifyCmd      string
+	autoVerify     bool
 	model          string
 	readonly       bool
 	offline        bool
+	stripSecrets   bool
+	skipSeed       bool
 	mode           orchestrator.Mode
+	topoOrder      []int
 	branches       []mvDiscBranch
+	protectedSnap  *safety.RefSnapshot
 }
 
 type mvDiscBranch struct {
-	name   string
-	dir    string
-	cwd    string
-	tag    string
-	role   string
-	agent  string
-	wtNote string
+	name        string
+	dir         string
+	cwd         string
+	tag         string
+	role        string
+	agent       string
+	model       string
+	readonly    bool
+	useWorktree bool
+	verifyCmd   string
+	afterTags   []string
+	isLead      bool
+	wtNote      string
 }
 
 type mvDiscussRun struct {
@@ -68,107 +88,6 @@ type mvDiscussRun struct {
 	convergedLabel string
 	finalVerifyOut string
 	finalVerifyRC  *int
-}
-
-func mvParseDiscussInput(raw string, wantN int) (string, []mvRoleSpec, error) {
-	lines := mvSplitLines(raw)
-	hasBlocks := false
-	for _, ln := range lines {
-		if _, _, ok := mvParseHeader(ln); ok {
-			hasBlocks = true
-			break
-		}
-	}
-	var preambleParts []string
-	var roles []mvRoleSpec
-	if hasBlocks {
-		curTag := ""
-		curAg := ""
-		inBlock := false
-		var curLines []string
-		flush := func() {
-			if !inBlock {
-				return
-			}
-			body := strings.TrimSpace(strings.Join(curLines, "\n"))
-			if curTag == "preamble" {
-				if body != "" {
-					preambleParts = append(preambleParts, body)
-				}
-			} else if body != "" {
-				roles = append(roles, mvRoleSpec{tag: curTag, pinAg: curAg, body: body})
-			}
-			curTag, curAg, curLines, inBlock = "", "", nil, false
-		}
-		for _, line := range lines {
-			if tag, ag, ok := mvParseHeader(line); ok {
-				flush()
-				if strings.ToLower(tag) == "preamble" {
-					curTag, curAg = "preamble", ""
-				} else {
-					curTag, curAg = tag, ag
-				}
-				curLines = nil
-				inBlock = true
-				continue
-			}
-			if !inBlock {
-				if strings.TrimSpace(line) != "" {
-					preambleParts = append(preambleParts, strings.TrimSpace(line))
-				}
-			} else {
-				curLines = append(curLines, line)
-			}
-		}
-		flush()
-		if wantN > 0 {
-			if len(roles) > wantN {
-				return "", nil, fmt.Errorf("discuss 指定了 -n %d，但输入包含 %d 个 @角色块", wantN, len(roles))
-			}
-			idx := len(roles) + 1
-			for len(roles) < wantN {
-				roles = append(roles, mvRoleSpec{
-					tag:  fmt.Sprintf("p%02d", idx),
-					body: fmt.Sprintf("第 %d/%d 号独立成员。", idx, wantN),
-				})
-				idx++
-			}
-		} else if len(roles) == 0 {
-			wantN = 6
-			for idx := 1; idx <= wantN; idx++ {
-				roles = append(roles, mvRoleSpec{
-					tag:  fmt.Sprintf("p%02d", idx),
-					body: fmt.Sprintf("第 %d/%d 号独立成员。", idx, wantN),
-				})
-			}
-		}
-	} else {
-		preambleParts = append(preambleParts, strings.TrimSpace(raw))
-		total := wantN
-		if total <= 0 {
-			total = 6
-		}
-		for idx := 1; idx <= total; idx++ {
-			roles = append(roles, mvRoleSpec{
-				tag:  fmt.Sprintf("p%02d", idx),
-				body: fmt.Sprintf("第 %d/%d 号独立成员。", idx, total),
-			})
-		}
-	}
-	if len(roles) < 2 || len(roles) > 100 {
-		return "", nil, fmt.Errorf("discuss 路数需在 2-100 之间（当前 %d）", len(roles))
-	}
-	var preParts []string
-	for _, p := range preambleParts {
-		if p != "" {
-			preParts = append(preParts, p)
-		}
-	}
-	preamble := strings.TrimSpace(strings.Join(preParts, "\n\n"))
-	for i := range roles {
-		roles[i].safeTag = mvSafeTag(roles[i].tag, fmt.Sprintf("p%02d", i+1))
-	}
-	return preamble, roles, nil
 }
 
 const mvDiscussAutonomySystemPrompt = "你是共享黑板多智能体协作中的独立自治成员。本运行时显式覆盖个人 ~/.claude/CLAUDE.md 中面向单会话交互的保守习惯（不派生子代理、先问用户再改代码、paseo-progress）。\n" +
@@ -187,7 +106,7 @@ func mvDiscussToolBlock(wtNote, tag string, timeout int, verifyCmd string) strin
 	return fmt.Sprintf("- 共享看板（`PEER_BIN` / `PEER_ROOT_TOPIC` / `PEER_TOPIC` 已注入，无需传 `--topic`）：\n"+
 		"  - 读：`bash \"$PEER_BIN\" read --compact --tail 30` / `bash \"$PEER_BIN\" read --seq N`\n"+
 		"  - 写：`bash \"$PEER_BIN\" post --kind <类型> [--reply-to N] [--task T] <<'EOF' ... EOF`（目标完全达成时发 `--kind converge`）\n"+
-		"  - 任务池（原子抢单、支持 `--verify-cmd` 硬门禁）：`bash \"$PEER_BIN\" task list|add|claim|split|done|refute`\n"+
+		"  - 队内花名册与任务池：`bash \"$PEER_BIN\" peers` / `bash \"$PEER_BIN\" task list|add|claim|split|done|refute`\n"+
 		"- 高能动性自治：不满足于机械打勾；发现意外根因、盲区或更高杠杆方向时，主动用 `task add|split` 立项，并用 `post --reply-to` 带实证质疑或修正同伴结论。\n"+
 		"- %s\n"+
 		"- 本轮硬超时 %d 秒；耗时子命令请设上限并提前把关键结果写入看板。\n"+
@@ -219,7 +138,7 @@ func mvDiscussRoundN(round, rounds int, b, tag string, prevHead, curHead int, de
 	return sb.String()
 }
 
-func mvDiscussAsyncPromptText(iter, rounds int, from, b, tag, role, preamble string, k int, task board.Task, prevHead, curHead int, delta, taskSnap, wtNote string, remaining int, verifyCmd string) string {
+func mvDiscussAsyncPromptText(iter, rounds int, from, b, tag, role, preamble string, k int, task board.Task, upstreamCtx string, prevHead, curHead int, delta, taskSnap, wtNote string, remaining int, verifyCmd string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[多路黑板协作 · 异步任务池 第 %d/%d 轮] 你是持久化成员 %s（%s），已认领任务 T#%d：%s，与另外 %d 个独立 Agent 共享同一张 SQLite 看板（主话题：%s）。不要反问用户。\n\n", iter, rounds, b, tag, task.ID, task.Title, k-1, from)
 	fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
@@ -228,6 +147,9 @@ func mvDiscussAsyncPromptText(iter, rounds int, from, b, tag, role, preamble str
 		fmt.Fprintf(&sb, "## 当前认领任务 T#%d（%s）\n\n%s\n\n", task.ID, task.Title, task.Body)
 	} else {
 		fmt.Fprintf(&sb, "## 当前认领任务 T#%d（%s）\n\n", task.ID, task.Title)
+	}
+	if upstreamCtx != "" {
+		fmt.Fprintf(&sb, "## 上游依赖产物\n\n%s\n\n", upstreamCtx)
 	}
 	sb.WriteString("## 可用工具与物理边界\n\n")
 	sb.WriteString(mvDiscussToolBlock(wtNote, tag, remaining, verifyCmd))
@@ -238,6 +160,16 @@ func mvDiscussAsyncPromptText(iter, rounds int, from, b, tag, role, preamble str
 }
 
 func (a *App) cmdDiscuss(args []string) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "retry-failed", "retry":
+			return a.cmdDiscussRetryFailed(args[1:])
+		case "steer", "resume":
+			return a.cmdDiscussSteer(args[1:])
+		case "peers":
+			return a.cmdPeers(args[1:])
+		}
+	}
 	singleAgent := ""
 	optN := ""
 	optRounds := "3"
@@ -247,8 +179,9 @@ func (a *App) cmdDiscuss(args []string) int {
 		optTimeout = "600"
 	}
 	scope := store.DefaultScope()
-	from, cwd, model := "", "", ""
+	from, cwd, model, eachRaw := "", "", "", ""
 	readonly, offline, useWorktree, baseRef, verifyCmd, asyncMode := false, false, false, "", "", false
+	autoVerify, stripSecrets := false, false
 	optMode := "swarm"
 
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -321,6 +254,16 @@ func (a *App) cmdDiscuss(args []string) int {
 				return 1
 			}
 			verifyCmd = v
+		case "--auto-verify":
+			autoVerify = true
+		case "--strip-secrets":
+			stripSecrets = true
+		case "--each":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			eachRaw = v
 		case "--model":
 			v, ok := mvNeedVal(a, args, &i, args[i])
 			if !ok {
@@ -374,10 +317,6 @@ func (a *App) cmdDiscuss(args []string) int {
 		a.errf("peer: --readonly 与 --worktree 不能同时使用")
 		return 1
 	}
-	if baseRef != "" && !useWorktree {
-		a.errf("peer: --base 必须配合 --worktree 使用")
-		return 1
-	}
 	orchMode, modeOK := orchestrator.ParseMode(optMode)
 	if !modeOK {
 		a.errf("peer: --mode 仅支持 swarm 或 team：%s", optMode)
@@ -401,17 +340,31 @@ func (a *App) cmdDiscuss(args []string) int {
 		a.errf("peer: 消息为空（从 stdin 传入，例如 heredoc）")
 		return 1
 	}
+	if eachRaw != "" {
+		expanded, eerr := mvExpandDiscussEach(rawIn, eachRaw)
+		if eerr != nil {
+			a.errf("peer: %s", eerr)
+			return 1
+		}
+		rawIn = expanded
+	}
 	wantN := 0
 	if optN != "" {
 		wantN, _ = strconv.Atoi(optN)
 	}
 	roundsN, _ := strconv.Atoi(optRounds)
 	timeoutN, _ := strconv.Atoi(optTimeout)
-	preamble, roles, err := mvParseDiscussInput(rawIn, wantN)
+	preamble, roles, hasGraphAttrs, err := mvParseDiscussInput(rawIn, wantN)
 	if err != nil {
 		a.errf("peer: %s", err)
 		return 1
 	}
+	leadIdx, topoOrder, err := mvValidateAndOrderGraph(roles, orchMode)
+	if err != nil {
+		a.errf("peer: %s", err)
+		return 1
+	}
+	anyWorktree := useWorktree
 	for i := range roles {
 		if roles[i].pinAg != "" {
 			norm, ok := mvNormAgent(a, roles[i].pinAg)
@@ -424,6 +377,23 @@ func (a *App) cmdDiscuss(args []string) int {
 			roles[i].agent = norm
 		} else {
 			roles[i].agent = ag
+		}
+		if roles[i].sandbox == "worktree" {
+			anyWorktree = true
+		}
+	}
+	if baseRef != "" && !anyWorktree {
+		a.errf("peer: --base 必须配合 --worktree 使用")
+		return 1
+	}
+	// Automatically switch to event-driven peercore orchestrator when DAG edges,
+	// per-node verify gates, --auto-verify, or --mode team are declared.
+	if orchMode == orchestrator.ModeTeam || autoVerify || hasGraphAttrs {
+		for _, r := range roles {
+			if len(r.afterTags) > 0 || r.verifyCmd != "" || autoVerify || orchMode == orchestrator.ModeTeam {
+				asyncMode = true
+				break
+			}
 		}
 	}
 	k := len(roles)
@@ -476,7 +446,8 @@ func (a *App) cmdDiscuss(args []string) int {
 
 	repoRoot := ""
 	baseSHA := ""
-	if useWorktree {
+	var protSnap *safety.RefSnapshot
+	if anyWorktree {
 		repoRoot = store.GitMainTop(cwd)
 		if repoRoot == "" {
 			if real, rerr := filepath.EvalSymlinks(cwd); rerr == nil {
@@ -498,6 +469,7 @@ func (a *App) cmdDiscuss(args []string) int {
 			a.errf("peer: 无效基线引用：%s", baseRef)
 			return 1
 		}
+		protSnap = safety.SnapshotProtectedRefs(repoRoot)
 	}
 
 	contractText := fmt.Sprintf("【多路黑板协作契约】%d 路持久化 Agent × 最多 %d 轮。", k, roundsN)
@@ -525,16 +497,28 @@ func (a *App) cmdDiscuss(args []string) int {
 		_ = os.MkdirAll(bdir, 0o755)
 		_ = os.WriteFile(filepath.Join(bdir, "parent"), []byte(from+"\n"), 0o644)
 		_ = os.WriteFile(filepath.Join(bdir, "task"), []byte(role.body+"\n"), 0o644)
+		nodeReadonly := readonly || os.Getenv("PEER_READONLY") != ""
+		nodeWorktree := useWorktree
+		switch role.sandbox {
+		case "readonly":
+			nodeReadonly = true
+			nodeWorktree = false
+		case "worktree":
+			nodeReadonly = false
+			nodeWorktree = true
+		case "shared":
+			nodeReadonly = false
+			nodeWorktree = false
+		}
 		forkMode := "shared"
-		effReadonly := readonly || os.Getenv("PEER_READONLY") != ""
-		if useWorktree {
+		if nodeWorktree {
 			forkMode = "worktree"
-		} else if effReadonly {
+		} else if nodeReadonly {
 			forkMode = "readonly"
 		}
 		var fm strings.Builder
 		fm.WriteString("mode=" + forkMode + "\n")
-		if effReadonly {
+		if nodeReadonly {
 			fm.WriteString("readonly=1\n")
 		}
 		fm.WriteString("created=" + store.NowISO() + "\n")
@@ -542,7 +526,7 @@ func (a *App) cmdDiscuss(args []string) int {
 		mvAppendLine(filepath.Join(pdir, "branches"), b)
 		bcwd := cwd
 		wtNote := ""
-		if useWorktree {
+		if nodeWorktree {
 			wtPath := filepath.Join(a.Cfg.WorktreesDir(), gitwt.RepoSlug(repoRoot), b)
 			wtBranch := "peer/" + b
 			wi := 1
@@ -560,10 +544,33 @@ func (a *App) cmdDiscuss(args []string) int {
 			bcwd = wtPath
 			wtNote = fmt.Sprintf("你的独立 git worktree 位于 %s（分支 %s），改动请直接 commit 到该分支。", wtPath, wtBranch)
 		}
+		nodeModel := role.model
+		if nodeModel == "" && role.agent == ag {
+			nodeModel = model
+		}
+		// Keep br.verifyCmd strictly scoped to explicit per-node verify:"..." gates;
+		// global --verify is enforced once at session convergence in runSync/runAsync.
+		nodeVerify := role.verifyCmd
+		promptVerify := nodeVerify
+		if promptVerify == "" {
+			promptVerify = verifyCmd
+		}
 		branches = append(branches, mvDiscBranch{
-			name: b, dir: bdir, cwd: bcwd, tag: role.safeTag, role: role.body, agent: role.agent, wtNote: wtNote,
+			name:        b,
+			dir:         bdir,
+			cwd:         bcwd,
+			tag:         role.safeTag,
+			role:        role.body,
+			agent:       role.agent,
+			model:       nodeModel,
+			readonly:    nodeReadonly,
+			useWorktree: nodeWorktree,
+			verifyCmd:   nodeVerify,
+			afterTags:   role.afterTags,
+			isLead:      i == leadIdx,
+			wtNote:      wtNote,
 		})
-		round1Prompts[i] = mvDiscussRound1(i+1, k, roundsN, from, b, role.safeTag, role.body, preamble, wtNote, timeoutN, verifyCmd)
+		round1Prompts[i] = mvDiscussRound1(i+1, k, roundsN, from, b, role.safeTag, role.body, preamble, wtNote, timeoutN, promptVerify)
 		mvBoardAppend(a, from, store.PeerFrom(), b, "fork", role.body)
 	}
 
@@ -589,24 +596,33 @@ func (a *App) cmdDiscuss(args []string) int {
 	defer stopTrap()
 
 	ctx := &mvDiscussCtx{
-		a:           a,
-		sigCtx:      sigCtx,
-		from:        from,
-		pdir:        pdir,
-		cwd:         cwd,
-		scope:       scope,
-		preamble:    preamble,
-		k:           k,
-		optRounds:   roundsN,
-		optTimeout:  timeoutN,
-		effParallel: effParallel,
-		verifyCmd:   verifyCmd,
-		model:       model,
-		readonly:    readonly || os.Getenv("PEER_READONLY") != "",
-		offline:     offline || os.Getenv("PEER_OFFLINE") != "",
-		mode:        orchMode,
-		branches:    branches,
+		a:             a,
+		sigCtx:        sigCtx,
+		from:          from,
+		pdir:          pdir,
+		cwd:           cwd,
+		repoRoot:      repoRoot,
+		baseRef:       baseRef,
+		baseSHA:       baseSHA,
+		scope:         scope,
+		preamble:      preamble,
+		contractSeq:   contractSeq,
+		k:             k,
+		optRounds:     roundsN,
+		optTimeout:    timeoutN,
+		effParallel:   effParallel,
+		verifyCmd:     verifyCmd,
+		autoVerify:    autoVerify,
+		model:         model,
+		readonly:      readonly || os.Getenv("PEER_READONLY") != "",
+		offline:       offline || os.Getenv("PEER_OFFLINE") != "",
+		stripSecrets:  stripSecrets || os.Getenv("PEER_STRIP_SECRETS") != "",
+		mode:          orchMode,
+		topoOrder:     topoOrder,
+		branches:      branches,
+		protectedSnap: protSnap,
 	}
+	_ = mvSaveDiscussManifest(ctx, 1, "")
 	var run mvDiscussRun
 	if asyncMode {
 		run = ctx.runAsync()

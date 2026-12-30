@@ -233,3 +233,262 @@ func TestDiscussAsyncSwarmRefutesDownstreamAndWritesForkMeta(t *testing.T) {
 		t.Fatalf("discuss fork_meta missing RFC3339 created: %q (%v)", fm, err)
 	}
 }
+
+func TestDiscussDeclarativeDiamondDAGMixedSandboxAffinityAndUpstreamHandoff(t *testing.T) {
+	home := btSetupHome(t)
+	repo := btSetupRepo(t)
+	makeFakeBins(t, "claude", "agy")
+
+	var mu sync.Mutex
+	var execOrder []string
+	var implWorktree string
+	var reviewGotUpstream bool
+	var reviewModel string
+	var reviewReadonly bool
+	var implReadonly bool
+	var leadSynthRan bool
+
+	origAsk := multiRunAsk
+	multiRunAsk = func(_ *App, opts AskOpts) int {
+		mu.Lock()
+		tag := opts.Tag
+		execOrder = append(execOrder, tag)
+		if tag == "impl" {
+			implWorktree = opts.CWD
+			implReadonly = opts.Readonly
+			// Satisfy per-node verify:"test -f done.ok" inside @impl's isolated worktree
+			_ = os.WriteFile(filepath.Join(opts.CWD, "done.ok"), []byte("ok\n"), 0o644)
+			mu.Unlock()
+			_, _ = opts.Out.Write([]byte("impl finished with commit abc123"))
+			return 0
+		}
+		if tag == "review" {
+			reviewModel = opts.Model
+			reviewReadonly = opts.Readonly
+			reviewGotUpstream = strings.Contains(opts.Msg, "## 上游依赖产物") &&
+				strings.Contains(opts.Msg, implWorktree) &&
+				strings.Contains(opts.Msg, "impl finished with commit abc123")
+			mu.Unlock()
+			_, _ = opts.Out.Write([]byte("VERDICT: PASS"))
+			return 0
+		}
+		if tag == "lead" && strings.Contains(opts.Msg, "组长静默收敛合成") {
+			leadSynthRan = true
+			mu.Unlock()
+			_, _ = opts.Out.Write([]byte("final team synthesis"))
+			return 0
+		}
+		mu.Unlock()
+		_, _ = opts.Out.Write([]byte("done " + tag))
+		return 0
+	}
+	defer func() { multiRunAsk = origAsk }()
+
+	graph := strings.Join([]string{
+		"@preamble",
+		"端到端测试声明式菱形 DAG 编排。",
+		"",
+		"@audit-a [claude, readonly]",
+		"审阅架构层",
+		"",
+		"@audit-b [agy, readonly]",
+		"审阅并发层",
+		"",
+		`@impl [agy, worktree, after:audit-a,audit-b, verify:"test -f done.ok"]`,
+		"基于上游结论在 worktree 实现修复",
+		"",
+		"@review [claude:group/deepseek1214#max, readonly, after:impl]",
+		"异构盲审 @impl 的 worktree 改动",
+		"",
+		"@lead [agy, readonly]",
+		"全员静默后输出最终裁决",
+	}, "\n")
+
+	var out, errBuf bytes.Buffer
+	app := NewApp()
+	app.Cfg = store.LoadConfig()
+	app.Cfg.MaxParallel = 4
+	app.Stdin = strings.NewReader(graph)
+	app.Stdout = &out
+	app.Stderr = &errBuf
+
+	// Notice: no --async flag passed; declarative DAG + --mode team auto-switches to peercore/orchestrator.
+	rc := app.cmdDiscuss([]string{"--mode", "team", "--cwd", repo, "--scope", "S_DAG", "--rounds", "3", "--timeout", "15"})
+	if rc != 0 {
+		t.Fatalf("declarative DAG discuss failed rc=%d err=%s", rc, errBuf.String())
+	}
+	if implWorktree == "" || implWorktree == repo {
+		t.Fatalf("expected @impl to run in isolated worktree != %s, got %q", repo, implWorktree)
+	}
+	if implReadonly {
+		t.Fatal("@impl [worktree] must not be readonly")
+	}
+	if !reviewReadonly {
+		t.Fatal("@review [readonly] must be readonly")
+	}
+	if reviewModel != "group/deepseek1214#max" {
+		t.Fatalf("@review model=%q, want group/deepseek1214#max", reviewModel)
+	}
+	if !reviewGotUpstream {
+		t.Fatalf("@review prompt did not receive structured upstream handoff with worktree=%q", implWorktree)
+	}
+	if !leadSynthRan {
+		t.Fatal("expected trailing @lead to execute TriggerLeadSynthesis")
+	}
+	// Verify strict DAG topological execution order: audit-a & audit-b before impl before review before lead.
+	pos := map[string]int{}
+	for i, tag := range execOrder {
+		if _, seen := pos[tag]; !seen {
+			pos[tag] = i
+		}
+	}
+	for _, req := range []string{"audit-a", "audit-b", "impl", "review", "lead"} {
+		if _, ok := pos[req]; !ok {
+			t.Fatalf("node %q never ran; order=%v", req, execOrder)
+		}
+	}
+	if !(pos["audit-a"] < pos["impl"] && pos["audit-b"] < pos["impl"] && pos["impl"] < pos["review"] && pos["review"] < pos["lead"]) {
+		t.Fatalf("DAG execution order violated: %v", execOrder)
+	}
+	// Confirm home topics contain clean fork_meta for mixed sandbox nodes.
+	entries, _ := os.ReadDir(filepath.Join(home, "topics"))
+	foundImplWT, foundRevRO := false, false
+	for _, e := range entries {
+		name := e.Name()
+		fm := string(mustReadOrEmpty(filepath.Join(home, "topics", name, "fork_meta")))
+		if strings.HasSuffix(name, "-impl") && strings.Contains(fm, "mode=worktree") {
+			foundImplWT = true
+		}
+		if strings.HasSuffix(name, "-review") && strings.Contains(fm, "mode=readonly") && strings.Contains(fm, "readonly=1") {
+			foundRevRO = true
+		}
+	}
+	if !foundImplWT || !foundRevRO {
+		t.Fatalf("mixed sandbox fork_meta missing: implWT=%v revRO=%v", foundImplWT, foundRevRO)
+	}
+}
+
+func mustReadOrEmpty(p string) []byte {
+	b, _ := os.ReadFile(p)
+	return b
+}
+
+func TestDiscussGraphValidationRejectsCyclesDuplicatesAndLeadDeps(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		mode orchestrator.Mode
+		want string
+	}{
+		{
+			name: "cycle",
+			in:   "@a [after:b]\ntask a\n@b [after:a]\ntask b\n",
+			mode: orchestrator.ModeSwarm,
+			want: "存在环路",
+		},
+		{
+			name: "unknown-dep",
+			in:   "@a\ntask a\n@b [after:ghost]\ntask b\n",
+			mode: orchestrator.ModeSwarm,
+			want: "依赖目标不存在",
+		},
+		{
+			name: "duplicate-tag",
+			in:   "@audit\ntask 1\n@audit\ntask 2\n",
+			mode: orchestrator.ModeSwarm,
+			want: "重复角色标签",
+		},
+		{
+			name: "lead-declares-after",
+			in:   "@a\ntask a\n@lead [after:a]\nsynth\n",
+			mode: orchestrator.ModeTeam,
+			want: "无需声明 after",
+		},
+		{
+			name: "dep-on-lead",
+			in:   "@lead\nsynth\n@a [after:lead]\ntask a\n",
+			mode: orchestrator.ModeTeam,
+			want: "不能依赖 team 组长",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, roles, _, err := mvParseDiscussInput(tc.in, 0)
+			if err != nil {
+				t.Fatalf("unexpected parse err: %v", err)
+			}
+			_, _, verr := mvValidateAndOrderGraph(roles, tc.mode)
+			if verr == nil || !strings.Contains(verr.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got %v", tc.want, verr)
+			}
+		})
+	}
+}
+
+func TestDiscussDAGGlobalVerifyModelAndSharedSandboxIsolation(t *testing.T) {
+	_ = btSetupHome(t)
+	repo := btSetupRepo(t)
+	makeFakeBins(t, "claude", "agy")
+
+	var mu sync.Mutex
+	var auditModel string
+	var implModel string
+	var implReadonly bool
+	var auditRan, implRan bool
+
+	origAsk := multiRunAsk
+	multiRunAsk = func(_ *App, opts AskOpts) int {
+		mu.Lock()
+		switch opts.Tag {
+		case "audit":
+			auditRan = true
+			auditModel = opts.Model
+		case "impl":
+			implRan = true
+			implModel = opts.Model
+			implReadonly = opts.Readonly
+			// Satisfy global --verify ONLY at the final node, proving upstream @audit is NOT blocked by global --verify!
+			_ = os.WriteFile(filepath.Join(opts.CWD, "final.ok"), []byte("ok\n"), 0o644)
+		}
+		mu.Unlock()
+		_, _ = opts.Out.Write([]byte("ok " + opts.Tag))
+		return 0
+	}
+	defer func() { multiRunAsk = origAsk }()
+
+	graph := strings.Join([]string{
+		"@audit [claude, readonly]",
+		"只读调研（此时 final.ok 尚未生成）",
+		"",
+		"@impl [agy, shared, after:audit]",
+		"基于调研生成 final.ok",
+	}, "\n")
+
+	var out, errBuf bytes.Buffer
+	app := NewApp()
+	app.Cfg = store.LoadConfig()
+	app.Cfg.MaxParallel = 2
+	app.Stdin = strings.NewReader(graph)
+	app.Stdout = &out
+	app.Stderr = &errBuf
+
+	// Global default agent=agy with --model gemini-4-neon-high, global --readonly, global --verify "test -f final.ok":
+	// 1) @audit [claude] must NOT receive agy's --model and must NOT fail on global --verify before @impl runs;
+	// 2) @impl [agy, shared] must NOT be forced back to readonly by global --readonly.
+	rc := app.cmdDiscuss([]string{"agy", "--model", "gemini-4-neon-high", "--readonly", "--verify", "test -f final.ok", "--cwd", repo, "--scope", "S_ISO_DAG", "--rounds", "2", "--timeout", "15"})
+	if rc != 0 {
+		t.Fatalf("discuss failed rc=%d err=%s", rc, errBuf.String())
+	}
+	if !auditRan || !implRan {
+		t.Fatalf("expected both @audit and @impl to run (global --verify must not deadlock @audit), audit=%v impl=%v", auditRan, implRan)
+	}
+	if auditModel != "" {
+		t.Fatalf("@audit [claude] leaked default agent model: got %q, want empty", auditModel)
+	}
+	if implModel != "gemini-4-neon-high" {
+		t.Fatalf("@impl [agy] lost default agent model: got %q", implModel)
+	}
+	if implReadonly {
+		t.Fatal("@impl [shared] was erroneously forced readonly by global --readonly")
+	}
+}

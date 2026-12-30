@@ -552,6 +552,7 @@ func (a *App) runAsk(opts AskOpts) int {
 	_ = store.StateWrite(dir, "running", 0, goalHint, "")
 
 	offline := opts.Offline || os.Getenv("PEER_OFFLINE") != ""
+	stripSecrets := opts.StripSecrets || os.Getenv("PEER_STRIP_SECRETS") != ""
 	cfg := a.Cfg
 	if opts.TimeoutSec > 0 {
 		cp := *a.Cfg
@@ -561,18 +562,20 @@ func (a *App) runAsk(opts AskOpts) int {
 	rootTopic := a.Cfg.RootTopicOf(topic)
 
 	res, runErr := adapter.Run(adapter.RunOpts{
-		Ctx:       opts.Ctx,
-		Cfg:       cfg,
-		Agent:     agent,
-		Session:   session,
-		CWD:       cwd,
-		Prompt:    msg,
-		RawLog:    raw,
-		LockDir:   lockDir,
-		Topic:     topic,
-		RootTopic: rootTopic,
+		Ctx:                opts.Ctx,
+		Cfg:                cfg,
+		Agent:              agent,
+		Session:            session,
+		CWD:                cwd,
+		Prompt:             msg,
+		RawLog:             raw,
+		LockDir:            lockDir,
+		Topic:              topic,
+		RootTopic:          rootTopic,
+		Tag:                opts.Tag,
 		Readonly:           readonly,
 		Offline:            offline,
+		StripSecrets:       stripSecrets,
 		Model:              opts.Model,
 		AppendSystemPrompt: opts.AppendSystemPrompt,
 		Stderr:             errW,

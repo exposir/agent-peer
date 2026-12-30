@@ -115,12 +115,14 @@ func buildEnv(opts RunOpts) ([]string, error) {
 		}
 	}
 	eopts := proc.EnvOpts{
-		Bin:       selfBin,
-		RootTopic: opts.RootTopic,
-		Topic:     opts.Topic,
-		Readonly:  opts.Readonly,
-		Offline:   opts.Offline,
-		PeerHome:  peerHome,
+		Bin:          selfBin,
+		RootTopic:    opts.RootTopic,
+		Topic:        opts.Topic,
+		Tag:          opts.Tag,
+		Readonly:     opts.Readonly,
+		Offline:      opts.Offline,
+		StripSecrets: opts.StripSecrets,
+		PeerHome:     peerHome,
 	}
 	if hbin, herr := proc.EnsureHostGuardBin(peerHome); herr == nil {
 		eopts.HostGuardBin = hbin

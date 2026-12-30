@@ -197,6 +197,7 @@ func (a *App) cmdSpawn(args []string) int {
 	mixSpec, optN, optParallel, optTimeout := "", "", "", ""
 	scope := store.DefaultScope()
 	from, cwd, model := "", "", ""
+	eachRaw, eachLabel := "", ""
 	forceAnchor, offline := false, false
 
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -257,6 +258,18 @@ func (a *App) cmdSpawn(args []string) int {
 				return 1
 			}
 			model = v
+		case "--each":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			eachRaw = v
+		case "--each-label":
+			v, ok := mvNeedVal(a, args, &i, args[i])
+			if !ok {
+				return 1
+			}
+			eachLabel = v
 		case "--anchor":
 			forceAnchor = true
 		case "--offline":
@@ -390,6 +403,14 @@ func (a *App) cmdSpawn(args []string) int {
 	if strings.TrimSpace(rawIn) == "" {
 		a.errf("peer: 消息为空（从 stdin 传入，例如 heredoc）")
 		return 1
+	}
+	if eachRaw != "" {
+		expanded, eerr := mvExpandSpawnEach(rawIn, eachLabel, eachRaw)
+		if eerr != nil {
+			a.errf("peer: %s", eerr)
+			return 1
+		}
+		rawIn = expanded
 	}
 	parsed, err := mvParseSpawnInput(rawIn)
 	if err != nil {

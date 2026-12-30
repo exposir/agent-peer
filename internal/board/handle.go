@@ -25,7 +25,7 @@ import (
 
 var validTaskStatuses = []string{"open", "claimed", "proved", "refuted", "split"}
 
-const boardSchemaVersion = 1
+const boardSchemaVersion = 2
 
 var verifyTimeout = 300 * time.Second
 
@@ -383,6 +383,7 @@ func migrateSchema(h *handle) error {
 				body       TEXT NOT NULL DEFAULT '',
 				status     TEXT NOT NULL DEFAULT 'open',
 				owner      TEXT NOT NULL DEFAULT '',
+				assignee   TEXT NOT NULL DEFAULT '',
 				result     TEXT NOT NULL DEFAULT '',
 				verify_cmd TEXT NOT NULL DEFAULT '',
 				verify_cwd TEXT NOT NULL DEFAULT '',
@@ -402,6 +403,7 @@ func migrateSchema(h *handle) error {
 		}
 		hasVerifyCWD := false
 		hasDependsOn := false
+		hasAssignee := false
 		for rows.Next() {
 			var cid int
 			var name, ctype string
@@ -418,6 +420,9 @@ func migrateSchema(h *handle) error {
 			if name == "depends_on" {
 				hasDependsOn = true
 			}
+			if name == "assignee" {
+				hasAssignee = true
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -431,6 +436,11 @@ func migrateSchema(h *handle) error {
 		}
 		if !hasDependsOn {
 			if _, err := c.ExecContext(ctx, "ALTER TABLE tasks ADD COLUMN depends_on TEXT NOT NULL DEFAULT ''"); err != nil {
+				return struct{}{}, err
+			}
+		}
+		if !hasAssignee {
+			if _, err := c.ExecContext(ctx, "ALTER TABLE tasks ADD COLUMN assignee TEXT NOT NULL DEFAULT ''"); err != nil {
 				return struct{}{}, err
 			}
 		}
