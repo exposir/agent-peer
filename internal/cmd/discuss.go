@@ -60,6 +60,7 @@ type mvDiscussCtx struct {
 	offline        bool
 	stripSecrets   bool
 	skipSeed       bool
+	steerNote      string
 	mode           orchestrator.Mode
 	topoOrder      []int
 	branches       []mvDiscBranch
@@ -138,11 +139,13 @@ func mvDiscussRoundN(round, rounds int, b, tag string, prevHead, curHead int, de
 	return sb.String()
 }
 
-func mvDiscussAsyncPromptText(iter, rounds int, from, b, tag, role, preamble string, k int, task board.Task, upstreamCtx string, prevHead, curHead int, delta, taskSnap, wtNote string, remaining int, verifyCmd string) string {
+func mvDiscussAsyncPromptText(iter, rounds int, hasSession bool, from, b, tag, role, preamble string, k int, task board.Task, upstreamCtx string, prevHead, curHead int, delta, taskSnap, wtNote string, remaining int, verifyCmd string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[多路黑板协作 · 异步任务池 第 %d/%d 轮] 你是持久化成员 %s（%s），已认领任务 T#%d：%s，与另外 %d 个独立 Agent 共享同一张 SQLite 看板（主话题：%s）。不要反问用户。\n\n", iter, rounds, b, tag, task.ID, task.Title, k-1, from)
-	fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
-	fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+	if !hasSession {
+		fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
+		fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+	}
 	if task.Body != "" {
 		fmt.Fprintf(&sb, "## 当前认领任务 T#%d（%s）\n\n%s\n\n", task.ID, task.Title, task.Body)
 	} else {
@@ -151,9 +154,17 @@ func mvDiscussAsyncPromptText(iter, rounds int, from, b, tag, role, preamble str
 	if upstreamCtx != "" {
 		fmt.Fprintf(&sb, "## 上游依赖产物\n\n%s\n\n", upstreamCtx)
 	}
-	sb.WriteString("## 可用工具与物理边界\n\n")
-	sb.WriteString(mvDiscussToolBlock(wtNote, tag, remaining, verifyCmd))
-	sb.WriteString("- 完成任务后请调用 `bash \"$PEER_BIN\" task done|prove T#" + strconv.Itoa(task.ID) + "`；若未调用，协调方会自动记录进度。\n\n")
+	if !hasSession {
+		sb.WriteString("## 可用工具与物理边界\n\n")
+		sb.WriteString(mvDiscussToolBlock(wtNote, tag, remaining, verifyCmd))
+		sb.WriteString("- 完成任务后请调用 `bash \"$PEER_BIN\" task done|prove T#" + strconv.Itoa(task.ID) + "`；若未调用，协调方会自动记录进度。\n\n")
+	} else {
+		verifySuffix := ""
+		if verifyCmd != "" {
+			verifySuffix = fmt.Sprintf("；硬验收门禁：`%s`", verifyCmd)
+		}
+		fmt.Fprintf(&sb, "继续沿用当前持久化会话推进；本轮硬超时 %d 秒%s；完成后调用 `bash \"$PEER_BIN\" task done|prove T#%d`。\n\n", remaining, verifySuffix, task.ID)
+	}
 	fmt.Fprintf(&sb, "## 最新看板动态（自 #%d，当前 head=#%d）\n\n%s\n\n", prevHead, curHead, delta)
 	fmt.Fprintf(&sb, "## 当前任务池\n\n%s\n", taskSnap)
 	return sb.String()

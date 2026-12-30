@@ -702,7 +702,9 @@ func (a *App) cmdDiscussSteer(args []string) int {
 	nextWave := m.Wave + 1
 	steerHeader := fmt.Sprintf("【整图追问续波 Wave %d】\n%s", nextWave, msg)
 	ctx.contractSeq = mvBoardAppend(a, root, store.PeerFrom(), root, "steer", steerHeader)
-	ctx.preamble = strings.TrimSpace(m.Preamble + "\n\n## 追问续波指令（Wave " + strconv.Itoa(nextWave) + "）\n\n" + msg)
+	// Keep original m.Preamble intact in discuss_manifest.json; pass only this wave's directive
+	// via steerNote and seeded wave tasks so multi-wave steer never snowballs prompt context.
+	ctx.steerNote = fmt.Sprintf("Wave %d：%s", nextWave, msg)
 
 	seeded, serr := mvSeedWaveTasks(ctx, onlyTags, msg, nextWave)
 	if serr != nil {

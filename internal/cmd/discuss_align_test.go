@@ -279,6 +279,11 @@ func TestDiscussPeersRetryFailedAndSteerMultiWave(t *testing.T) {
 	if strings.Join(steerCalls, ",") != "b,c,lead" {
 		t.Fatalf("steer --only @b,@c should run b,c,lead in order, got %v", steerCalls)
 	}
+	if mAfter, merr := mvLoadDiscussManifest(app3.topicDir(rootTopic)); merr != nil {
+		t.Fatalf("reload manifest after steer failed: %v", merr)
+	} else if strings.Contains(mAfter.Preamble, "补充验证边界条件") || mAfter.Wave != 3 {
+		t.Fatalf("steer must not snowball wave directive into manifest.Preamble (wave=%d preamble=%q)", mAfter.Wave, mAfter.Preamble)
+	}
 }
 
 func TestDiscussOuterWallBranchRollbackPathGuardAndAutoVerify(t *testing.T) {
@@ -385,5 +390,54 @@ func TestDiscussOuterWallBranchRollbackPathGuardAndAutoVerify(t *testing.T) {
 	}
 	if autoAttempt != 2 {
 		t.Fatalf("expected coder to run 2 attempts (fail auto-verify once, pass second), got %d", autoAttempt)
+	}
+}
+
+func TestDiscussPromptSlimContinuationAndCompactTaskPool(t *testing.T) {
+	// 1) First turn (hasSession=false) carries full preamble and tool block; continuation omits them.
+	tk := board.Task{ID: 7, Title: "fix auth", Body: "patch token check"}
+	full := mvDiscussAsyncPromptText(1, 3, false, "root", "root.b1-a", "a", "role-a", "GLOBAL_GOAL", 3, tk, "", 0, 1, "delta", "snap", "", 120, "")
+	slim := mvDiscussAsyncPromptText(2, 3, true, "root", "root.b1-a", "a", "role-a", "GLOBAL_GOAL", 3, tk, "", 1, 2, "delta", "snap", "", 120, "")
+	if !strings.Contains(full, "## 目标") || !strings.Contains(full, "## 可用工具与物理边界") {
+		t.Fatalf("first turn prompt missing preamble/tool block:\n%s", full)
+	}
+	if strings.Contains(slim, "GLOBAL_GOAL") || strings.Contains(slim, "## 可用工具与物理边界") {
+		t.Fatalf("continuation prompt should omit repeated preamble/tool block:\n%s", slim)
+	}
+	if !strings.Contains(slim, "当前认领任务 T#7") || len(slim) >= len(full) {
+		t.Fatalf("continuation prompt should stay smaller while keeping task details (slim=%d full=%d)", len(slim), len(full))
+	}
+
+	// 2) Lead synthesis slim continuation includes steerNote without repeating original preamble.
+	leadSlim := mvDiscussLeadSynthPromptText(2, 3, true, "root", "root.b3-lead", "lead", "GLOBAL_GOAL", "Wave 2：补充压测", nil, "delta", "snap", 120, "")
+	if strings.Contains(leadSlim, "GLOBAL_GOAL") || !strings.Contains(leadSlim, "Wave 2：补充压测") {
+		t.Fatalf("lead slim continuation prompt mismatch:\n%s", leadSlim)
+	}
+
+	// 3) Compact task snapshot keeps all active tasks and caps historical proved tasks when >16.
+	home := t.TempDir()
+	pdir := filepath.Join(home, "topics", "compact-board")
+	if err := os.MkdirAll(pdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 18; i++ {
+		tid, err := board.TaskAdd(pdir, "done-task", "body", nil, "", "", "coord", "compact-board", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := board.TaskUpdate(pdir, tid, "proved", "w1", "ok", "compact-board", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activeID, err := board.TaskAdd(pdir, "active-open-task", "body", nil, "", "", "coord", "compact-board", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact := mvTaskListCompactText(pdir)
+	if !strings.Contains(compact, "active-open-task") || !strings.Contains(compact, "其余 10 项历史已 proved 任务已省略") {
+		t.Fatalf("expected active task T#%d and 10 omitted proved tasks, got:\n%s", activeID, compact)
+	}
+	if strings.Contains(compact, "T#1 [proved]") {
+		t.Fatalf("oldest proved task T#1 should be omitted in compact view:\n%s", compact)
 	}
 }

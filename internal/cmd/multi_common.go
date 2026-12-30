@@ -217,6 +217,42 @@ func mvTaskListText(pdir string) string {
 	return board.FormatTaskList(filepath.Base(filepath.Clean(pdir)), counts, tasks)
 }
 
+// mvTaskListCompactText formats the task pool for per-turn LLM prompts, keeping all
+// active tasks and capping historical proved tasks when the board grows past 16 items.
+func mvTaskListCompactText(pdir string) string {
+	counts, tasks, err := board.TaskList(pdir, "", nil, "")
+	if err != nil {
+		return ""
+	}
+	const maxFull = 16
+	const keepRecentProved = 8
+	if len(tasks) <= maxFull {
+		return board.FormatTaskList(filepath.Base(filepath.Clean(pdir)), counts, tasks)
+	}
+	var active []board.Task
+	var proved []board.Task
+	for _, t := range tasks {
+		if t.Status == "proved" {
+			proved = append(proved, t)
+		} else {
+			active = append(active, t)
+		}
+	}
+	omitted := 0
+	if len(proved) > keepRecentProved {
+		omitted = len(proved) - keepRecentProved
+		proved = proved[omitted:]
+	}
+	shown := make([]board.Task, 0, len(active)+len(proved))
+	shown = append(shown, active...)
+	shown = append(shown, proved...)
+	out := board.FormatTaskList(filepath.Base(filepath.Clean(pdir)), counts, shown)
+	if omitted > 0 {
+		out += fmt.Sprintf("\n（其余 %d 项历史已 proved 任务已省略，按需用 `peer task list` 查看）", omitted)
+	}
+	return out
+}
+
 type mvStatsJSONPayload struct {
 	Topic       string         `json:"topic"`
 	Head        int            `json:"head"`

@@ -59,7 +59,7 @@ func (c *mvDiscussCtx) runSync(contractSeq int, round1Prompts []string) mvDiscus
 				curHead = prevHead
 			}
 			delta := mvBoardReadText(c.pdir, board.ReadOpts{Since: prevHead, Compact: true, MaxChars: 12000})
-			taskSnap := mvTaskListText(c.pdir)
+			taskSnap := mvTaskListCompactText(c.pdir)
 			nextPrev := curHead
 			for i := 0; i < c.k; i++ {
 				prompts[i] = mvDiscussRoundN(round, c.optRounds, c.branches[i].name, c.branches[i].tag, prevHead, curHead, delta, taskSnap, c.optTimeout, c.verifyCmd)
@@ -248,8 +248,9 @@ func (b *peerDiscussBackend) PopUnreadMail(_ context.Context, w orchestrator.Wor
 
 func (b *peerDiscussBackend) ExecuteTurn(ctx context.Context, req orchestrator.TurnRequest) orchestrator.TurnOutcome {
 	br := b.byID[req.Worker.ID]
+	hasSession := mvFileExists(filepath.Join(br.dir, "meta"))
 	delta := mvBoardReadText(b.c.pdir, board.ReadOpts{Since: req.PrevSeq, Compact: true, MaxChars: 12000})
-	taskSnap := mvTaskListText(b.c.pdir)
+	taskSnap := mvTaskListCompactText(b.c.pdir)
 	remaining := b.c.optTimeout
 	if req.Remaining > 0 {
 		if rem := int(req.Remaining.Seconds()); rem < remaining {
@@ -273,15 +274,15 @@ func (b *peerDiscussBackend) ExecuteTurn(ctx context.Context, req orchestrator.T
 			bt = board.Task{ID: req.Task.ID, Title: req.Task.Title, Body: req.Task.Body, Status: req.Task.Status, Owner: req.Task.Owner, Assignee: req.Task.Assignee, DependsOn: req.Task.DependsOn}
 			upstreamCtx = mvBuildUpstreamContext(b.c, req.Task.DependsOn)
 		}
-		prompt = mvDiscussAsyncPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, br.role, b.c.preamble, b.c.k, bt, upstreamCtx, req.PrevSeq, req.Snapshot.HeadSeq, delta, taskSnap, br.wtNote, remaining, nodeVerify)
+		prompt = mvDiscussAsyncPromptText(req.TurnIndex, req.MaxTurns, hasSession, b.c.from, br.name, br.tag, br.role, b.c.preamble, b.c.k, bt, upstreamCtx, req.PrevSeq, req.Snapshot.HeadSeq, delta, taskSnap, br.wtNote, remaining, nodeVerify)
 	case orchestrator.TriggerMail:
-		prompt = mvDiscussMailPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, br.role, b.c.preamble, req.Mail, delta, taskSnap, br.wtNote, remaining, nodeVerify)
+		prompt = mvDiscussMailPromptText(req.TurnIndex, req.MaxTurns, hasSession, b.c.from, br.name, br.tag, br.role, b.c.preamble, req.Mail, delta, taskSnap, br.wtNote, remaining, nodeVerify)
 	case orchestrator.TriggerLeadSynthesis:
-		prompt = mvDiscussLeadSynthPromptText(req.TurnIndex, req.MaxTurns, b.c.from, br.name, br.tag, b.c.preamble, req.Mail, delta, taskSnap, remaining, nodeVerify)
+		prompt = mvDiscussLeadSynthPromptText(req.TurnIndex, req.MaxTurns, hasSession, b.c.from, br.name, br.tag, b.c.preamble, b.c.steerNote, req.Mail, delta, taskSnap, remaining, nodeVerify)
 	}
 
 	agentArg := ""
-	if !mvFileExists(filepath.Join(br.dir, "meta")) {
+	if !hasSession {
 		agentArg = br.agent
 	}
 	var askOb, askEb bytes.Buffer
@@ -435,26 +436,37 @@ func (b *peerDiscussBackend) OnEvent(ev orchestrator.Event) {
 	}
 }
 
-func mvDiscussMailPromptText(iter, rounds int, from, b, tag, role, preamble string, mail []orchestrator.MailItem, delta, taskSnap, wtNote string, remaining int, verifyCmd string) string {
+func mvDiscussMailPromptText(iter, rounds int, hasSession bool, from, b, tag, role, preamble string, mail []orchestrator.MailItem, delta, taskSnap, wtNote string, remaining int, verifyCmd string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[多路黑板协作 · 信箱热唤醒 第 %d/%d 轮] 你是持久化成员 %s（%s），收到其他成员的直接回复或点名（主话题：%s）。\n\n", iter, rounds, b, tag, from)
-	fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
-	fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+	if !hasSession {
+		fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
+		fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+	}
 	sb.WriteString("## 触发唤醒的未读消息\n\n")
 	for _, m := range mail {
 		fmt.Fprintf(&sb, "- #%d [%s] %s (re:#%d): %s\n", m.Seq, m.Kind, m.From, m.ReplyTo, strings.TrimSpace(m.Body))
 	}
-	sb.WriteString("\n## 可用工具与物理边界\n\n")
-	sb.WriteString(mvDiscussToolBlock(wtNote, tag, remaining, verifyCmd))
-	sb.WriteString("- 若需回应请用 `peer post --reply-to <seq>`；若仅为确认无需对方再回复请使用 `--kind ack`。\n\n")
+	if !hasSession {
+		sb.WriteString("\n## 可用工具与物理边界\n\n")
+		sb.WriteString(mvDiscussToolBlock(wtNote, tag, remaining, verifyCmd))
+		sb.WriteString("- 若需回应请用 `peer post --reply-to <seq>`；若仅为确认无需对方再回复请使用 `--kind ack`。\n\n")
+	} else {
+		fmt.Fprintf(&sb, "\n继续沿用当前持久化会话回应（本轮硬超时 %d 秒）；需回应请用 `peer post --reply-to <seq>`，仅确认请用 `--kind ack`。\n\n", remaining)
+	}
 	fmt.Fprintf(&sb, "## 最新看板动态\n\n%s\n\n## 当前任务池\n\n%s\n", delta, taskSnap)
 	return sb.String()
 }
 
-func mvDiscussLeadSynthPromptText(iter, rounds int, from, b, tag, preamble string, mail []orchestrator.MailItem, delta, taskSnap string, remaining int, verifyCmd string) string {
+func mvDiscussLeadSynthPromptText(iter, rounds int, hasSession bool, from, b, tag, preamble, steerNote string, mail []orchestrator.MailItem, delta, taskSnap string, remaining int, verifyCmd string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[多路黑板协作 · 组长静默收敛合成 第 %d/%d 轮] 你是组长 %s（%s），所有成员与共享任务已静默收敛（主话题：%s）。\n\n", iter, rounds, b, tag, from)
-	fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
+	if !hasSession {
+		fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
+	}
+	if strings.TrimSpace(steerNote) != "" {
+		fmt.Fprintf(&sb, "## 本波追问续波指令\n\n%s\n\n", strings.TrimSpace(steerNote))
+	}
 	if len(mail) > 0 {
 		sb.WriteString("## 未读成员汇报\n\n")
 		for _, m := range mail {
@@ -550,7 +562,7 @@ func (c *mvDiscussCtx) runAsync() mvDiscussRun {
 		EnableMailWakeup:  true,
 		Deadline:          deadline,
 		MinRemaining:      minRemain,
-		PollInterval:      40 * time.Millisecond,
+		PollInterval:      250 * time.Millisecond,
 		RateLimit: ratelimit.Config{
 			MaxGlobal:     c.effParallel,
 			BurstLimit:    max(4, c.effParallel),
