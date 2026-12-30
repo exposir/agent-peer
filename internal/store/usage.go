@@ -25,6 +25,7 @@ type UsageRecord struct {
 	CacheReadTokens  int64   `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens int64   `json:"cache_write_tokens,omitempty"`
 	CostUSD          float64 `json:"cost_usd,omitempty"`
+	CostCumulative   bool    `json:"cost_cumulative,omitempty"`
 	DurationMS       int64   `json:"duration_ms,omitempty"`
 }
 
@@ -36,6 +37,7 @@ type UsageSummary struct {
 	CacheReadTokens  int64   `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens int64   `json:"cache_write_tokens,omitempty"`
 	CostUSD          float64 `json:"cost_usd,omitempty"`
+	CostCumulative   bool    `json:"cost_cumulative,omitempty"`
 	DurationMS       int64   `json:"duration_ms,omitempty"`
 }
 
@@ -86,6 +88,7 @@ func ReadUsageSummary(dir string) *UsageSummary {
 	}
 	defer f.Close()
 	var sum UsageSummary
+	var prevCumCost float64
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
 	for sc.Scan() {
@@ -102,7 +105,17 @@ func ReadUsageSummary(dir string) *UsageSummary {
 		sum.OutputTokens += rec.OutputTokens
 		sum.CacheReadTokens += rec.CacheReadTokens
 		sum.CacheWriteTokens += rec.CacheWriteTokens
-		sum.CostUSD += rec.CostUSD
+		if rec.CostCumulative {
+			if rec.CostUSD >= prevCumCost {
+				sum.CostUSD += rec.CostUSD - prevCumCost
+			} else {
+				// Underlying session reset its cumulative counter.
+				sum.CostUSD += rec.CostUSD
+			}
+			prevCumCost = rec.CostUSD
+		} else {
+			sum.CostUSD += rec.CostUSD
+		}
 		sum.DurationMS += rec.DurationMS
 	}
 	if sum.Turns == 0 {

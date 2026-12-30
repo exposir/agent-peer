@@ -66,6 +66,10 @@ func runAgy(opts RunOpts, env []string, model string) (RunResult, error) {
 	if sp := strings.TrimSpace(opts.AppendSystemPrompt); sp != "" && !envHasEnsemblePromptOverride(env) {
 		prompt = sp + "\n\n---\n\n" + prompt
 	}
+	if opts.Readonly {
+		const agyReadonlyPrefix = "[PEER READONLY] 本轮以只读模式运行：严禁修改、新建、删除任何文件，严禁执行带副作用的写命令或 git 写操作，严禁调用 paseo-progress 修改宿主机进度看板；仅可读取、搜索、分析并返回结论。"
+		prompt = agyReadonlyPrefix + "\n\n---\n\n" + prompt
+	}
 	args = append(args, "-p="+prompt)
 
 	res, err := runCommand(opts, env, "agy", args, nil)

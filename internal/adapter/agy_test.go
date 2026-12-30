@@ -266,6 +266,16 @@ printf '%s\n' '{"event":"result","result":{"conversation_id":"agy-sess-7","statu
 	if !hasAgyArg(args, "--dangerously-skip-permissions") {
 		t.Fatalf("expected headless permission flag preserved, got %v", args)
 	}
+	foundReadonlyPrompt := false
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-p=") && strings.Contains(arg, "[PEER READONLY]") {
+			foundReadonlyPrompt = true
+			break
+		}
+	}
+	if !foundReadonlyPrompt {
+		t.Fatalf("expected [PEER READONLY] guardrail prepended to prompt, got %v", args)
+	}
 }
 
 func TestRunAgySessionMismatchAndFailureModes(t *testing.T) {

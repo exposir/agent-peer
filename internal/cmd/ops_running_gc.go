@@ -279,7 +279,21 @@ func (a *App) gcTopicLockCheck(topic, lockDir string, yes bool) int {
 		a.errf("peer: 删除残留锁失败：%v", err)
 		return 1
 	}
+	gcHealRunningState(filepath.Dir(lockDir), "残留锁已由 GC 回收，原进程已退出")
 	return 0
+}
+
+func gcHealRunningState(dir, note string) bool {
+	st := store.StateRead(dir)
+	if st == nil || st.Status != "running" {
+		return false
+	}
+	rc := st.LastRC
+	if rc == 0 {
+		rc = 143
+	}
+	_ = store.StateWrite(dir, "interrupted", rc, st.Goal, note)
+	return true
 }
 
 func (a *App) cmdGC(args []string) int {
@@ -341,7 +355,7 @@ func (a *App) cmdGC(args []string) int {
 	if yes {
 		mark = "已删"
 	}
-	nl, ns, np, ne, nb, nr, nw := 0, 0, 0, 0, 0, 0, 0
+	nl, ns, np, ne, nb, nr, nw, nz, na := 0, 0, 0, 0, 0, 0, 0, 0, 0
 	gone := map[string]bool{}
 	lockToks := map[string]bool{}
 	staleLocked := map[string]bool{}
@@ -427,6 +441,10 @@ func (a *App) cmdGC(args []string) int {
 				proc.ReapStale(l, a.Cfg.RoundsDir(), a.Stderr)
 			}
 			_ = os.RemoveAll(l)
+			if e.topicLock {
+				d := strings.TrimSuffix(l, string(filepath.Separator)+"lock")
+				gcHealRunningState(d, "残留锁已由 GC 回收，原进程已退出")
+			}
 			return true
 		})
 	}
@@ -478,6 +496,33 @@ func (a *App) cmdGC(args []string) int {
 		gone[t] = true
 		if yes {
 			_ = os.RemoveAll(d)
+			_ = os.Remove(filepath.Join(a.Cfg.PeerHome, ".guards", "topic-"+t+"-lock.guard"))
+		}
+	}
+
+	// 2b. Lockless zombie running states (status=="running" with no lock dir, excluding deleted empty shells)
+	for _, t := range opsGlobNames(topicsDir) {
+		if gone[t] {
+			continue
+		}
+		d := filepath.Join(topicsDir, t)
+		if !opsIsDir(d) || opsIsDir(filepath.Join(d, "lock")) {
+			continue
+		}
+		stPath := filepath.Join(d, "state.json")
+		if !opsIsFile(stPath) || !opsOlderThanFile(stPath, time.Minute) {
+			continue
+		}
+		st := store.StateRead(d)
+		if st == nil || st.Status != "running" {
+			continue
+		}
+		nz++
+		if yes {
+			gcHealRunningState(d, "无存活进程与锁，GC 已修正假活状态")
+			a.outf("假活运行态（已修复）：%s（无锁无进程，已标为 interrupted）", t)
+		} else {
+			a.outf("假活运行态（可修复）：%s（无锁无进程，将标为 interrupted）", t)
 		}
 	}
 
@@ -654,13 +699,76 @@ func (a *App) cmdGC(args []string) int {
 			a.outf("孤立 worktree 标记（可修复）：%s（目录与分支均已不存在）", t)
 		}
 	}
+
+	// 5c. Empty worktrees repo shell dirs, orphan deleted-topic guard files, and legacy res/*.guard.
+	wtRoot := filepath.Join(a.Cfg.PeerHome, "worktrees")
+	if opsIsDir(wtRoot) {
+		for _, name := range opsGlobNames(wtRoot) {
+			p := filepath.Join(wtRoot, name)
+			if !opsIsDir(p) {
+				continue
+			}
+			ents, err := os.ReadDir(p)
+			if err == nil && len(ents) == 0 {
+				na++
+				a.outf("空 worktree 壳目录（%s）：%s", mark, p)
+				if yes {
+					_ = os.Remove(p)
+				}
+			}
+		}
+	}
+	guardsDir := filepath.Join(a.Cfg.PeerHome, ".guards")
+	if opsIsDir(guardsDir) {
+		for _, name := range opsGlobNames(guardsDir) {
+			if !strings.HasPrefix(name, "topic-") || !strings.HasSuffix(name, "-lock.guard") {
+				continue
+			}
+			topicName := strings.TrimSuffix(strings.TrimPrefix(name, "topic-"), "-lock.guard")
+			if topicName == "" || gone[topicName] || opsIsDir(filepath.Join(topicsDir, topicName)) {
+				continue
+			}
+			gp := filepath.Join(guardsDir, name)
+			if !opsIsFile(gp) {
+				continue
+			}
+			na++
+			a.outf("孤立守卫文件（%s）：%s（话题已不存在）", mark, gp)
+			if yes {
+				_ = os.Remove(gp)
+			}
+		}
+	}
+	if opsIsDir(resDir) {
+		for _, name := range opsGlobNames(resDir) {
+			if !strings.HasSuffix(name, ".guard") {
+				continue
+			}
+			gp := filepath.Join(resDir, name)
+			if !opsIsFile(gp) {
+				continue
+			}
+			na++
+			a.outf("旧版资源守卫（%s）：%s", mark, gp)
+			if yes {
+				_ = os.Remove(gp)
+			}
+		}
+	}
+
 	compressSum := gcCompressSummary{}
 	if compressDays >= 0 {
 		compressSum = a.gcCompressAndCheckpoint(topicsDir, compressDays, yes, "")
 	}
 	rmExtra := ""
 	if nr != 0 {
-		rmExtra = fmt.Sprintf("、孤立标记 %d", nr)
+		rmExtra += fmt.Sprintf("、孤立标记 %d", nr)
+	}
+	if nz != 0 {
+		rmExtra += fmt.Sprintf("、假活状态 %d", nz)
+	}
+	if na != 0 {
+		rmExtra += fmt.Sprintf("、辅助残留 %d", na)
 	}
 	a.outf("汇总：死锁 %d、空壳话题 %d、悬空指针 %d、作用域登记 %d 条%s（%s）", nl, ns, np, ne, rmExtra, mark)
 	if compressDays >= 0 {
@@ -676,7 +784,7 @@ func (a *App) cmdGC(args []string) int {
 	if pidOut := opsOpencodeServePids(); pidOut != "" {
 		a.outf("opencode 常驻服务在跑（进程 %s）：不归 peer 管，要停由你决定", pidOut)
 	}
-	if !yes && (nl+ns+np+ne+nr+nw) != 0 {
+	if !yes && (nl+ns+np+ne+nr+nw+nz+na) != 0 {
 		a.outf("加 --yes 删除以上可删项")
 	}
 	if !yes && compressDays >= 0 && (compressSum.logs+compressSum.walCount) != 0 {

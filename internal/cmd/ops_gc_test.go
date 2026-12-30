@@ -411,3 +411,95 @@ func TestStampLandedIdempotentSkipsExistingMerged(t *testing.T) {
 		t.Fatalf("fresh landed branch state=%+v", st)
 	}
 }
+
+func TestGCHealsDeadLockAndLocklessZombieRunningAndResidue(t *testing.T) {
+	home := btSetupHome(t)
+	repo := btSetupRepo(t)
+
+	// 1. Topic with dead lock + running state.json
+	deadDir := btMkTopic(t, home, "dead-lock-topic", "claude", "s-dead", repo)
+	if err := store.StateWrite(deadDir, "running", 0, "dead lock task", ""); err != nil {
+		t.Fatal(err)
+	}
+	deadLock := filepath.Join(deadDir, "lock")
+	if err := os.MkdirAll(deadLock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	btWrite(t, filepath.Join(deadLock, "pid"), "999999\n")
+
+	// 2. Lockless zombie running topic (>1m old)
+	zombieDir := btMkTopic(t, home, "zombie-running-topic", "agy", "s-zombie", repo)
+	if err := store.StateWrite(zombieDir, "running", 0, "zombie task", ""); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-5 * time.Minute)
+	_ = os.Chtimes(filepath.Join(zombieDir, "state.json"), past, past)
+
+	// 3. Auxiliary residue: empty worktrees repo shell, deleted-topic guard, live-topic guard, legacy res/*.guard
+	emptyWT := filepath.Join(home, "worktrees", "repo-empty-shell")
+	if err := os.MkdirAll(emptyWT, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orphanGuard := filepath.Join(home, ".guards", "topic-deleted-gone-lock.guard")
+	keepGuard := filepath.Join(home, ".guards", "topic-zombie-running-topic-lock.guard")
+	legacyResGuard := filepath.Join(home, "res", "deploy.guard")
+	btWrite(t, orphanGuard, "")
+	btWrite(t, keepGuard, "")
+	btWrite(t, legacyResGuard, "")
+
+	// Dry-run reports all items without mutating.
+	a, out, errb := btNewApp(t, "")
+	if rc := a.cmdGC(nil); rc != 0 {
+		t.Fatalf("gc dry-run rc=%d out=%q err=%q", rc, out.String(), errb.String())
+	}
+	for _, want := range []string{
+		"残留锁（可删）",
+		"假活运行态（可修复）：zombie-running-topic",
+		"空 worktree 壳目录（可删）",
+		"孤立守卫文件（可删）",
+		"旧版资源守卫（可删）",
+		"加 --yes",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("dry-run missing %q:\n%s", want, out.String())
+		}
+	}
+	if st := store.StateRead(zombieDir); st == nil || st.Status != "running" {
+		t.Fatalf("dry-run mutated zombie state: %+v", st)
+	}
+
+	// Apply (--yes) heals both running topics and cleans residue while keeping existing topic's guard.
+	drySummary := ""
+	for _, ln := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(ln, "汇总：") {
+			drySummary = strings.Replace(ln, "（可删）", "（已删）", 1)
+		}
+	}
+	a, out, errb = btNewApp(t, "")
+	if rc := a.cmdGC([]string{"--yes"}); rc != 0 {
+		t.Fatalf("gc --yes rc=%d out=%q err=%q", rc, out.String(), errb.String())
+	}
+	applySummary := ""
+	for _, ln := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(ln, "汇总：") {
+			applySummary = ln
+		}
+	}
+	if drySummary == "" || drySummary != applySummary {
+		t.Fatalf("gc dry-run vs --yes summary mismatch:\ndry=%q\napply=%q", drySummary, applySummary)
+	}
+	if st := store.StateRead(deadDir); st == nil || st.Status != "interrupted" {
+		t.Fatalf("dead-locked topic state not healed: %+v", st)
+	}
+	if st := store.StateRead(zombieDir); st == nil || st.Status != "interrupted" {
+		t.Fatalf("lockless zombie state not healed: %+v", st)
+	}
+	for _, gone := range []string{emptyWT, orphanGuard, legacyResGuard} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, stat err=%v", gone, err)
+		}
+	}
+	if _, err := os.Stat(keepGuard); err != nil {
+		t.Fatalf("existing topic guard must be preserved: %v", err)
+	}
+}

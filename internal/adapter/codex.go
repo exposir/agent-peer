@@ -109,7 +109,7 @@ func codexRunOnce(opts RunOpts, env []string, session, msg, spec string, abortSe
 	cleanSidecars(opts)
 	base := []string{"--json", "--skip-git-repo-check"}
 	if opts.Readonly {
-		base = append(base, "-s", "read-only", "-c", `approval_policy="never"`, "-c", `sandbox_permissions=["disk-full-read-access","network-full-access"]`)
+		base = append(base, "-s", "read-only", "-c", `approval_policy="never"`)
 	} else {
 		base = append(base, "--dangerously-bypass-approvals-and-sandbox")
 	}

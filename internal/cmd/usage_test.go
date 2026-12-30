@@ -46,8 +46,13 @@ for a in "$@"; do
   [ "$prev" = "--resume" ] && sid="$a"
   prev="$a"
 done
-[ -n "$sid" ] || sid="claude-usage-1"
-printf '{"type":"result","session_id":"%s","is_error":false,"result":"claude 回答：%s","total_cost_usd":0.0123,"duration_ms":800,"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":20,"cache_creation_input_tokens":10},"modelUsage":{"claude-sonnet-4-5":{"inputTokens":100}}}\n' "$sid" "$msg"
+cost="0.0123"
+if [ -n "$sid" ]; then
+  cost="0.0246"
+else
+  sid="claude-usage-1"
+fi
+printf '{"type":"result","session_id":"%s","is_error":false,"result":"claude 回答：%s","total_cost_usd":%s,"duration_ms":800,"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":20,"cache_creation_input_tokens":10},"modelUsage":{"claude-sonnet-4-5":{"inputTokens":100}}}\n' "$sid" "$msg" "$cost"
 `
 	if err := os.WriteFile(filepath.Join(e.bin, "claude"), []byte(claudeScript), 0o755); err != nil {
 		t.Fatal(err)

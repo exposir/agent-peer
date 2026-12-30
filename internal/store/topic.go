@@ -36,6 +36,8 @@ type TopicState struct {
 	Status    string        `json:"status"`
 	LastRC    int           `json:"last_rc"`
 	Turns     int           `json:"turns"`
+	Readonly  bool          `json:"readonly,omitempty"`
+	Mode      string        `json:"mode,omitempty"`
 	Goal      string        `json:"goal"`
 	Summary   string        `json:"summary"`
 	MergedAt  string        `json:"merged_at"`
@@ -355,6 +357,15 @@ func StateWrite(dir, status string, lastRC int, goalHint, summary string) error 
 		wtBase = wt["base_sha"]
 	}
 
+	fm := ParseKV(filepath.Join(dir, "fork_meta"))
+	readonly := fm["readonly"] == "1" || ReadTrim(filepath.Join(dir, "readonly")) == "1"
+	mode := fm["mode"]
+	if wtPath != "" {
+		mode = "worktree"
+	} else if readonly && mode == "" {
+		mode = "readonly"
+	}
+
 	st := TopicState{
 		Topic:     filepath.Base(dir),
 		Agent:     agent,
@@ -368,6 +379,8 @@ func StateWrite(dir, status string, lastRC int, goalHint, summary string) error 
 		Status:    status,
 		LastRC:    lastRC,
 		Turns:     Turns(dir),
+		Readonly:  readonly,
+		Mode:      mode,
 		Goal:      goal,
 		Summary:   sum,
 		MergedAt:  ReadTrim(filepath.Join(dir, "merged")),

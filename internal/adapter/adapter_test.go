@@ -155,7 +155,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":20,"output_tokens":7,"cac
 	if u.InputTokens != 100 || u.OutputTokens != 50 || u.CacheReadTokens != 20 || u.CacheWriteTokens != 10 {
 		t.Fatalf("claude token fields = %+v", u)
 	}
-	if u.CostUSD != 0.0123 || u.DurationMS != 1234 {
+	if u.CostUSD != 0.0123 || !u.CostCumulative || u.DurationMS != 1234 {
 		t.Fatalf("claude cost/duration = %+v", u)
 	}
 
@@ -181,6 +181,34 @@ echo '{"type":"result","session_id":"cl-u2","result":"ok","usage":{"input_tokens
 	}
 	if cu.InputTokens != 30 || cu.OutputTokens != 12 || cu.CacheReadTokens != 6 || cu.CacheWriteTokens != 3 {
 		t.Fatalf("codex accumulated usage = %+v, want in=30 out=12 cacheRead=6 cacheWrite=3", cu)
+	}
+}
+
+func TestCodexReadonlyArgsNoDeprecatedSandboxPermissions(t *testing.T) {
+	binDir := t.TempDir()
+	workDir := t.TempDir()
+	homeDir := t.TempDir()
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("PEER_HOME", homeDir)
+
+	argsLog := filepath.Join(workDir, "codex-ro-args.txt")
+	writeFakeBin(t, binDir, "codex", `
+printf '%s\n' "$@" > "`+argsLog+`"
+echo '{"type":"thread.started","thread_id":"cx-ro1"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"ro ok"}}'
+`)
+	cfg := store.LoadConfig()
+	res, err := Run(RunOpts{Agent: "codex", Readonly: true, CWD: workDir, Prompt: "check", RawLog: filepath.Join(workDir, "codex-ro.log"), Cfg: cfg})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("codex readonly run failed: res=%+v err=%v", res, err)
+	}
+	roArgsBytes, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roArgs := string(roArgsBytes)
+	if !strings.Contains(roArgs, "read-only") || strings.Contains(roArgs, "sandbox_permissions") {
+		t.Fatalf("unexpected codex readonly args:\n%s", roArgs)
 	}
 }
 

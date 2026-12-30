@@ -1554,6 +1554,57 @@ func TestForkAutoAnchorColdStartAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestForkAvoidsCrossRepoAndStaleSuperAnchor(t *testing.T) {
+	home := btSetupHome(t)
+	btFakeClaude(t)
+	repoA := btSetupRepo(t)
+	repoB := btSetupRepo(t)
+
+	// Case 1: active current topic in repoA must NOT be reused when forking in repoB.
+	oldRoot := btMkTopic(t, home, "claude-old-a", "claude", "s-old-a", repoA)
+	btSetCurrent(t, home, "S_ISO", "claude", "claude-old-a")
+
+	aCross, _, errCross := btNewApp(t, "repoB 独立并行分支")
+	if rc := aCross.cmdFork([]string{"claude", "--scope", "S_ISO", "--cwd", repoB, "--name", "b-cross"}); rc != 0 {
+		t.Fatalf("cross-repo fork rc=%d err=%s", rc, errCross.String())
+	}
+	aCross.LM.ReleaseAll()
+	if got := len(store.ReadLines(filepath.Join(oldRoot, "branches"))); got != 0 {
+		t.Fatalf("cross-repo fork snowballed onto repoA root: branches=%d", got)
+	}
+	ancCross := store.ReadTrim(filepath.Join(home, "current", "S_ISO", ".anchor"))
+	if ancCross == "" || !strings.HasPrefix(ancCross, "fork-") {
+		t.Fatalf("expected fresh fork-* anchor for cross-repo fork, got %q", ancCross)
+	}
+
+	// Case 2: stale current topic (> PEER_FORK_ROOT_TTL_SEC) in SAME repo must NOT be reused.
+	t.Setenv("PEER_FORK_ROOT_TTL_SEC", "60")
+	staleRoot := btMkTopic(t, home, "claude-stale-a", "claude", "s-stale-a", repoA)
+	if err := store.StateWrite(staleRoot, "waiting", 0, "yesterday task", "done"); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-3 * time.Hour)
+	for _, fn := range []string{"state.json", "meta"} {
+		_ = os.Chtimes(filepath.Join(staleRoot, fn), past, past)
+	}
+	// Freshly appending to branches must NOT keep an expired root alive forever.
+	btWrite(t, filepath.Join(staleRoot, "branches"), "claude-stale-a.b0-old\n")
+	btSetCurrent(t, home, "S_STALE", "claude", "claude-stale-a")
+
+	aStale, _, errStale := btNewApp(t, "今天的新任务")
+	if rc := aStale.cmdFork([]string{"claude", "--scope", "S_STALE", "--cwd", repoA, "--name", "b-fresh"}); rc != 0 {
+		t.Fatalf("stale-root fork rc=%d err=%s", rc, errStale.String())
+	}
+	aStale.LM.ReleaseAll()
+	if got := len(store.ReadLines(filepath.Join(staleRoot, "branches"))); got != 1 {
+		t.Fatalf("stale root snowballed new branch despite fresh branches mtime: branches=%d", got)
+	}
+	ancStale := store.ReadTrim(filepath.Join(home, "current", "S_STALE", ".anchor"))
+	if ancStale == "" || !strings.HasPrefix(ancStale, "fork-") {
+		t.Fatalf("expected fresh fork-* anchor when current root is stale, got %q", ancStale)
+	}
+}
+
 func TestNestedRecursiveBranchesAndMultiLevelMerge(t *testing.T) {
 	home := btSetupHome(t)
 	btFakeClaude(t)

@@ -480,3 +480,65 @@ func TestAgentPriorityRespectsDefaultAgentConfigAndEnv(t *testing.T) {
 		t.Fatalf("env PEER_DEFAULT_AGENT AgentPriority() = %v, want codex first", gotEnv)
 	}
 }
+
+func TestUsageCumulativeCostNoDoubleCount(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "topics", "cl-cum")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	turns := []UsageRecord{
+		{Turn: 1, Agent: "claude", InputTokens: 1000, OutputTokens: 100, CostUSD: 16.50, CostCumulative: true, DurationMS: 1000},
+		{Turn: 2, Agent: "claude", InputTokens: 500, OutputTokens: 50, CostUSD: 22.00, CostCumulative: true, DurationMS: 500},
+		{Turn: 3, Agent: "claude", InputTokens: 800, OutputTokens: 80, CostUSD: 43.50, CostCumulative: true, DurationMS: 800},
+		// Simulated underlying session reset (counter drops below previous cumulative value)
+		{Turn: 4, Agent: "claude", InputTokens: 200, OutputTokens: 20, CostUSD: 1.50, CostCumulative: true, DurationMS: 200},
+		{Turn: 5, Agent: "claude", InputTokens: 300, OutputTokens: 30, CostUSD: 4.00, CostCumulative: true, DurationMS: 300},
+	}
+	var sum *UsageSummary
+	var err error
+	for _, rec := range turns {
+		sum, err = AppendUsage(dir, rec)
+		if err != nil {
+			t.Fatalf("AppendUsage turn %d: %v", rec.Turn, err)
+		}
+	}
+	if sum == nil || sum.Turns != 5 || sum.InputTokens != 2800 || sum.OutputTokens != 280 {
+		t.Fatalf("unexpected token rollup: %+v", sum)
+	}
+	// 43.50 (session 1) + 4.00 (session 2) = 47.50, NOT 16.50+22.00+43.50+1.50+4.00 = 87.50.
+	if diff := sum.CostUSD - 47.50; diff < -1e-6 || diff > 1e-6 {
+		t.Fatalf("cumulative cost double-counted: got %.4f, want 47.5000", sum.CostUSD)
+	}
+}
+
+func TestStateWritePersistsReadonlyAndMode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "topics", "ro-topic")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := MetaWrite(dir, "agy", "s1", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFile(filepath.Join(dir, "readonly"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StateWrite(dir, "waiting", 0, "audit", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	st := StateRead(dir)
+	if st == nil || !st.Readonly || st.Mode != "readonly" {
+		t.Fatalf("expected readonly=true mode=readonly in state.json, got %+v", st)
+	}
+
+	_ = os.Remove(filepath.Join(dir, "readonly"))
+	if err := AtomicWriteFile(filepath.Join(dir, "fork_meta"), []byte("mode=shared\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := StateWrite(dir, "waiting", 0, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	st2 := StateRead(dir)
+	if st2 == nil || st2.Readonly || st2.Mode != "shared" {
+		t.Fatalf("expected readonly=false mode=shared, got %+v", st2)
+	}
+}

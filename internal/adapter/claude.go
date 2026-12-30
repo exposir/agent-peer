@@ -153,12 +153,14 @@ func parseClaudeOutput(opts RunOpts) (string, bool, *store.UsageRecord) {
 
 func claudeUsageFromResult(d map[string]any, fallbackModel string) *store.UsageRecord {
 	u := fieldMap(d, "usage")
+	cost := jsonFieldFloat(d, "total_cost_usd")
 	rec := &store.UsageRecord{
 		InputTokens:      jsonFieldNum(u, "input_tokens"),
 		OutputTokens:     jsonFieldNum(u, "output_tokens"),
 		CacheReadTokens:  jsonFieldNum(u, "cache_read_input_tokens"),
 		CacheWriteTokens: jsonFieldNum(u, "cache_creation_input_tokens"),
-		CostUSD:          jsonFieldFloat(d, "total_cost_usd"),
+		CostUSD:          cost,
+		CostCumulative:   cost > 0,
 		DurationMS:       jsonFieldNum(d, "duration_ms"),
 	}
 	if mu := fieldMap(d, "modelUsage"); len(mu) > 0 {
@@ -264,7 +266,14 @@ func addUsageRecord(dst, src *store.UsageRecord) {
 	dst.OutputTokens += src.OutputTokens
 	dst.CacheReadTokens += src.CacheReadTokens
 	dst.CacheWriteTokens += src.CacheWriteTokens
-	dst.CostUSD += src.CostUSD
+	if src.CostCumulative {
+		dst.CostCumulative = true
+		if src.CostUSD > dst.CostUSD {
+			dst.CostUSD = src.CostUSD
+		}
+	} else {
+		dst.CostUSD += src.CostUSD
+	}
 	dst.DurationMS += src.DurationMS
 	if src.Model != "" {
 		dst.Model = src.Model

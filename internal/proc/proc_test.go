@@ -159,14 +159,19 @@ func TestStripANSIAndOfflineEnv(t *testing.T) {
 			t.Fatalf("missing offline stub %s: %v", cmd, err)
 		}
 	}
-	base := []string{"PATH=/usr/bin", "PASEO_AGENT_ID=abc", "PASEO_WORKSPACE_ID=ws", "PASEO_AGENT_CWD=/tmp"}
+	base := []string{"PATH=/usr/bin", "PASEO_AGENT_ID=abc", "PASEO_WORKSPACE_ID=ws", "PASEO_AGENT_CWD=/tmp", "PASEO_PROGRESS_PLUGIN_DIR=/tmp/pp"}
+	hbin, err := EnsureHostGuardBin(home)
+	if err != nil {
+		t.Fatal(err)
+	}
 	env := BuildChildEnv(base, EnvOpts{
-		Bin:        "/bin/peer",
-		RootTopic:  "r1",
-		Topic:      "t1",
-		Readonly:   true,
-		Offline:    true,
-		OfflineBin: obin,
+		Bin:          "/bin/peer",
+		RootTopic:    "r1",
+		Topic:        "t1",
+		Readonly:     true,
+		Offline:      true,
+		OfflineBin:   obin,
+		HostGuardBin: hbin,
 	})
 	m := map[string]string{}
 	for _, kv := range env {
@@ -174,13 +179,17 @@ func TestStripANSIAndOfflineEnv(t *testing.T) {
 			m[k] = v
 		}
 	}
-	for _, dropped := range []string{"PASEO_AGENT_ID", "PASEO_WORKSPACE_ID", "PASEO_AGENT_CWD"} {
+	for _, dropped := range []string{"PASEO_AGENT_ID", "PASEO_WORKSPACE_ID", "PASEO_AGENT_CWD", "PASEO_PROGRESS_PLUGIN_DIR"} {
 		if _, ok := m[dropped]; ok {
 			t.Fatalf("expected %s unset", dropped)
 		}
 	}
-	if !strings.HasPrefix(m["PATH"], obin+":") {
-		t.Fatalf("expected PATH prefixed with offline-bin, got %q", m["PATH"])
+	if !strings.HasPrefix(m["PATH"], obin+":"+hbin+":") {
+		t.Fatalf("expected PATH prefixed with offline-bin then host-guard-bin, got %q", m["PATH"])
+	}
+	stubOut, stubErr := exec.Command(filepath.Join(hbin, "paseo-progress"), "start").CombinedOutput()
+	if stubErr != nil || !strings.Contains(string(stubOut), "skips host paseo-progress") {
+		t.Fatalf("paseo-progress host-guard stub failed: err=%v out=%q", stubErr, string(stubOut))
 	}
 	if m["HTTP_PROXY"] != "http://127.0.0.1:1" || m["NO_PROXY"] != "127.0.0.1,localhost" {
 		t.Fatalf("unexpected proxy env: %v", m)

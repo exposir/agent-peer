@@ -345,13 +345,52 @@ func brValidRootTopic(a *App, topic string) bool {
 	return brFileExists(filepath.Join(dir, "meta")) && !brFileExists(filepath.Join(dir, "parent"))
 }
 
-func brResolveExistingScopeRoot(a *App, scope, agent string) string {
+func brForkRootTTL() time.Duration {
+	sec := brEnvInt("PEER_FORK_ROOT_TTL_SEC", 7200)
+	if sec <= 0 {
+		return 0
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func brTopicModTime(dir string) time.Time {
+	var newest time.Time
+	for _, name := range []string{"state.json", "meta"} {
+		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && st.ModTime().After(newest) {
+			newest = st.ModTime()
+		}
+	}
+	return newest
+}
+
+func brRootReusableForFork(a *App, topic, cwd string, ttl time.Duration) bool {
+	if !brValidRootTopic(a, topic) {
+		return false
+	}
+	dir := a.topicDir(topic)
+	if cwd != "" {
+		if existCWD := store.MetaGet(dir, "cwd"); existCWD != "" && brWorkspaceKey(cwd) != brWorkspaceKey(existCWD) {
+			return false
+		}
+	}
+	if ttl > 0 {
+		if _, alive := store.LockOwnerAlive(filepath.Join(dir, "lock")); !alive {
+			if mt := brTopicModTime(dir); !mt.IsZero() && time.Since(mt) > ttl {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func brResolveExistingScopeRoot(a *App, scope, agent, cwd string) string {
+	ttl := brForkRootTTL()
 	if agent != "" {
-		if t := a.readCurrent(scope, agent); brValidRootTopic(a, t) {
+		if t := a.readCurrent(scope, agent); brRootReusableForFork(a, t, cwd, ttl) {
 			return t
 		}
 	}
-	if t := a.Cfg.ScopeActiveMainTopic(scope); brValidRootTopic(a, t) {
+	if t := a.Cfg.ScopeActiveMainTopic(scope); brRootReusableForFork(a, t, cwd, ttl) {
 		return t
 	}
 	return ""
@@ -362,7 +401,7 @@ func brResolveExistingScopeRoot(a *App, scope, agent string) string {
 // same scope/workspace all group under a single coordinator parent without
 // polluting current/<scope>/<agent> (preserving `peer say` semantics).
 func brEnsureForkRoot(a *App, scope, agent, cwd string) (string, string, int) {
-	if existing := brResolveExistingScopeRoot(a, scope, agent); existing != "" {
+	if existing := brResolveExistingScopeRoot(a, scope, agent, cwd); existing != "" {
 		return existing, agent, 0
 	}
 
@@ -371,16 +410,14 @@ func brEnsureForkRoot(a *App, scope, agent, cwd string) (string, string, int) {
 	rc := 0
 	guardKey := filepath.Join(a.Cfg.PeerHome, "scope-anchor-"+scope)
 	store.WithLockGuard(guardKey, func() bool {
-		if existing := brResolveExistingScopeRoot(a, scope, agent); existing != "" {
+		if existing := brResolveExistingScopeRoot(a, scope, agent, cwd); existing != "" {
 			from = existing
 			return true
 		}
 
-		if anc := a.readCurrent(scope, ".anchor"); brValidRootTopic(a, anc) {
-			if cwd == "" || brWorkspaceKey(cwd) == brWorkspaceKey(store.MetaGet(a.topicDir(anc), "cwd")) {
-				from = anc
-				return true
-			}
+		if anc := a.readCurrent(scope, ".anchor"); brRootReusableForFork(a, anc, cwd, brForkRootTTL()) {
+			from = anc
+			return true
 		}
 
 		anchorAgent := agent

@@ -542,10 +542,15 @@ func (a *App) runAsk(opts AskOpts) int {
 	raw := filepath.Join(dir, "raw", fmt.Sprintf("%03d-%s.log", turn, agent))
 	writeLockPhase(lockDir, "running", filepath.Base(raw))
 	_ = os.Remove(filepath.Join(dir, "closed"))
+	readonly := opts.Readonly || os.Getenv("PEER_READONLY") != ""
+	if readonly {
+		_ = store.AtomicWriteFile(filepath.Join(dir, "readonly"), []byte("1\n"), 0o644)
+	} else {
+		_ = os.Remove(filepath.Join(dir, "readonly"))
+	}
 	_ = store.AppendTranscript(dir, store.PeerFrom()+" → "+agent, msg)
 	_ = store.StateWrite(dir, "running", 0, goalHint, "")
 
-	readonly := opts.Readonly || os.Getenv("PEER_READONLY") != ""
 	offline := opts.Offline || os.Getenv("PEER_OFFLINE") != ""
 	cfg := a.Cfg
 	if opts.TimeoutSec > 0 {

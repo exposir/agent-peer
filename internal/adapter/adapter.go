@@ -122,6 +122,9 @@ func buildEnv(opts RunOpts) ([]string, error) {
 		Offline:   opts.Offline,
 		PeerHome:  peerHome,
 	}
+	if hbin, herr := proc.EnsureHostGuardBin(peerHome); herr == nil {
+		eopts.HostGuardBin = hbin
+	}
 	if opts.Offline {
 		obin, err := proc.EnsureOfflineBin(peerHome)
 		if err != nil {
