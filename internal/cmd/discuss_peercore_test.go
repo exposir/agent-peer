@@ -180,7 +180,12 @@ func TestDiscussAsyncSwarmRefutesDownstreamAndWritesForkMeta(t *testing.T) {
 	leadCalls := 0
 	autonomyCalls := 0
 	multiRunAsk = func(_ *App, opts AskOpts) int {
-		if strings.Contains(opts.AppendSystemPrompt, "主观能动性") && strings.Contains(opts.Msg, "高能动性自治") {
+		if strings.Contains(opts.Msg, "## 你的角色（") {
+			t.Errorf("discuss prompt must frame work slices rather than role personas, got: %s", opts.Msg)
+		}
+		if strings.Contains(opts.AppendSystemPrompt, "主观能动性") &&
+			strings.Contains(opts.Msg, "高能动性自治") &&
+			strings.Contains(opts.Msg, "## 任务切面（") {
 			autonomyCalls++
 		}
 		if strings.Contains(opts.Msg, "组长静默收敛合成") {

@@ -67,7 +67,7 @@ func verifyReviewPrompt(topic, goalTxt, vcwd, wtBranch, gitSt, diffStat, diffBod
 		diffBody = "（无 diff 文本）"
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "[独立只读验证] 你是独立验证者，不改任何文件。请基于下面的任务目标、真实代码改动与测试输出，独立判断是否达到可交付标准。\n\n")
+	fmt.Fprintf(&sb, "[独立只读验证] 只读模式，不修改任何文件。请基于下面的任务目标、真实代码改动与测试输出，独立判断是否达到可交付标准。\n\n")
 	fmt.Fprintf(&sb, "## 任务目标\n%s\n\n", goal)
 	fmt.Fprintf(&sb, "## 工作目录状态（%s%s）\n%s\n\n", vcwd, branchNote, gitSt)
 	fmt.Fprintf(&sb, "## Diff 统计\n%s\n\n", diffStat)

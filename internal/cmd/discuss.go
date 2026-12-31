@@ -108,7 +108,7 @@ func mvDiscussToolBlock(wtNote, tag string, timeout int, verifyCmd string) strin
 		"  - 读：`bash \"$PEER_BIN\" read --compact --tail 30` / `bash \"$PEER_BIN\" read --seq N`\n"+
 		"  - 写：`bash \"$PEER_BIN\" post --kind <类型> [--reply-to N] [--task T] <<'EOF' ... EOF`（目标完全达成时发 `--kind converge`）\n"+
 		"  - 队内花名册与任务池：`bash \"$PEER_BIN\" peers` / `bash \"$PEER_BIN\" task list|add|claim|split|done|refute`\n"+
-		"- 高能动性自治：不满足于机械打勾；发现意外根因、盲区或更高杠杆方向时，主动用 `task add|split` 立项，并用 `post --reply-to` 带实证质疑或修正同伴结论。\n"+
+		"- 高能动性自治：发现意外根因、盲区或更高杠杆方向时，主动用 `task add|split` 立项，并用 `post --reply-to` 带实证质疑或修正同伴结论。\n"+
 		"- %s\n"+
 		"- 本轮硬超时 %d 秒；耗时子命令请设上限并提前把关键结果写入看板。\n"+
 		"%s", note, timeout, verifyLine)
@@ -119,7 +119,7 @@ func mvDiscussRound1(idx, k, rounds int, from, b, tag, role, preamble, wtNote st
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "[多路黑板协作 %d/%d · 第 1/%d 轮] 你是持久化成员 %s，与另外 %d 个独立 Agent 共享同一张 SQLite 看板（主话题：%s）。不要反问用户。\n\n", idx, k, rounds, b, k-1, from)
 	fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
-	fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+	fmt.Fprintf(&sb, "## 任务切面（%s）\n\n%s\n\n", tag, role)
 	sb.WriteString("## 可用工具与物理边界\n\n")
 	sb.WriteString(mvDiscussToolBlock(wtNote, tag, timeout, verifyCmd))
 	sb.WriteString("\n")
@@ -144,7 +144,7 @@ func mvDiscussAsyncPromptText(iter, rounds int, hasSession bool, from, b, tag, r
 	fmt.Fprintf(&sb, "[多路黑板协作 · 异步任务池 第 %d/%d 轮] 你是持久化成员 %s（%s），已认领任务 T#%d：%s，与另外 %d 个独立 Agent 共享同一张 SQLite 看板（主话题：%s）。不要反问用户。\n\n", iter, rounds, b, tag, task.ID, task.Title, k-1, from)
 	if !hasSession {
 		fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
-		fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+		fmt.Fprintf(&sb, "## 任务切面（%s）\n\n%s\n\n", tag, role)
 	}
 	if task.Body != "" {
 		fmt.Fprintf(&sb, "## 当前认领任务 T#%d（%s）\n\n%s\n\n", task.ID, task.Title, task.Body)

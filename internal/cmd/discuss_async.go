@@ -441,7 +441,7 @@ func mvDiscussMailPromptText(iter, rounds int, hasSession bool, from, b, tag, ro
 	fmt.Fprintf(&sb, "[多路黑板协作 · 信箱热唤醒 第 %d/%d 轮] 你是持久化成员 %s（%s），收到其他成员的直接回复或点名（主话题：%s）。\n\n", iter, rounds, b, tag, from)
 	if !hasSession {
 		fmt.Fprintf(&sb, "## 目标\n\n%s\n\n", preamble)
-		fmt.Fprintf(&sb, "## 你的角色（%s）\n\n%s\n\n", tag, role)
+		fmt.Fprintf(&sb, "## 任务切面（%s）\n\n%s\n\n", tag, role)
 	}
 	sb.WriteString("## 触发唤醒的未读消息\n\n")
 	for _, m := range mail {
